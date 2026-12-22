@@ -2,7 +2,8 @@
 // Copyright © 2026 Luiginette contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Kotlin adaptation of Marionette's ARDCrypto SRPLogin. See Docs/protocol/apple-screen-sharing.md.
+// Kotlin adaptation of Marionette's ARDCrypto SRPLogin.
+// See Marionette's Docs/protocol/apple-screen-sharing.md (reference/UPSTREAM.md).
 
 package dev.luiginette.crypto
 

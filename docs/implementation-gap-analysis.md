@@ -1,6 +1,6 @@
 # Android port compatibility and scope matrix
 
-This document compares the Android port with the Swift reference implementation in this repository. It records the current compatibility boundary and decisions that remain open; it does not promise feature parity where Android or the target device has a different system contract.
+This document compares the Android port with the upstream Swift reference implementation ([Marionette v1.0.1-1](../reference/UPSTREAM.md)). It records the current compatibility boundary and decisions that remain open; it does not promise feature parity where Android or the target device has a different system contract.
 
 ## Status vocabulary
 
@@ -51,11 +51,11 @@ This document compares the Android port with the Swift reference implementation 
 
 | Swift reference | Android counterpart | Alignment |
 |---|---|---|
-| `Packages/AppleScreenSharing/Sources/ARDProtocol` | `Android/core/.../display`, `media`, `session` protocol values | The important wire values are translated into Kotlin. Android does not yet have the same package-level separation between protocol-only messages and session engines. |
-| `Packages/AppleScreenSharing/Sources/ARDCrypto` | `Android/core/.../crypto` and `media/Srtp.kt` | Standard record/login crypto is separated. HP SRTP is currently JVM code rather than the design document's planned libsrtp JNI path; this is a deliberate implementation decision that requires security/performance review before release. |
-| `Packages/AppleScreenSharing/Sources/AppleScreenSharing` | `Android/core/.../session` | Standard session is integrated. HP control and media components exist, but the Swift actor-owned HP lifecycle is not yet represented as one equivalent owner. |
-| `Packages/RemoteDesktopDecode` | `Android/app/.../media/VideoDecoder.kt`, `HevcVideoDecoder.kt`, `AudioOutput.kt` | MediaCodec/AudioTrack adapters exist. Android has no equivalent of VideoToolbox/AudioToolbox capability probes or Metal colour pipeline. |
-| `Packages/RemoteDesktopInteraction` | `Android/core/.../interaction` plus `DesktopInput` | Core touch/viewport/key behaviour is translated, but Android platform input devices and fold/external-display behaviour are separate. |
+| `Packages/AppleScreenSharing/Sources/ARDProtocol` | `core/.../display`, `media`, `session` protocol values | The important wire values are translated into Kotlin. Android does not yet have the same package-level separation between protocol-only messages and session engines. |
+| `Packages/AppleScreenSharing/Sources/ARDCrypto` | `core/.../crypto` and `media/Srtp.kt` | Standard record/login crypto is separated. HP SRTP is currently JVM code rather than the design document's planned libsrtp JNI path; this is a deliberate implementation decision that requires security/performance review before release. |
+| `Packages/AppleScreenSharing/Sources/AppleScreenSharing` | `core/.../session` | Standard session is integrated. HP control and media components exist, but the Swift actor-owned HP lifecycle is not yet represented as one equivalent owner. |
+| `Packages/RemoteDesktopDecode` | `app/.../media/VideoDecoder.kt`, `HevcVideoDecoder.kt`, `AudioOutput.kt` | MediaCodec/AudioTrack adapters exist. Android has no equivalent of VideoToolbox/AudioToolbox capability probes or Metal colour pipeline. |
+| `Packages/RemoteDesktopInteraction` | `core/.../interaction` plus `DesktopInput` | Core touch/viewport/key behaviour is translated, but Android platform input devices and fold/external-display behaviour are separate. |
 | `Packages/RemoteDesktopMedia` | `DesktopImage`, `HighPerformanceSurface`, MediaCodec/AudioTrack | Standard rendering uses the existing Bitmap/Canvas path. HP uses a separate Surface path. There is no shared renderer contract yet. |
 | `Packages/MarionetteKit` | `ConnectionModel`, `LibraryModel`, SQLite/NSD services | The Android app has equivalent responsibilities but not the same capability graph, prompt broker, secret store, support prompts or connection ladder. |
 | `Packages/RemoteDesktopTransport` | Java sockets, `UdpMediaReceiver`, NSD | TCP/UDP and discovery exist as Android platform implementations. SSH/SOCKS/impairment/transport provider abstractions are absent. |
@@ -66,8 +66,8 @@ This document compares the Android port with the Swift reference implementation 
 
 The initial feasibility documents describe High Performance as a future validation target and describe Standard mode as the first shipped Android path. The source tree now contains a broader HP implementation than those statements imply:
 
-- `Android/README.md` has been updated to describe the Apple-only (`RFB 003.889`) scope and implemented HP (single/dual leg, HEVC preference, AAC-ELD), SSH/SFTP, curtain, downloads/drag and settings, with device-validation caveats.
-- `Design/Android/README.md` and `Design/Android/architecture.md` still describe SRTP as a future JNI/libsrtp choice. The current implementation uses a pure Kotlin/JCA SRTP implementation with cached ciphers/MACs and rollover jump recovery. This must be an explicit security/performance decision before release.
+- `README.md` has been updated to describe the Apple-only (`RFB 003.889`) scope and implemented HP (single/dual leg, HEVC preference, AAC-ELD), SSH/SFTP, curtain, downloads/drag and settings, with device-validation caveats.
+- `docs/README.md` and `docs/architecture.md` still describe SRTP as a future JNI/libsrtp choice. The current implementation uses a pure Kotlin/JCA SRTP implementation with cached ciphers/MACs and rollover jump recovery. This must be an explicit security/performance decision before release.
 - The architecture document recommends Oboe/AAudio, while the current Android implementation uses `AudioTrack`. This remains an open decision for the first release.
 - The validation document requires real-device proof for H.264, HEVC, HDR, AAC-ELD, audio routing, media recovery and HP fallback. Those remain **not validated** by JVM tests.
 

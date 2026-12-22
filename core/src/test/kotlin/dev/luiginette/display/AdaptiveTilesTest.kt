@@ -22,7 +22,10 @@ import org.junit.Test
 class AdaptiveTilesTest {
     /** The Mac's menu bar clock, captured on macOS 27.0 by marionettectl. */
     @Test fun theMacsRectanglesMatchTheOriginalDecodedPicture() {
-        val directory = File("../../Packages/AppleScreenSharing/Tests/ARDProtocolTests/Fixtures/adaptive")
+        val resource = checkNotNull(javaClass.classLoader?.getResource("fixtures/adaptive")) {
+            "Missing fixtures/adaptive test resources"
+        }
+        val directory = File(resource.toURI())
         val files = directory.listFiles()!!.filter { it.extension == "bin" }.sortedBy { it.name }
         assertEquals(4, files.size)
         val picture = Picture(2048, 64, withTables = false)

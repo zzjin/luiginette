@@ -28,28 +28,28 @@
 
 「免安装」不等于「零设置」或「自动穿透公网」。默认范围是可信局域网。已有可直达的 VPN 可独立验证，但不要求用户安装它，也不建议把屏幕共享端口映射到公网。高性能会话可能使 Mac 本机显示器暂时离线、改变窗口排列；不能把它当成无副作用的画质开关。
 
-依据：[上游功能和使用条件](../../README.md)、[帮助文案](../../Packages/MarionetteKit/Sources/MarionetteKit/Presentation.swift)、[显示器行为](../../Docs/protocol/apple-screen-sharing.md#virtual-displays-setdisplayconfiguration-0x1d)、[幕帘限制](../../Docs/protocol/apple-screen-sharing.md#curtain-mode)。
+依据：[上游功能和使用条件](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/README.md)、[帮助文案](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/MarionetteKit/Sources/MarionetteKit/Presentation.swift)、[显示器行为](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/protocol/apple-screen-sharing.md#virtual-displays-setdisplayconfiguration-0x1d)、[幕帘限制](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/protocol/apple-screen-sharing.md#curtain-mode)。
 
 ## 2. 源码基线与规模
 
-- 上游：[TuringSoftware/Marionette](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac)，标签 `v1.0.1-1`，提交 `854290c3f68b9f6e46e73fc097eb10842d10f0ac`。[工程配置](../../project.yml) 标记应用版本 1.0.1，构建号 3。
-- 上游根目录直接保留原项目，本文档从 `Design/Android/` 相对引用源码。原有四个[直接子模块](../../.gitmodules)分别是 libsrtp、libssh2、LibVNCServer、OpenSSL；它们是上游参考，不代表 Android 需要全部打包。SwiftPM 的 [BigInt 5.7.0](../../Packages/AppleScreenSharing/Package.resolved) 不是 Android 依赖。
+- 上游：[TuringSoftware/Marionette](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac)，标签 `v1.0.1-1`，提交 `854290c3f68b9f6e46e73fc097eb10842d10f0ac`。[工程配置](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/project.yml) 标记应用版本 1.0.1，构建号 3。
+- 仓库不直接打包上游 Swift 源码，本文档链接指向锁定提交的上游参考（也可通过 `./scripts/sync-reference.sh` 拉取到 `reference/marionette/` 本地对照，详见 [上游参考说明](../reference/UPSTREAM.md)）。上游原有的四个[直接子模块](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/.gitmodules)分别是 libsrtp、libssh2、LibVNCServer、OpenSSL；它们是上游参考，不代表 Android 需要全部打包。SwiftPM 的 [BigInt 5.7.0](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/AppleScreenSharing/Package.resolved) 不是 Android 依赖。
 - 规模按该提交跟踪的 Swift 文件统计，含注释、空行及内嵌测试数据。`Packages/*/Sources` 有 128 个文件、40,251 行，含模拟后端和测试支持；`App/Marionette` 有 40 个文件、6,737 行。另有包测试 86 个文件、29,925 行，UI 测试 12 个文件、3,027 行。不计清单、命令行工具、C 代码和资源。不能按行数推算完成比例。
 
 ### 上游分层与复用边界
 
 | 上游位置 | Swift 文件 / 行数 | Android 处理方式 |
 |---|---:|---|
-| [AppleScreenSharing](../../Packages/AppleScreenSharing/Sources/) | 37 / 13,007 | 最有价值的部分。分为无 I/O 的 `ARDProtocol`、认证与记录层 `ARDCrypto`、连接及会话引擎。对照协议和测试移植，不依赖 macOS 私有框架在 Android 运行。 |
-| [MarionetteKit](../../Packages/MarionetteKit/Sources/MarionetteKit/) | 32 / 10,090 | 复用连接策略、失败分类、能力、电脑库、输入面板及重连语义。将 2,285 行的 `SessionModel` 按连接、显示、输入、传输分责，不照搬为一个巨大 ViewModel。 |
-| [RemoteDesktopCore](../../Packages/RemoteDesktopCore/Sources/) | 19 / 4,811 | 复用会话契约、可用性原因、模拟场景及一致性断言。替换依赖 CoreVideo 的帧对象。 |
-| [RemoteDesktopInteraction](../../Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction/) | 13 / 3,610 | 手势、视口、组合键、显示器尺寸算法适合逐行为翻译为纯 Kotlin，保留原测试序列。 |
-| [RemoteDesktopTransport](../../Packages/RemoteDesktopTransport/Sources/RemoteDesktopTransport/) | 8 / 2,183 | 保留字节流、数据报、网络故障模拟的抽象。用 JVM 套接字及 Android 网络选择替代 Apple Network。 |
-| [RemoteDesktopDecode](../../Packages/RemoteDesktopDecode/Sources/) 与 [RemoteDesktopMedia](../../Packages/RemoteDesktopMedia/Sources/) | 10 / 2,543 | 复用解码能力探测、停滞判断和渲染几何的思路。VideoToolbox、AudioToolbox、Metal 和 CoreVideo 均需替换。 |
-| [SwiftSRTP](../../Packages/SwiftSRTP/)、[SwiftSSH2](../../Packages/SwiftSSH2/)、[SwiftVNCClient](../../Packages/SwiftVNCClient/) | 9 / 4,007 | 不能直接复用 Swift 包装层。仅 SRTP 对高性能必需；普通 VNC、SSH 独立评估。`COpenSSL` 不在这份 Swift 源文件统计内。 |
-| [App/Marionette](../../App/Marionette/) | 40 / 6,737 | 参考真实界面和行为，Compose 重建布局，Android 重新接入键盘、窗口、剪贴板、文件及凭据服务。 |
+| [AppleScreenSharing](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/AppleScreenSharing/Sources) | 37 / 13,007 | 最有价值的部分。分为无 I/O 的 `ARDProtocol`、认证与记录层 `ARDCrypto`、连接及会话引擎。对照协议和测试移植，不依赖 macOS 私有框架在 Android 运行。 |
+| [MarionetteKit](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/MarionetteKit/Sources/MarionetteKit) | 32 / 10,090 | 复用连接策略、失败分类、能力、电脑库、输入面板及重连语义。将 2,285 行的 `SessionModel` 按连接、显示、输入、传输分责，不照搬为一个巨大 ViewModel。 |
+| [RemoteDesktopCore](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopCore/Sources) | 19 / 4,811 | 复用会话契约、可用性原因、模拟场景及一致性断言。替换依赖 CoreVideo 的帧对象。 |
+| [RemoteDesktopInteraction](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction) | 13 / 3,610 | 手势、视口、组合键、显示器尺寸算法适合逐行为翻译为纯 Kotlin，保留原测试序列。 |
+| [RemoteDesktopTransport](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopTransport/Sources/RemoteDesktopTransport) | 8 / 2,183 | 保留字节流、数据报、网络故障模拟的抽象。用 JVM 套接字及 Android 网络选择替代 Apple Network。 |
+| [RemoteDesktopDecode](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopDecode/Sources) 与 [RemoteDesktopMedia](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopMedia/Sources) | 10 / 2,543 | 复用解码能力探测、停滞判断和渲染几何的思路。VideoToolbox、AudioToolbox、Metal 和 CoreVideo 均需替换。 |
+| [SwiftSRTP](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/SwiftSRTP)、[SwiftSSH2](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/SwiftSSH2)、[SwiftVNCClient](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/SwiftVNCClient) | 9 / 4,007 | 不能直接复用 Swift 包装层。仅 SRTP 对高性能必需；普通 VNC、SSH 独立评估。`COpenSSL` 不在这份 Swift 源文件统计内。 |
+| [App/Marionette](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/App/Marionette) | 40 / 6,737 | 参考真实界面和行为，Compose 重建布局，Android 重新接入键盘、窗口、剪贴板、文件及凭据服务。 |
 
-**能直接用于验证的是数据，不是 Swift 运行时代码。** 例如 [Adaptive 矩形样本](../../Packages/AppleScreenSharing/Tests/ARDProtocolTests/Fixtures/adaptive/)、[文件传输样本](../../Packages/AppleScreenSharing/Tests/ARDProtocolTests/Fixtures/file-transfer/)、[HEVC 码流和参考图](../../Packages/RemoteDesktopDecode/Tests/RemoteDesktopDecodeTests/Fixtures/) 可以在核对来源后作为测试输入。Swift 测试里内嵌的认证向量和媒体协商字节需要提取或重述；依赖 Swift Testing、VideoToolbox、XCTest 的测试不是拿来就能在 JVM 上跑的测试。
+**能直接用于验证的是数据，不是 Swift 运行时代码。** 例如 [Adaptive 矩形样本](../core/src/test/resources/fixtures/adaptive/)（已随本仓打包进 `core` 测试资源）、[文件传输样本](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/AppleScreenSharing/Tests/ARDProtocolTests/Fixtures/file-transfer)、[HEVC 码流和参考图](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopDecode/Tests/RemoteDesktopDecodeTests/Fixtures) 可以在核对来源后作为测试输入。Swift 测试里内嵌的认证向量和媒体协商字节需要提取或重述；依赖 Swift Testing、VideoToolbox、XCTest 的测试不是拿来就能在 JVM 上跑的测试。
 
 ## 3. 为什么选 Kotlin + Jetpack Compose
 
@@ -89,10 +89,10 @@
 
 ## 5. 许可证与交付边界
 
-[上游许可说明](../../README.md#licence)、[GPL 正文](../../LICENSE)、[Apache 正文](../../LICENSE-APACHE)和 [NOTICE](../../NOTICE) 需要一起看。不能简单把整个仓库当成 Apache，也不能断言任何 Android 客户端都必须引入 LibVNCClient。
+[上游许可说明](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/README.md#licence)、[GPL 正文](../LICENSE)、[Apache 正文](../LICENSE-APACHE)和 [NOTICE](../NOTICE) 需要一起看。不能简单把整个仓库当成 Apache，也不能断言任何 Android 客户端都必须引入 LibVNCClient。
 
 - Android 新选用的 [Oboe 使用 Apache-2.0](https://github.com/google/oboe/blob/1.11.2/LICENSE)。分发时按实际打包清单核对原生库、运行时及其声明；不能用上游 NOTICE 代替 Android 依赖审查。
-- 上游 `App/Marionette` 的 40 个 Swift 文件均标注 GPL-3.0-or-later；`Packages/*/Sources` 中 124 个 Swift 文件标注 Apache-2.0，另 4 个位于 `SwiftVNCClient`，标注 GPL-3.0-or-later。[MarionetteKit 清单](../../Packages/MarionetteKit/Package.swift)还明确区分了源文件许可与链接 VNC 后的组合分发。
+- 上游 `App/Marionette` 的 40 个 Swift 文件均标注 GPL-3.0-or-later；`Packages/*/Sources` 中 124 个 Swift 文件标注 Apache-2.0，另 4 个位于 `SwiftVNCClient`，标注 GPL-3.0-or-later。[MarionetteKit 清单](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/MarionetteKit/Package.swift)还明确区分了源文件许可与链接 VNC 后的组合分发。
 - 对接近逐文件翻译的开源版本，建议按 GPL-3.0-or-later 兼容的方式规划发布，逐文件保留上游版权、许可、修改说明和第三方归属；分发安装包时落实对应源码和构建材料义务。换语言不会自动消除改编义务。
 - 若要求宽松许可，应先限定只改编有相应许可的包，独立设计 UI，不翻译 GPL 界面源码或链接 GPL 后端，逐项复核素材和依赖后再确定。原截图只用于对照，商标、壁纸、字体和平台图标不默认获得再分发许可。此为工程侧风险判断，不是法律意见。
 

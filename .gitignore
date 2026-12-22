@@ -1,3 +1,4 @@
+.DS_Store
 .gradle/
 .kotlin/
 .idea/
@@ -7,3 +8,10 @@ local.properties
 *.keystore
 *.apk
 *.iml
+/.env
+/.env.*
+/Artifacts/
+/artifacts/
+/reference/marionette/
+*.pcap
+*.keylog

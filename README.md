@@ -1,13 +1,13 @@
-# Luiginette · Android
+# Luiginette
 
 Android 16（API 36）及以上的 Apple 屏幕共享客户端。仅支持 Mac 的 `RFB 003.889` 协议：Mac 账户 SRP（类型 36）、有效服务器证明和加密记录层，不兼容老式标准 VNC 服务器。标准模式之外，还实现了单/双腿高性能媒体（HEVC 优先、H.264 回落、AAC-ELD 声音）、SSH 隧道与 SFTP 文件浏览、原生文件传输下载与拖放、幕帘模式和观察/控制/独占模式。
 
 ## 安装与试用
 
-在可信局域网使用。测试包使用 Android 调试签名，不适合作为正式分发版。可将 APK 复制到设备安装，或在已授权 USB 调试、只连接一台测试设备时，从仓库根目录运行：
+在可信局域网使用。测试包使用 Android 调试签名，不适合作为正式分发版。可将构建出的 APK 复制到设备安装，或在已授权 USB 调试、只连接一台测试设备时，在仓库根目录运行：
 
 ```sh
-adb install -r Artifacts/Android/Luiginette-0.1.0-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n dev.luiginette/.MainActivity
 ```
 
@@ -23,19 +23,28 @@ adb shell am start -n dev.luiginette/.MainActivity
 
 ## 构建与验证
 
-使用 JDK 21（Robolectric API 36/37 需要；应用和核心输出 JVM 17 字节码），Android SDK Platform 37.0、Build Tools 36.0.0、Platform Tools。用 Android Studio 打开 `Android/`，或设置 `JAVA_HOME` 和 `ANDROID_HOME` 后在此目录运行：
+使用 JDK 21（Robolectric API 36/37 需要；应用和核心输出 JVM 17 字节码），Android SDK Platform `android-37.0`、Build Tools `37.0.0`（或 `36.0.0`）、Platform Tools。用 Android Studio 直接打开仓库根目录，或设置 `JAVA_HOME` 和 `ANDROID_HOME` 后在根目录运行：
 
 ```sh
 ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
 ```
 
-构建产物为 `app/build/outputs/apk/debug/app-debug.apk`。从仓库根目录运行 `Android/gradlew -p Android :app:assembleDebug` 只构建 APK。首次构建需要下载 Gradle、Maven 组件，界面测试还需下载 Robolectric 平台镜像。保留上游 `Packages/AppleScreenSharing/Tests/ARDProtocolTests/Fixtures/adaptive/`，核心测试直接读取这些样本。
+构建产物为 `app/build/outputs/apk/debug/app-debug.apk`；只构建调试安装包可运行 `./gradlew :app:assembleDebug`。首次构建需要下载 Gradle、Maven 组件，界面测试还需下载 Robolectric 平台镜像。Adaptive 分块测试样本已随仓置于 `core/src/test/resources/fixtures/adaptive/`，测试无需额外下载上游仓库；如需在本地浅克隆上游 Swift 参考源码与协议文档对照，可运行 `./scripts/sync-reference.sh`（详见 [reference/UPSTREAM.md](reference/UPSTREAM.md)）。
 
 - `core`：纯 Kotlin 协议编码、认证、记录层、显示器与分块、输入和会话、高性能媒体（SRTP/RTP/带宽反馈）、文件传输与拖放、SSH/SFTP 客户端。`testFixtures` 的模拟 Mac 只接受本机回环连接，独立计算服务器证明，不进入 APK。
 - `app`：Compose 电脑库、发现和系统权限、登录及 SSH 提示界面、触摸与键鼠、IME、Surface 和存储访问框架、密钥库密码与 SSH 密钥/已知主机存储、设置。Robolectric 测试使用回环对端，不发现或登录真实 Mac；SSH/SFTP 有环境门控的本地 sshd 集成测试（`LUIGINETTE_LIVE_SSH=1`）。
-- JVM 测试和模拟界面测试不能证明真实 Mac 协商、Android 系统密码提供者、硬件显示效果、厂商输入法、网络授权或性能。真机检查见[验证设计](../Design/Android/validation.md)；协议依据见[上游协议参考](../Docs/protocol/apple-screen-sharing.md)。
+- JVM 测试和模拟界面测试不能证明真实 Mac 协商、Android 系统密码提供者、硬件显示效果、厂商输入法、网络授权或性能。真机检查见[验证设计](docs/validation.md)，实现对齐进展见[范围与差距矩阵](docs/implementation-gap-analysis.md)；协议依据见[上游协议参考](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/protocol/apple-screen-sharing.md)。
+
+## 文档与参考
+
+- [可行性与设计总览](docs/README.md)
+- [技术架构与协议设计](docs/architecture.md)
+- [界面与输入设计](docs/interaction.md)
+- [验证设计与验收标准](docs/validation.md)
+- [实现对齐与范围矩阵](docs/implementation-gap-analysis.md)
+- [上游参考基线与本地同步说明](reference/UPSTREAM.md)
 
 ## 许可
 
-Android 客户端改编自 Marionette。应用采用 GPL-3.0-or-later，核心按各文件标注采用 Apache-2.0。原作者和第三方归属见仓库根目录的 [NOTICE](../NOTICE)、[LICENSE](../LICENSE) 和 [LICENSE-APACHE](../LICENSE-APACHE)。
+Luiginette 客户端改编自 [Marionette](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac)。应用（`app`）及组合安装包采用 `GPL-3.0-or-later`，核心（`core`）按各文件标注采用 `Apache-2.0`。原作者和第三方归属见仓库根目录的 [NOTICE](NOTICE)、[LICENSE](LICENSE) 和 [LICENSE-APACHE](LICENSE-APACHE)。

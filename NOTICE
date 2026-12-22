@@ -1,0 +1,32 @@
+Luiginette
+Copyright © 2026 Luiginette contributors
+
+Luiginette is an independent Android client (Kotlin and Jetpack Compose) for Apple Screen Sharing
+(RFB 003.889). The app module and combined application are licensed under the GNU General Public
+License, version 3 or later (see LICENSE); the core module is licensed under the Apache License 2.0
+(see LICENSE-APACHE). Each source file states its license in an SPDX header.
+
+This product adapts protocol logic, session state machines, test vectors, and documentation from the
+following upstream reference project and third-party works:
+
+Marionette — https://github.com/TuringSoftware/Marionette
+  Copyright © 2026 Turing Software, LLC.
+  Reference baseline: tag v1.0.1-1 (commit 854290c3f68b9f6e46e73fc097eb10842d10f0ac).
+  Packages under Marionette's Packages/ (except SwiftVNCClient) are licensed under the Apache
+  License 2.0; Marionette's App/ and combined distribution are licensed under the GNU General
+  Public License, version 3 or later. Files adapted from Marionette carry both copyright notices
+  and name the corresponding upstream component. The 4 binary test samples under
+  core/src/test/resources/fixtures/adaptive/ are copied from Marionette's Apache-2.0
+  ARDProtocolTests fixtures.
+
+remotex — https://github.com/andrewtheguy/remotex
+  Copyright © 2026 Andrew Chen. MIT License.
+  Protocol descriptions, message layouts, constants for Apple's Screen Sharing protocol, and
+  hand-built Adaptive tile decoder test streams inherited via Marionette; files that follow them
+  say so in their header comments.
+
+rootshell-vnc — https://github.com/kitknox/rootshell-vnc
+  Copyright © 2026 Rootshell LLC, Kit Knox. MIT License.
+  Algorithms and timing behaviour inherited via Marionette, marked in the files that use them:
+  the receive bandwidth estimator and its test vectors, reorder and audio timing, decode-stall
+  detection, and clipboard type mapping.

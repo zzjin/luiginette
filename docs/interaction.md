@@ -8,11 +8,12 @@
 
 下列图片来自上游仓库，只是对照图，不是 Android 截图。四个取景分别验证信息层级、控制条、IME 和折叠姿态；原版照片、壁纸、图标不作为发布素材。
 
-| [电脑库](../../Docs/images/duo-library.jpg) | [远程桌面](../../Docs/images/duo-session.jpg) |
+| 对照取景（上游链接） | 验证重点 |
 |---|---|
-| ![上游电脑库：保存的电脑在前，附近的电脑在后](../../Docs/images/duo-library.jpg) | ![上游会话：桌面铺满可用空间，控制条浮于一侧](../../Docs/images/duo-session.jpg) |
-| [系统键盘和修饰键](../../Docs/images/duo-keyboard.jpg) | [半展开输入面板](../../Docs/images/duo-laptop-pose.jpg) |
-| ![上游竖屏会话：深色按键条紧贴系统键盘](../../Docs/images/duo-keyboard.jpg) | ![上游半展开会话：上方远程桌面，下方全键盘](../../Docs/images/duo-laptop-pose.jpg) |
+| [电脑库（duo-library.jpg）](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/images/duo-library.jpg) | 保存的电脑在前，附近的电脑在后 |
+| [远程桌面（duo-session.jpg）](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/images/duo-session.jpg) | 桌面铺满可用空间，控制条浮于一侧 |
+| [系统键盘和修饰键（duo-keyboard.jpg）](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/images/duo-keyboard.jpg) | 竖屏会话中深色按键条紧贴系统键盘 |
+| [半展开输入面板（duo-laptop-pose.jpg）](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/images/duo-laptop-pose.jpg) | 半展开会话上方远程桌面、下方全键盘 |
 
 ## 2. 从电脑库进入会话
 
@@ -24,7 +25,7 @@
 | 登录和选择会话 | 原生安全输入框，默认不保存密码。若服务器提供选择，解释「请求共享当前屏幕」和「登录自己的会话」的差别，仅展示获准的选项。 | 等待对方确认可取消；被拒绝不自动改选其他会话。不把生物识别当作远端登录。 |
 | 已连接 | 画面优先；会话详情可见实际模式、加密状态、显示器、只读状态和声音状态。控制条支持收起。 | 失联时冻结最后画面并覆盖「正在重新连接」，禁止操作旧画面；重试耗尽提供重试、编辑、返回。退后台时遮蔽画面。 |
 
-参考：[LibraryView](../../App/Marionette/Library/LibraryView.swift)、[ComputerCard](../../App/Marionette/Library/ComputerCard.swift)、[ComputerEditorView](../../App/Marionette/Editor/ComputerEditorView.swift)、[PromptSheets](../../App/Marionette/Session/PromptSheets.swift)、[SessionUIState](../../Packages/MarionetteKit/Sources/MarionetteKit/SessionUIState.swift)。
+参考：[LibraryView](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/App/Marionette/Library/LibraryView.swift)、[ComputerCard](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/App/Marionette/Library/ComputerCard.swift)、[ComputerEditorView](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/App/Marionette/Editor/ComputerEditorView.swift)、[PromptSheets](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/App/Marionette/Session/PromptSheets.swift)、[SessionUIState](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/MarionetteKit/Sources/MarionetteKit/SessionUIState.swift)。
 
 ### 添加电脑与局域网授权
 
@@ -39,7 +40,7 @@ Android 17 默认提供「选择一台 Mac」，由系统选择器授予该设�
 
 ## 3. 会话控制与窗口
 
-参考 [ControlStrip](../../App/Marionette/Session/ControlStrip.swift)、[SessionArrangement](../../App/Marionette/Session/SessionArrangement.swift)、[InputDeck](../../App/Marionette/Session/InputDeck.swift)。
+参考 [ControlStrip](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/App/Marionette/Session/ControlStrip.swift)、[SessionArrangement](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/App/Marionette/Session/SessionArrangement.swift)、[InputDeck](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/App/Marionette/Session/InputDeck.swift)。
 
 采用 [Material 3 Adaptive 的窗口尺寸信息](https://developer.android.com/develop/ui/compose/layouts/adaptive/use-window-size-classes)决定排布，结合 WindowManager 的折叠区域避让铰链。使用边到边布局，以 WindowInsets 分别处理系统栏、刘海、系统手势和 IME，不重复扣除同一遮挡。目标 API 37 的大屏设备不能依赖锁定方向或禁止调整窗口，参见 [Android 17 大屏规则](https://developer.android.com/about/versions/17/changes/ff-restrictions-ignored)。
 
@@ -69,7 +70,7 @@ Android 17 默认提供「选择一台 Mac」，由系统选择器授予该设�
 - 黑边轻点不生成远端点击；拖动已开始后越界需保证按键最终释放。布局变化期间停止派发旧坐标，旧事件不能按新布局解释。键盘遮挡只改变平移边界，不触发虚拟显示器反复协商。
 - 上游观察到刚登录和调整高性能显示器时 Mac 会短暂忽略输入。其初始参考值为握手后 2.6 秒、尺寸变化收到布局后 1 秒。Android 在等待期提示「正在准备输入」，只允许在同一会话、同一目标下有界暂存有效操作；失焦、取消、布局失效时清空，不跨重连重放密码或点击。
 
-参考：[ViewportModel](../../Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction/ViewportModel.swift)、[GestureTypes](../../Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction/GestureTypes.swift)、[会话输入计时](../../Packages/AppleScreenSharing/Sources/AppleScreenSharing/ARDSessionCore.swift)。
+参考：[ViewportModel](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction/ViewportModel.swift)、[GestureTypes](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction/GestureTypes.swift)、[会话输入计时](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/AppleScreenSharing/Sources/AppleScreenSharing/ARDSessionCore.swift)。
 
 ### 三种不同的触控含义
 
@@ -95,10 +96,10 @@ Android 17 默认提供「选择一台 Mac」，由系统选择器授予该设�
 | 物理键盘与鼠标 | 物理按键与文本提交分路，防止重复。按 Apple 协议映射 Command 与 Option，正确处理左右键、滚轮、悬停和释放；系统保留组合键提供屏幕替代入口。 | 中英切换、键盘重复、右键菜单、拖出窗口、鼠标断开 |
 | 敏感输入 | Mac 登录凭据与远端文本框分开。敏感字段不记录文本，不自动读取剪贴板，不经过本地历史。 | 输入中切后台、权限弹窗、连接中断、键盘切换 |
 
-参考：[ModifierLatch](../../Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction/ModifierLatch.swift)、[KeyTranslator](../../Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction/KeyTranslator.swift)、[按键与指针协议](../../Docs/protocol/apple-screen-sharing.md#input)。
+参考：[ModifierLatch](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction/ModifierLatch.swift)、[KeyTranslator](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Packages/RemoteDesktopInteraction/Sources/RemoteDesktopInteraction/KeyTranslator.swift)、[按键与指针协议](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/protocol/apple-screen-sharing.md#input)。
 
 ## 5. 可访问性与回归标准
 
 - Compose 控件提供稳定的测试标识、语义名称、状态和可执行操作；重要动作不能只能通过长按或多指手势触发。连接状态、只读、降级、传输结束须可被辅助技术读出，不能仅使用颜色。远端视频本身不是可解析的控件树，不承诺 TalkBack 能读取 Mac 应用内容。
 - 大字号时状态可换行、网格减列、辅助键分页。减少动态效果时取消非必要转场。用黑、白及高细节背景逐一检查控制条对比度和指针可见性。
-- 相同模拟数据下，对照上游四张图和 [SessionFlowTests](../../App/MarionetteUITests/SessionFlowTests.swift) 检查分区顺序、可用操作、缩放锚点、键盘遮挡、控制条位置和返回结果。优先比较行为与几何，不对不同系统字体、系统栏和 IME 做逐像素比较。
+- 相同模拟数据下，对照上游四张图和 [SessionFlowTests](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/App/MarionetteUITests/SessionFlowTests.swift) 检查分区顺序、可用操作、缩放锚点、键盘遮挡、控制条位置和返回结果。优先比较行为与几何，不对不同系统字体、系统栏和 IME 做逐像素比较。
