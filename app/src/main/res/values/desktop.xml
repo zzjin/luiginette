@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright © 2026 Luiginette contributors
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="desk_display">远程桌面：%1$s</string>
+    <string name="desk_waiting">正在准备输入</string>
+    <string name="desk_read_only">只查看</string>
+    <string name="desk_control">允许控制</string>
+    <string name="desk_touch">桌面触控</string>
+    <string name="desk_relative">触控板</string>
+    <string name="desk_input_mode">切换输入模式</string>
+    <string name="desk_click">单击光标位置</string>
+    <string name="desk_right_click">右击光标位置</string>
+    <string name="desk_keyboard">屏幕键盘</string>
+    <string name="desk_hide_keyboard">收起键盘</string>
+    <string name="desk_type_clipboard">粘贴为键入文本</string>
+    <string name="desk_send_clipboard">发送剪贴板到 Mac</string>
+    <string name="desk_fetch_clipboard">获取 Mac 剪贴板</string>
+    <string name="desk_no_text">剪贴板中没有可用的文本。</string>
+    <string name="desk_too_long">一次最多可键入 4,096 个字符。</string>
+    <string name="desk_clipboard_size">剪贴板文本不能超过 256 KiB。</string>
+    <string name="desk_actual_size">实际大小</string>
+    <string name="desk_fit">适合窗口</string>
+    <string name="desk_more">更多</string>
+    <string name="desk_expand">展开控制条</string>
+    <string name="desk_collapse">收起控制条</string>
+    <string name="desk_enter_full">全屏</string>
+    <string name="desk_exit_full">退出全屏</string>
+    <string name="desk_details">会话详情</string>
+    <string name="desk_mode">标准模式</string>
+    <string name="desk_encryption">连接已加密</string>
+    <string name="desk_screen_size">显示器：%1$d × %2$d 像素</string>
+    <string name="desk_no_audio">标准模式没有声音</string>
+    <string name="desk_done">完成</string>
+    <string name="desk_disconnect">断开连接</string>
+    <string name="desk_confirm">断开与“%1$s”的连接？</string>
+    <string name="desk_cancel">取消</string>
+    <string name="desk_off">关闭</string>
+    <string name="desk_once">仅下一次</string>
+    <string name="desk_locked">已锁定</string>
+    <string name="desk_control_key">Control</string>
+    <string name="desk_option_key">Option</string>
+    <string name="desk_shift_key">Shift</string>
+    <string name="desk_command_key">Command</string>
+    <string name="desk_fn_key">Fn</string>
+    <string name="desk_esc">Esc</string>
+    <string name="desk_tab">制表键</string>
+    <string name="desk_delete">退格</string>
+    <string name="desk_left">向左</string>
+    <string name="desk_up">向上</string>
+    <string name="desk_right">向右</string>
+    <string name="desk_down">向下</string>
+    <string name="desk_function_key">F%1$d</string>
+</resources>

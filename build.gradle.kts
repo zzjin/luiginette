@@ -1,0 +1,8 @@
+// Copyright © 2026 Luiginette contributors
+// SPDX-License-Identifier: Apache-2.0
+
+plugins {
+    id("com.android.application") version "9.5.3" apply false
+    kotlin("jvm") version "2.3.21" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.3.21" apply false
+}

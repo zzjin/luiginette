@@ -1,0 +1,145 @@
+// Copyright © 2026 Luiginette contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.luiginette
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import dev.luiginette.session.ScriptedMac
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class LibraryTest {
+    @get:Rule val app = createAndroidComposeRule<MainActivity>()
+
+    /** The library database is shared by this class's tests; each starts from an empty one. */
+    @org.junit.After
+    fun clearLibrary() {
+        app.activity.deleteDatabase("library.db")
+        app.activity.deleteDatabase("ssh.db")
+    }
+
+    private fun waitFor(tag: String) {
+        app.waitUntil(10_000) { app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun aSavedComputerCanOpenAndCloseAnEncryptedSession() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 15_000
+                    val mac = ScriptedMac(offerSelect = true)
+                    mac.handshake(socket)
+                    mac.sendFrame()
+                    while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("Test desktop")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            app.waitUntil(5000) { app.onAllNodes(hasText("Test desktop")).fetchSemanticsNodes().isNotEmpty() }
+            app.onNodeWithText("Test desktop").performClick()
+            waitFor("login-account")
+            app.onNodeWithTag("login-account").performTextInput("dev")
+            app.onNodeWithTag("login-password").performTextInput("test-only")
+            app.onNodeWithTag("login-submit").performClick()
+            waitFor("session-ask")
+            app.onNodeWithTag("session-ask").performClick()
+            waitFor("remote-display")
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("session-details").performScrollTo().performClick()
+            app.onNodeWithTag("close-session-details").performClick()
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun aHighPerformanceSessionNegotiatesAndShowsItsSurface() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 15_000
+                    val mac = ScriptedMac(offerSelect = true, highPerformance = true)
+                    mac.handshake(socket)
+                    mac.sendFrame()
+                    // The viewer asks for a virtual display; echo it as the Mac's layout.
+                    val config = mac.nextMessage(0x1d)
+                    val pixelW = java.nio.ByteBuffer.wrap(config, 12 + 0x9c, 4).int
+                    val pixelH = java.nio.ByteBuffer.wrap(config, 12 + 0x9c + 4, 4).int
+                    mac.sendMediaPorts(audio = 61_010, video = 61_011)
+                    mac.sendLayout(pixelW, pixelH)
+                    mac.sendRawPixel()
+                    mac.readMediaOffer()
+                    mac.sendMediaAnswer(videoLegs = 1)
+                    while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("HP desktop")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            app.waitUntil(5000) { app.onAllNodes(hasText("HP desktop")).fetchSemanticsNodes().isNotEmpty() }
+            app.onNodeWithText("HP desktop").performClick()
+            waitFor("login-account")
+            app.onNodeWithTag("login-account").performTextInput("dev")
+            app.onNodeWithTag("login-password").performTextInput("test-only")
+            app.onNodeWithTag("login-submit").performClick()
+            waitFor("session-ask")
+            app.onNodeWithTag("session-ask").performClick()
+            waitFor("remote-display")
+            // High Performance is attempted automatically; the media surface appears once live.
+            waitFor("high-performance-surface")
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            peer.get(10, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun theLauncherOpensTheEditorAndSavesAValidAddress() {
+        app.onNodeWithTag("add-computer").assertIsDisplayed().performClick()
+        app.onNodeWithTag("save-computer").assertIsNotEnabled()
+        app.onNodeWithTag("computer-name").performTextInput("Saved display")
+        app.onNodeWithTag("computer-host").performTextInput("192.0.2.10")
+        app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement("65536")
+        app.onNodeWithTag("save-computer").assertIsNotEnabled()
+        app.onNodeWithTag("computer-port").performTextReplacement("5900")
+        app.onNodeWithTag("save-computer").assertIsEnabled().performClick()
+        waitFor("computer-library")
+        app.waitUntil(5000) { app.onAllNodes(hasText("Saved display")).fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithText("Saved display").assertIsDisplayed()
+    }
+}

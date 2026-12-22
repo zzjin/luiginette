@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright © 2026 Luiginette contributors
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#1753C8" android:pathData="M25,0H83Q108,0 108,25V83Q108,108 83,108H25Q0,108 0,83V25Q0,0 25,0" />
+    <path android:fillColor="#FFFFFF" android:pathData="M24,23H84Q92,23 92,31V63Q92,71 84,71H57V78H68V84H40V78H51V71H24Q16,71 16,63V31Q16,23 24,23" />
+    <path android:fillColor="#122652" android:pathData="M25,29H83Q86,29 86,32V61Q86,64 83,64H25Q22,64 22,61V32Q22,29 25,29" />
+    <path android:fillColor="#8BE9FB" android:pathData="M43,36L68,47L58,50L55,60Z" />
+</vector>
