@@ -112,6 +112,16 @@ class MacClipboardTest {
         assertNull(receive(cut))
     }
 
+    @Test fun multiTokenMatchesExactWireToken() {
+        val message = reply(item(utf8, "matched".toByteArray()))
+        val input1 = DataInputStream(message.inputStream())
+        val pair = MacClipboard.receiveContent(input1.readUnsignedByte(), input1, setOf(1, token, 2))
+        assertEquals(token, pair?.first)
+        assertEquals(ClipboardContent("matched"), pair?.second)
+        val input2 = DataInputStream(message.inputStream())
+        assertNull(MacClipboard.receiveContent(input2.readUnsignedByte(), input2, setOf(1, 2)))
+    }
+
     @Test fun skippedArchivesAreDrainedInSmallChunksEvenWhenTheirContentsAreInvalid() {
         for ((size, expected) in listOf(500_000 to null, 500_000 to token + 1, 3_000_000 to token)) {
             val frame = bytes {

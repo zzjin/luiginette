@@ -40,6 +40,37 @@ class CurtainTest {
         assertEquals(Curtain.State.UNAVAILABLE, Curtain.state(0x5))
     }
 
+    @Test fun unavailableReasonsFollowReferencePriority() {
+        assertEquals(
+            Curtain.UnavailableReason.REQUIRES_STANDARD,
+            Curtain.unavailableReason(0x6, readOnly = false, highPerformance = true),
+        )
+        assertEquals(
+            Curtain.UnavailableReason.NOT_PERMITTED,
+            Curtain.unavailableReason(0x6, readOnly = true, highPerformance = false),
+        )
+        assertEquals(
+            Curtain.UnavailableReason.NONE,
+            Curtain.unavailableReason(0x6, readOnly = false, highPerformance = false),
+        )
+        assertEquals(
+            Curtain.UnavailableReason.REMOTE_SCREEN_LOCKED,
+            Curtain.unavailableReason(Curtain.FLAG_LOCK_SCREEN or Curtain.FLAG_ON_CONSOLE, false, false),
+        )
+        assertEquals(
+            Curtain.UnavailableReason.REMOTE_SCREEN_LOCKED,
+            Curtain.unavailableReason(Curtain.FLAG_LOGIN_WINDOW or Curtain.FLAG_ON_CONSOLE, false, false),
+        )
+        assertEquals(
+            Curtain.UnavailableReason.REMOTE_MANAGEMENT_OFF,
+            Curtain.unavailableReason(Curtain.FLAG_ON_CONSOLE, false, false),
+        )
+        assertEquals(
+            Curtain.UnavailableReason.NOT_ON_CONSOLE,
+            Curtain.unavailableReason(0, false, false),
+        )
+    }
+
     @Test fun controlModeWireValues() {
         assertArrayEquals(byteArrayOf(0x0a, 0, 0, 0), ControlMode.OBSERVE.message())
         assertArrayEquals(byteArrayOf(0x0a, 0, 0, 1), ControlMode.CONTROL.message())

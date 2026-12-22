@@ -13,6 +13,15 @@ import java.text.Normalizer
 internal sealed interface Event {
     data class Key(val symbol: Int, val down: Boolean) : Event
     data class Pointer(val x: Int, val y: Int, val mask: Int) : Event
+    data class Scroll(
+        val x: Int,
+        val y: Int,
+        val deltaX: Int,
+        val deltaY: Int,
+        val phase: Int = 0,
+        val momentumPhase: Int = 0,
+        val flags: Int = MacEvents.SCROLL_FLAG_CONTINUOUS,
+    ) : Event
     class Touch(val target: Digitizer, val fingers: List<Finger>) : Event
     class Text(val value: String) : Event
     class Clipboard(val value: dev.luiginette.clipboard.ClipboardContent) : Event
@@ -85,19 +94,34 @@ internal class MacEvents(private val cipher: InputCipher?, private val send: (By
     fun gesture(event: Event.Gesture) {
         val x = event.x.coerceIn(0, 0xffff)
         val y = event.y.coerceIn(0, 0xffff)
+        val value = if (event.value.isFinite()) event.value else 0.0
         when (event.kind) {
+            1, 2 -> ByteBuffer.allocate(16).apply {
+                // gestureBegin / gestureEnd: seriesType in event.phase
+                put(0x17).put(0).putShort(12).putShort(1).putShort(event.kind.toShort())
+                putInt(event.phase.toInt()).putShort(x.toShort()).putShort(y.toShort())
+            }.array()
             3, 5 -> ByteBuffer.allocate(36).apply {
                 put(0x17).put(0).putShort(32).putShort(2).putShort(event.kind.toShort())
-                putDouble(event.value).putShort(x.toShort()).putShort(y.toShort())
+                putDouble(value).putShort(x.toShort()).putShort(y.toShort())
                 putLong(event.phase).putLong(event.mask)
             }.array()
             4, 7 -> ByteBuffer.allocate(16).apply {
                 put(0x17).put(0).putShort(12).putShort(1).putShort(event.kind.toShort())
                 putShort(x.toShort()).putShort(y.toShort())
             }.array()
+            6 -> ByteBuffer.allocate(52).apply {
+                // gesturePageSwipe: motion in event.phase, swipeMask in event.mask, progress in value
+                put(0x17).put(0).putShort(48).putShort(1).putShort(6)
+                putInt(event.phase.toInt()).putInt(event.mask.toInt())
+                putFloat(value.toFloat())
+                repeat(5) { putFloat(0f) } // positionX/Y, velocityX/Y/Z
+                putInt(0).putInt(0) // flags, flavor
+                putShort(x.toShort()).putShort(y.toShort())
+            }.array()
             8 -> ByteBuffer.allocate(36).apply {
                 put(0x17).put(0).putShort(32).putShort(1).putShort(8)
-                putFloat(event.value.toFloat()).putFloat(0f).putFloat(0f)
+                putFloat(value.toFloat()).putFloat(0f).putFloat(0f)
                 putInt(0).putInt(event.phase.toInt()).putInt(event.mask.toInt())
                 putShort(x.toShort()).putShort(y.toShort())
             }.array()
@@ -110,7 +134,7 @@ internal class MacEvents(private val cipher: InputCipher?, private val send: (By
         if (mask and 0x78 != 0) {
             val dx = ((mask ushr 5) and 1) - ((mask ushr 6) and 1)
             val dy = ((mask ushr 3) and 1) - ((mask ushr 4) and 1)
-            send(scroll(x, y, dx, dy))
+            send(scrollPacket(x, y, dx * 10, dy * 10, phase = 0, momentumPhase = 0, flags = 0))
             return
         }
         // Standard RFB puts the middle button before the right one. Revision 889 swaps them.
@@ -121,13 +145,36 @@ internal class MacEvents(private val cipher: InputCipher?, private val send: (By
         }.array())
     }
 
-    private fun scroll(x: Int, y: Int, dx: Int, dy: Int): ByteArray = ByteBuffer.allocate(58).apply {
+    fun scroll(event: Event.Scroll) {
+        send(scrollPacket(event.x, event.y, event.deltaX, event.deltaY, event.phase, event.momentumPhase, event.flags))
+    }
+
+    private fun scrollPacket(
+        x: Int,
+        y: Int,
+        deltaX: Int,
+        deltaY: Int,
+        phase: Int,
+        momentumPhase: Int,
+        flags: Int,
+    ): ByteArray = ByteBuffer.allocate(58).apply {
+        val pointsPerLine = 10
+        val axes = intArrayOf(deltaX, deltaY, 0)
         put(0x17).put(0).putShort(54).putShort(1).putShort(11)
-        val axes = intArrayOf(dx, dy, 0)
-        axes.forEach { putShort(it.toShort()) }
-        axes.forEach { putInt(it shl 16) }
-        axes.forEach { putInt(it * 10) }
-        putLong(0).putLong(0) // Discrete wheel ticks do not form a momentum gesture.
-        putShort(x.toShort()).putShort(y.toShort())
+        axes.forEach { putShort((it / pointsPerLine).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()) }
+        axes.forEach { putInt(((it.toLong() * 65536L) / pointsPerLine).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()) }
+        axes.forEach { putInt(it) }
+        putInt(phase)
+        putInt(momentumPhase)
+        putInt(0) // scroll count
+        putInt(flags)
+        putShort(x.coerceIn(0, 0xffff).toShort())
+        putShort(y.coerceIn(0, 0xffff).toShort())
     }.array()
+
+    companion object {
+        const val SCROLL_FLAG_INSTANT_MOUSER = 1 shl 0
+        const val SCROLL_FLAG_CONTINUOUS = 1 shl 1
+        const val SCROLL_FLAG_DIRECTION_INVERTED = 1 shl 2
+    }
 }

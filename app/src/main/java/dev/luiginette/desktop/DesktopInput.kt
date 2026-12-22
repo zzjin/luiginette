@@ -64,6 +64,8 @@ interface DesktopActions {
     fun downloadRemoteDrag() {}
     fun dismissRemoteDrag() {}
     fun fetchMacFile(path: String) {}
+    fun cancelDownload() {}
+    fun deleteDownload(file: java.io.File) {}
     fun refreshDownloads() {}
     fun beginDragMode(names: List<String>) {}
     fun dropDragAt(x: Int, y: Int) {}
@@ -73,6 +75,7 @@ interface DesktopActions {
     val sftpBusy: Boolean get() = false
     fun sshAvailable(): Boolean = false
     fun sftpOpen(path: String) {}
+    fun sftpParent() {}
     fun sftpDownload(remotePath: String) {}
     fun sftpUpload(uri: Uri, remoteDirectory: String) {}
     fun attachVideoSurface(surface: Surface, width: Int, height: Int)
@@ -85,6 +88,15 @@ interface DesktopActions {
     fun selectedDocument(uri: Uri)
     fun key(keysym: Int, down: Boolean)
     fun pointer(x: Int, y: Int, mask: Int)
+    fun scroll(
+        x: Int,
+        y: Int,
+        deltaX: Int,
+        deltaY: Int,
+        phase: Int = 0,
+        momentumPhase: Int = 0,
+        flags: Int = dev.luiginette.session.MacEvents.SCROLL_FLAG_CONTINUOUS,
+    ) {}
     fun gesture(kind: Int, x: Int, y: Int, value: Double = 0.0, phase: Long = 0, mask: Long = 4) {}
     fun text(text: String)
     fun sendClipboard(text: String)

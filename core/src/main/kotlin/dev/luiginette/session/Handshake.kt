@@ -32,8 +32,11 @@ enum class Failure {
 
 class SessionException(val reason: Failure) : Exception(reason.name)
 
+data class SelectOffer(val choices: Set<Choice>, val consoleUser: String = "")
+
 internal class ServerInit(val width: Int, val height: Int, val flags: Int, private val bitmap: ByteArray) {
     val observeOnly get() = flags and 3 != 2
+    val maxVirtualDisplays get() = flags ushr 5
     fun accepts(type: Int) = bitmap[type / 8].toInt() and (0x80 ushr (type % 8)) != 0
 }
 
@@ -60,22 +63,50 @@ internal object Opening {
         return server
     }
 
-    fun choices(input: DataInput): Set<Choice> {
+    fun choices(input: DataInput): Set<Choice> = selectOffer(input).choices
+
+    fun selectOffer(input: DataInput): SelectOffer {
         val length = input.readUnsignedShort().also { require(it in 11..1024) }
         val body = ByteBuffer.wrap(input.takeBytes(length))
-        require(body.short.toInt() == 1)
-        val commands = body.int
-        return Choice.entries.filterTo(mutableSetOf()) { commands and (1 shl it.command) != 0 }
-            .ifEmpty { throw SessionException(Failure.NO_SELECTION) }
+        return parseOfferBody(body)
     }
 
-    fun answer(choice: Choice, sealed: ByteArray): ByteArray {
+    internal fun parseOfferBody(body: ByteBuffer): SelectOffer {
+        require(body.short.toInt() == 1)
+        val commands = body.int
+        val choices = Choice.entries.filterTo(mutableSetOf()) { commands and (1 shl it.command) != 0 }
+            .ifEmpty { throw SessionException(Failure.NO_SELECTION) }
+        if (body.remaining() >= 4) body.int // reserved
+        val nameLength = minOf(64, body.remaining())
+        val nameBytes = ByteArray(nameLength).also { if (nameLength > 0) body.get(it) }
+        val nul = nameBytes.indexOf(0)
+        val consoleUser = String(nameBytes, 0, if (nul >= 0) nul else nameBytes.size, Charsets.UTF_8)
+        return SelectOffer(choices, consoleUser)
+    }
+
+    private fun encodeName(name: String): ByteArray {
+        val out = ByteArray(64)
+        var offset = 0
+        var i = 0
+        while (i < name.length) {
+            val codePoint = name.codePointAt(i)
+            val charCount = Character.charCount(codePoint)
+            val bytes = String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8)
+            if (offset + bytes.size >= 64) break // Always leave at least one trailing NUL byte.
+            bytes.copyInto(out, offset)
+            offset += bytes.size
+            i += charCount
+        }
+        return out
+    }
+
+    fun answer(choice: Choice, sealed: ByteArray, viewerName: String = "Luiginette"): ByteArray {
         require(sealed.size == if (choice == Choice.OWN) 128 else 0)
         return ByteBuffer.allocate(74 + sealed.size).apply {
             putShort((72 + sealed.size).toShort())
             putShort(if (choice == Choice.OWN) 2 else 1)
             putInt(0).put(choice.command.toByte()).put(0)
-            put("Luiginette".toByteArray().copyOf(64)).put(sealed)
+            put(encodeName(viewerName)).put(sealed)
         }.array()
     }
 
@@ -174,7 +205,12 @@ internal class Handshake(private val input: DataInput, private val output: Outpu
         return Opening.serverInit(input)
     }
 
-    fun select(choice: Choice, wrap: ByteArray, login: Login) {
+    sealed interface SelectVerdict {
+        data object Accepted : SelectVerdict
+        data class Declined(val offer: SelectOffer?) : SelectVerdict
+    }
+
+    fun selectResult(choice: Choice, wrap: ByteArray, login: Login): SelectVerdict {
         val sealed = if (choice == Choice.OWN) {
             try {
                 credentials(wrap, login.account, login.password)
@@ -185,8 +221,24 @@ internal class Handshake(private val input: DataInput, private val output: Outpu
         output.write(Opening.answer(choice, sealed))
         val length = input.readUnsignedShort().also { require(it in 4..1024) }
         val verdict = ByteBuffer.wrap(input.takeBytes(length))
-        require(verdict.short.toInt() == 1)
-        if (verdict.get().toInt() != 0) throw SessionException(Failure.DENIED)
+        verdict.short // version (1)
+        val status = verdict.get().toInt() and 0xff
+        if (verdict.hasRemaining()) verdict.get() // reserved
+        if (status == 0) return SelectVerdict.Accepted
+        val nextOffer = if (verdict.remaining() >= 13) {
+            val offerLength = verdict.short.toInt() and 0xffff
+            if (offerLength in 11..verdict.remaining()) {
+                val slice = verdict.slice().apply { limit(offerLength) }
+                runCatching { Opening.parseOfferBody(slice) }.getOrNull()
+            } else null
+        } else null
+        return SelectVerdict.Declined(nextOffer)
+    }
+
+    fun select(choice: Choice, wrap: ByteArray, login: Login) {
+        if (selectResult(choice, wrap, login) !is SelectVerdict.Accepted) {
+            throw SessionException(Failure.DENIED)
+        }
     }
 
     fun encrypt(server: ServerInit, wrap: ByteArray, observe: Boolean): Established {

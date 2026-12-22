@@ -82,7 +82,16 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import android.view.WindowInsets as PlatformInsets
 
-internal enum class Panel { None, More, Details, Disconnect, Shortcuts, Files }
+internal enum class Panel { None, More, Details, Disconnect, Shortcuts, Files, Curtain }
+
+internal fun curtainUnavailableString(reason: dev.luiginette.session.Curtain.UnavailableReason): Int? = when (reason) {
+    dev.luiginette.session.Curtain.UnavailableReason.NONE -> null
+    dev.luiginette.session.Curtain.UnavailableReason.REQUIRES_STANDARD -> R.string.curtain_unavailable_standard
+    dev.luiginette.session.Curtain.UnavailableReason.NOT_PERMITTED -> R.string.curtain_unavailable_permitted
+    dev.luiginette.session.Curtain.UnavailableReason.REMOTE_SCREEN_LOCKED -> R.string.curtain_unavailable_locked
+    dev.luiginette.session.Curtain.UnavailableReason.REMOTE_MANAGEMENT_OFF -> R.string.curtain_unavailable_management
+    dev.luiginette.session.Curtain.UnavailableReason.NOT_ON_CONSOLE -> R.string.curtain_unavailable_console
+}
 
 internal class Controls {
     var panel by mutableStateOf(Panel.None)
@@ -196,7 +205,12 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                             if (media) {
                                 val viewport by input.viewport.collectAsState()
                                 val projection = main?.let { Modifier.project(it, viewport?.takeIf { v -> v.layout == layout } ?: Viewport(it.layout)) }
-                                HighPerformanceSurface(actions, frameSize, projection ?: Modifier.fillMaxSize())
+                                HighPerformanceSurface(
+                                    actions,
+                                    frameSize,
+                                    projection ?: Modifier.fillMaxSize(),
+                                    hdr = actions.hdrEnabled(),
+                                )
                                 if (second != null) HighPerformanceSurface(actions,
                                     IntSize(options.secondMediaWidth, options.secondMediaHeight),
                                     Modifier.project(second, Viewport(second.layout)), second = true)
@@ -244,6 +258,8 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 actions.dragPendingNames != null -> R.string.drag_pick_position
                                 viewing -> R.string.desk_read_only
                                 !enabled -> R.string.desk_waiting
+                                options.remoteDisplaysAsleep -> R.string.desk_displays_asleep
+                                options.secureInput -> R.string.desk_secure_input
                                 else -> null
                             }
                             if (status != null) {
@@ -252,7 +268,14 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                     Text(stringResource(status), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                                 }
                             }
-                            ControlStrip(controls, input, actions, readOnly, enabled,
+                            ControlStrip(
+                                controls,
+                                input,
+                                actions,
+                                readOnly,
+                                enabled,
+                                pointsW = pointsW,
+                                pointsH = pointsH,
                                 pickFolder = { folderPicker.launch(null) },
                                 pickFile = { picker.launch(arrayOf("*/*")) },
                             )
@@ -415,6 +438,11 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                         val codec = stats.videoCodec
                         if (codec != null) Text(stringResource(R.string.desk_codec, codec.uppercase()))
                     }
+                    val stats2 = options.secondStatistics
+                    if (stats2 != null) {
+                        Text(stringResource(R.string.desk_stats_leg, 2, stats2.framesPerSecond,
+                            stats2.bitrateBitsPerSecond / 1_000_000.0, stats2.packetLoss * 100.0))
+                    }
                     val shownSize = if (options.highPerformance && options.mediaWidth > 0) {
                         IntSize(options.mediaWidth, options.mediaHeight)
                     } else size
@@ -432,6 +460,15 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                     }))
                     if (options.curtain != null) {
                         Text(stringResource(if (options.isCurtained) R.string.desk_curtain_on else R.string.desk_curtain_off))
+                        if (!options.canCurtain) {
+                            curtainUnavailableString(options.curtainUnavailable)?.let { Text(stringResource(it)) }
+                        }
+                    }
+                    if (options.secureInput) {
+                        Text(stringResource(R.string.desk_secure_input))
+                    }
+                    if (options.remoteDisplaysAsleep) {
+                        Text(stringResource(R.string.desk_displays_asleep))
                     }
                     options.mediaError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -513,6 +550,10 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                             androidx.compose.material3.LinearProgressIndicator(
                                 progress = { fraction.toFloat() }, modifier = Modifier.fillMaxWidth(),
                             )
+                            TextButton(
+                                onClick = { actions.cancelDownload() },
+                                modifier = Modifier.testTag("cancel-download"),
+                            ) { Text(stringResource(R.string.cancel)) }
                         }
                         Text(stringResource(R.string.downloaded_files), style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
@@ -520,12 +561,23 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                             Text(stringResource(R.string.no_downloads))
                         }
                         for (file in actions.completedDownloads) {
-                            TextButton(
-                                onClick = { saving = file; saveLauncher.launch(file.name) },
-                                modifier = Modifier.fillMaxWidth().testTag("download-" + file.name),
+                            androidx.compose.foundation.layout.Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("${file.name} · ${android.text.format.Formatter.formatFileSize(context, file.length())}",
-                                    Modifier.fillMaxWidth())
+                                TextButton(
+                                    onClick = { saving = file; saveLauncher.launch(file.name) },
+                                    modifier = Modifier.weight(1f).testTag("download-" + file.name),
+                                ) {
+                                    Text("${file.name} · ${android.text.format.Formatter.formatFileSize(context, file.length())}",
+                                        Modifier.fillMaxWidth())
+                                }
+                                TextButton(
+                                    onClick = { actions.deleteDownload(file) },
+                                    modifier = Modifier.testTag("delete-download-" + file.name),
+                                ) {
+                                    Text(stringResource(R.string.download_delete), color = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                         if (actions.sshAvailable()) {
@@ -540,6 +592,13 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                                 ) { Text(stringResource(R.string.sftp_title)) }
                             } else {
                                 Text(currentPath, style = MaterialTheme.typography.bodyMedium)
+                                if (currentPath != "/") {
+                                    TextButton(
+                                        onClick = { actions.sftpParent() },
+                                        enabled = !actions.sftpBusy,
+                                        modifier = Modifier.fillMaxWidth().testTag("sftp-parent"),
+                                    ) { Text("..  " + stringResource(R.string.sftp_parent), Modifier.fillMaxWidth()) }
+                                }
                                 if (actions.sftpEntries.isEmpty() && !actions.sftpBusy) {
                                     Text(stringResource(R.string.no_downloads))
                                 }
@@ -570,6 +629,33 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                 },
                 confirmButton = {
                     TextButton(onClick = close, modifier = Modifier.testTag("close-files")) { Text(stringResource(R.string.desk_done)) }
+                },
+            )
+        }
+        Panel.Curtain -> {
+            val defaultNote = stringResource(R.string.curtain_note)
+            var note by remember { mutableStateOf(defaultNote) }
+            AlertDialog(
+                onDismissRequest = close,
+                title = { Text(stringResource(R.string.curtain_raise_title)) },
+                text = {
+                    androidx.compose.material3.OutlinedTextField(
+                        note, { note = it },
+                        Modifier.fillMaxWidth().testTag("curtain-note-field"),
+                        label = { Text(stringResource(R.string.curtain_note_label)) },
+                        maxLines = 4,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { close(); actions.setCurtained(true, note.trim()) },
+                        modifier = Modifier.testTag("confirm-curtain"),
+                    ) { Text(stringResource(R.string.curtain_raise)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = close, modifier = Modifier.testTag("cancel-curtain")) {
+                        Text(stringResource(R.string.desk_cancel))
+                    }
                 },
             )
         }

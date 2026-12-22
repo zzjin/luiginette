@@ -35,6 +35,7 @@ class HighPerformanceController(
     private val onAudio: (dev.luiginette.media.AacEldPacket) -> Unit = {},
     private val onStatistics: (MediaStatistics) -> Unit = {},
     private val bandwidthProfile: Int = 7,
+    private val onLegStatistics: (leg: Int, MediaStatistics) -> Unit = { _, _ -> },
 ) : AutoCloseable {
     init {
         require(legs in 1..2)
@@ -120,7 +121,10 @@ class HighPerformanceController(
             if (remoteAddress != null) {
                 val parsed = MediaNegotiation.parseOffer(message)
                 onDimensions(parsed.video.width, parsed.video.height)
-                pipeline = VideoMediaPipeline(remoteAddress, reply, parsed.video, onPicture, onLoss, onStatistics)
+                pipeline = VideoMediaPipeline(remoteAddress, reply, parsed.video, onPicture, onLoss) { stats ->
+                    onLegStatistics(0, stats)
+                    onStatistics(stats)
+                }
                 if (legs == 2) {
                     val second = parsed.videos[1]
                     onSecondDimensions(second.width, second.height)
@@ -128,8 +132,10 @@ class HighPerformanceController(
                         video = checkNotNull(reply.secondVideo), secondVideo = null, hdr = listOf(reply.hdr[1]),
                     )
                     secondPipeline = VideoMediaPipeline(
-                        remoteAddress, secondPorts, second, onSecondPicture, onLoss, onStatistics,
-                    )
+                        remoteAddress, secondPorts, second, onSecondPicture, onLoss,
+                    ) { stats ->
+                        onLegStatistics(1, stats)
+                    }
                 }
                 if (audio) audioPipeline = AudioMediaPipeline(
                     reply, parsed.audioKeys, onAudio, remoteAddress = remoteAddress, viewerSsrc = parsed.audioSsrc,

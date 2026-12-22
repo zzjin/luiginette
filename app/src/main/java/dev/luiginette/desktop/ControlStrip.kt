@@ -79,7 +79,17 @@ private val KeyFace = Color(0xFF42444B)
 private val Highlight = Color(0xFFC5DAFF)
 
 @Composable
-internal fun ControlStrip(ui: Controls, input: DesktopInput, actions: DesktopActions, readOnly: Boolean, enabled: Boolean, pickFolder: () -> Unit = {}, pickFile: () -> Unit) {
+internal fun ControlStrip(
+    ui: Controls,
+    input: DesktopInput,
+    actions: DesktopActions,
+    readOnly: Boolean,
+    enabled: Boolean,
+    pointsW: Int = 0,
+    pointsH: Int = 0,
+    pickFolder: () -> Unit = {},
+    pickFile: () -> Unit,
+) {
     val context = LocalContext.current
     BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemGestures).padding(8.dp)) {
         val vertical = maxWidth > maxHeight && maxHeight >= 260.dp && !ui.keyboard
@@ -104,6 +114,7 @@ internal fun ControlStrip(ui: Controls, input: DesktopInput, actions: DesktopAct
                                 else -> R.string.desk_touch
                             })
                             Tool("toggle-input-mode", R.string.desk_input_mode, enabled, mode, {
+                                ui.touchChosen = true
                                 ui.nativeTouch = false
                                 ui.relative = !ui.relative
                             }) {
@@ -138,7 +149,7 @@ internal fun ControlStrip(ui: Controls, input: DesktopInput, actions: DesktopAct
                                 ui.keyboard = false
                                 ui.panel = Panel.More
                             }) { Icon(Icons.Default.MoreVert, null) }
-                            MoreMenu(ui, input, actions, enabled, readOnly, slots, pickFile, pickFolder)
+                            MoreMenu(ui, input, actions, enabled, readOnly, slots, pointsW, pointsH, pickFile, pickFolder)
                         }
                     }
                     if (vertical) Column(Modifier.padding(vertical = 5.dp)) { buttons() }
@@ -181,7 +192,18 @@ private fun Tool(tag: String, label: Int, enabled: Boolean = true, state: String
 }
 
 @Composable
-private fun MoreMenu(ui: Controls, input: DesktopInput, actions: DesktopActions, enabled: Boolean, readOnly: Boolean, slots: Int, pickFile: () -> Unit, pickFolder: () -> Unit) {
+private fun MoreMenu(
+    ui: Controls,
+    input: DesktopInput,
+    actions: DesktopActions,
+    enabled: Boolean,
+    readOnly: Boolean,
+    slots: Int,
+    pointsW: Int,
+    pointsH: Int,
+    pickFile: () -> Unit,
+    pickFolder: () -> Unit,
+) {
     val context = LocalContext.current
     val dismiss = { ui.panel = Panel.None }
     val options by actions.options.collectAsState()
@@ -236,8 +258,12 @@ private fun MoreMenu(ui: Controls, input: DesktopInput, actions: DesktopActions,
                 options.highPerformance,
             ) {
                 if (options.highPerformance) actions.stopHighPerformance()
-                else input.viewport.value?.layout?.let { layout ->
-                    actions.startHighPerformance(layout.frameWidth / 2, layout.frameHeight / 2, actions.hpScale())
+                else if (pointsW > 0 && pointsH > 0) {
+                    actions.startHighPerformance(pointsW, pointsH, actions.hpScale())
+                } else {
+                    input.viewport.value?.layout?.let { layout ->
+                        actions.startHighPerformance(layout.frameWidth / 2, layout.frameHeight / 2, actions.hpScale())
+                    }
                 }
             }
         }
@@ -267,13 +293,31 @@ private fun MoreMenu(ui: Controls, input: DesktopInput, actions: DesktopActions,
         }
         if (options.canCurtain) {
             item(R.string.curtain_mode, "curtain-mode", options.isCurtained) {
-                actions.setCurtained(!options.isCurtained)
+                if (options.isCurtained) actions.setCurtained(false)
+                else ui.panel = Panel.Curtain
+            }
+        } else if (options.curtain != null) {
+            val reasonRes = curtainUnavailableString(options.curtainUnavailable)
+            if (reasonRes != null) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(stringResource(R.string.curtain_mode))
+                            Text(stringResource(reasonRes), style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
+                    enabled = false,
+                    modifier = Modifier.testTag("curtain-mode-unavailable"),
+                    onClick = {},
+                )
             }
         }
         if (!readOnly) {
             item(R.string.shortcuts, "keyboard-shortcuts") { ui.panel = Panel.Shortcuts }
         }
-        item(R.string.adaptive_quality, "adaptive-quality", options.adaptive) { actions.quality(!options.adaptive) }
+        if (!options.highPerformance) {
+            item(R.string.adaptive_quality, "adaptive-quality", options.adaptive) { actions.quality(!options.adaptive) }
+        }
         if (options.displays.size > 1 || options.selected != null) {
             item(R.string.all_displays, "all-displays", options.selected == null) { actions.selectDisplay(null) }
             options.displays.forEachIndexed { index, id ->

@@ -7,7 +7,6 @@
 package dev.luiginette.media
 
 import java.nio.ByteBuffer
-import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
@@ -42,6 +41,15 @@ class SrtpSession(
     private val rtcpEncryptionKey: ByteArray
     private val rtcpAuthenticationKey: ByteArray
     private val rtcpEncryptionSalt: ByteArray
+    private val rtpCipherKey: SecretKeySpec
+    private val rtpMacKey: SecretKeySpec
+    private val rtcpCipherKey: SecretKeySpec
+    private val rtcpMacKey: SecretKeySpec
+    private val aesCipher: Cipher = Cipher.getInstance("AES/CTR/NoPadding")
+    private val sha1Mac: Mac = Mac.getInstance("HmacSHA1")
+    private val ivScratch = ByteArray(16)
+    private val rocScratch = ByteArray(4)
+    private var keystreamScratch = ByteArray(0)
     private val replayWindow: Int = replayWindow
     private val rtpStreams = HashMap<Int, RtpState>()
     private val rtcpStreams = HashMap<Int, RtcpState>()
@@ -59,6 +67,10 @@ class SrtpSession(
         rtcpEncryptionKey = derive(key, salt, 0x03, AES_KEY_LENGTH)
         rtcpAuthenticationKey = derive(key, salt, 0x04, HMAC_KEY_LENGTH)
         rtcpEncryptionSalt = derive(key, salt, 0x05, SALT_LENGTH)
+        rtpCipherKey = SecretKeySpec(encryptionKey, "AES")
+        rtpMacKey = SecretKeySpec(authenticationKey, "HmacSHA1")
+        rtcpCipherKey = SecretKeySpec(rtcpEncryptionKey, "AES")
+        rtcpMacKey = SecretKeySpec(rtcpAuthenticationKey, "HmacSHA1")
         key.fill(0)
         salt.fill(0)
     }
@@ -74,14 +86,15 @@ class SrtpSession(
         val state = rtpStreams.getOrPut(ssrc) { RtpState(replayWindow) }
         val sequence = u16(rtp, 2)
         val index = state.outboundIndex(sequence)
-        val protected = rtp.copyOf()
-        val payloadLength = protected.size - headerLength
+        val result = ByteArray(rtp.size + TAG_LENGTH)
+        rtp.copyInto(result)
+        val payloadLength = rtp.size - headerLength
         if (payloadLength > 0) {
-            crypt(protected, headerLength, payloadLength, encryptionKey, encryptionSalt, ssrc, index)
+            cryptInPlace(result, headerLength, payloadLength, rtpCipherKey, encryptionSalt, ssrc, index)
         }
-        val tagInput = protected + intBytes((index ushr 16).toInt())
-        val tag = hmac(authenticationKey, tagInput)
-        return protected + tag.copyOf(TAG_LENGTH)
+        val tag = hmacWithRoc(rtpMacKey, result, rtp.size, (index ushr 16).toInt())
+        tag.copyInto(result, destinationOffset = rtp.size, startIndex = 0, endIndex = TAG_LENGTH)
+        return result
     }
 
     /** Verifies and decrypts one SRTP packet. */
@@ -96,19 +109,72 @@ class SrtpSession(
         val state = rtpStreams[ssrc]
         val candidate = state ?: RtpState(replayWindow)
         val index = candidate.inboundIndex(sequence)
+        return finishUnprotect(packet, headerLength, ssrc, index, state, candidate)
+    }
+
+    /**
+     * Verifies and decrypts an SRTP packet from a sender that may have jumped ahead by more than
+     * half the sequence space (e.g. while the viewer was backgrounded). Tries rollover counters
+     * from the stream's current ROC up to [maximumRollovers] ahead without mutating stream state
+     * unless a candidate authenticates.
+     */
+    @Synchronized
+    fun unprotectAfterJump(packet: ByteArray, maximumRollovers: Int = 16): ByteArray {
+        val firstError = try {
+            return unprotect(packet)
+        } catch (error: SrtpException) {
+            if (error.failure != Failure.REPLAY && error.failure != Failure.AUTHENTICATION) throw error
+            error
+        }
+        requirePacket(packet.size in RTP_MINIMUM_PROTECTED_LENGTH..MAX_PACKET_LENGTH)
+        val headerLength = rtpHeaderLength(packet)
+        requirePacket(packet.size >= headerLength + TAG_LENGTH)
+        val ssrc = u32(packet, 8)
+        val state = rtpStreams[ssrc] ?: throw firstError
+        if (state.highestIndex < 0) throw firstError
+        val sequence = u16(packet, 2)
+        val currentRoc = state.highestIndex ushr 16
         val bodyLength = packet.size - TAG_LENGTH
-        val expected = hmac(authenticationKey, packet.copyOfRange(0, bodyLength) + intBytes((index ushr 16).toInt()))
-        if (!MessageDigest.isEqual(expected.copyOf(TAG_LENGTH), packet.copyOfRange(bodyLength, packet.size))) {
+        for (step in 0..maxOf(0, maximumRollovers)) {
+            val candidateRoc = currentRoc + step
+            if (candidateRoc > MAX_ROC) break
+            val index = (candidateRoc shl 16) or sequence.toLong()
+            if (index <= state.highestIndex) continue
+            val expected = hmacWithRoc(rtpMacKey, packet, bodyLength, candidateRoc.toInt())
+            if (!tagEquals(expected, packet, bodyLength)) continue
+            val clear = packet.copyOfRange(0, bodyLength)
+            val payloadLength = clear.size - headerLength
+            if (payloadLength > 0) {
+                cryptInPlace(clear, headerLength, payloadLength, rtpCipherKey, encryptionSalt, ssrc, index)
+            }
+            validateRtpPadding(clear, headerLength)
+            state.accept(index)
+            return clear
+        }
+        throw firstError
+    }
+
+    private fun finishUnprotect(
+        packet: ByteArray,
+        headerLength: Int,
+        ssrc: Int,
+        index: Long,
+        existing: RtpState?,
+        candidate: RtpState,
+    ): ByteArray {
+        val bodyLength = packet.size - TAG_LENGTH
+        val expected = hmacWithRoc(rtpMacKey, packet, bodyLength, (index ushr 16).toInt())
+        if (!tagEquals(expected, packet, bodyLength)) {
             throw SrtpException(Failure.AUTHENTICATION)
         }
         val clear = packet.copyOfRange(0, bodyLength)
         val payloadLength = clear.size - headerLength
         if (payloadLength > 0) {
-            crypt(clear, headerLength, payloadLength, encryptionKey, encryptionSalt, ssrc, index)
+            cryptInPlace(clear, headerLength, payloadLength, rtpCipherKey, encryptionSalt, ssrc, index)
         }
         validateRtpPadding(clear, headerLength)
         candidate.accept(index)
-        if (state == null) rtpStreams[ssrc] = candidate
+        if (existing == null) rtpStreams[ssrc] = candidate
         return clear
     }
 
@@ -121,16 +187,18 @@ class SrtpSession(
         val ssrc = u32(packet, 4)
         val state = rtcpStreams.getOrPut(ssrc) { RtcpState(replayWindow) }
         val index = state.nextOutboundIndex()
-        val clear = packet.copyOf()
-        val encrypted = clear.copyOf()
+        val result = ByteArray(packet.size + SRTCP_INDEX_LENGTH + TAG_LENGTH)
+        packet.copyInto(result)
         val trailer = E_BIT or index.toInt()
-        val trailerBytes = intBytes(trailer)
-        if (encrypted.size > RTCP_HEADER_LENGTH) {
-            crypt(encrypted, RTCP_HEADER_LENGTH, encrypted.size - RTCP_HEADER_LENGTH,
-                rtcpEncryptionKey, rtcpEncryptionSalt, ssrc, index.toLong())
+        if (packet.size > RTCP_HEADER_LENGTH) {
+            cryptInPlace(result, RTCP_HEADER_LENGTH, packet.size - RTCP_HEADER_LENGTH,
+                rtcpCipherKey, rtcpEncryptionSalt, ssrc, index)
         }
-        val authenticated = encrypted + trailerBytes
-        return authenticated + hmac(rtcpAuthenticationKey, authenticated).copyOf(TAG_LENGTH)
+        putIntBe(result, packet.size, trailer)
+        val authenticatedLength = packet.size + SRTCP_INDEX_LENGTH
+        val tag = hmacSlice(rtcpMacKey, result, authenticatedLength)
+        tag.copyInto(result, destinationOffset = authenticatedLength, startIndex = 0, endIndex = TAG_LENGTH)
+        return result
     }
 
     /** Verifies and decrypts one SRTCP packet. */
@@ -147,21 +215,70 @@ class SrtpSession(
         val state = rtcpStreams[ssrc]
         val candidate = state ?: RtcpState(replayWindow)
         val authenticatedLength = packet.size - TAG_LENGTH
-        val expected = hmac(rtcpAuthenticationKey, packet.copyOfRange(0, authenticatedLength))
-        if (!MessageDigest.isEqual(expected.copyOf(TAG_LENGTH), packet.copyOfRange(authenticatedLength, packet.size))) {
+        val expected = hmacSlice(rtcpMacKey, packet, authenticatedLength)
+        if (!tagEquals(expected, packet, authenticatedLength)) {
             throw SrtpException(Failure.AUTHENTICATION)
         }
         requirePacket(encrypted)
         if (candidate.seen(index)) throw SrtpException(Failure.REPLAY)
         val clear = packet.copyOfRange(0, trailerOffset)
         if (clear.size > RTCP_HEADER_LENGTH) {
-            crypt(clear, RTCP_HEADER_LENGTH, clear.size - RTCP_HEADER_LENGTH,
-                rtcpEncryptionKey, rtcpEncryptionSalt, ssrc, index.toLong())
+            cryptInPlace(clear, RTCP_HEADER_LENGTH, clear.size - RTCP_HEADER_LENGTH,
+                rtcpCipherKey, rtcpEncryptionSalt, ssrc, index.toLong())
         }
         validateRtcp(clear)
         candidate.accept(index)
         if (state == null) rtcpStreams[ssrc] = candidate
         return clear
+    }
+
+    private fun cryptInPlace(
+        buffer: ByteArray,
+        offset: Int,
+        length: Int,
+        keySpec: SecretKeySpec,
+        salt: ByteArray,
+        ssrc: Int,
+        index: Long,
+    ) {
+        salt.copyInto(ivScratch, destinationOffset = 0, startIndex = 0, endIndex = SALT_LENGTH)
+        ivScratch[14] = 0
+        ivScratch[15] = 0
+        ivScratch[4] = (ivScratch[4].toInt() xor (ssrc ushr 24)).toByte()
+        ivScratch[5] = (ivScratch[5].toInt() xor (ssrc ushr 16)).toByte()
+        ivScratch[6] = (ivScratch[6].toInt() xor (ssrc ushr 8)).toByte()
+        ivScratch[7] = (ivScratch[7].toInt() xor ssrc).toByte()
+        var value = index
+        for (i in 13 downTo 8) {
+            ivScratch[i] = (ivScratch[i].toInt() xor value.toInt()).toByte()
+            value = value ushr 8
+        }
+        if (keystreamScratch.size < length) keystreamScratch = ByteArray(maxOf(length, 2048))
+        aesCipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(ivScratch))
+        val produced = aesCipher.doFinal(buffer, offset, length, keystreamScratch, 0)
+        keystreamScratch.copyInto(buffer, destinationOffset = offset, startIndex = 0, endIndex = produced)
+    }
+
+    private fun hmacWithRoc(keySpec: SecretKeySpec, input: ByteArray, length: Int, roc: Int): ByteArray {
+        putIntBe(rocScratch, 0, roc)
+        sha1Mac.init(keySpec)
+        sha1Mac.update(input, 0, length)
+        sha1Mac.update(rocScratch, 0, 4)
+        return sha1Mac.doFinal()
+    }
+
+    private fun hmacSlice(keySpec: SecretKeySpec, input: ByteArray, length: Int): ByteArray {
+        sha1Mac.init(keySpec)
+        sha1Mac.update(input, 0, length)
+        return sha1Mac.doFinal()
+    }
+
+    private fun tagEquals(expected: ByteArray, packet: ByteArray, offset: Int): Boolean {
+        var diff = 0
+        for (i in 0 until TAG_LENGTH) {
+            diff = diff or (expected[i].toInt() xor packet[offset + i].toInt())
+        }
+        return diff == 0
     }
 
     /** Discards all RTP and SRTCP state associated with an SSRC. */
@@ -379,30 +496,19 @@ class SrtpSession(
             return aesCtr(masterKey, counter + byteArrayOf(0, 0), length)
         }
 
-        fun crypt(packet: ByteArray, offset: Int, length: Int, key: ByteArray, salt: ByteArray, ssrc: Int, index: Long) {
-            val iv = salt.copyOf() + byteArrayOf(0, 0)
-            val ssrcBytes = intBytes(ssrc)
-            for (i in 0 until 4) iv[4 + i] = (iv[4 + i].toInt() xor ssrcBytes[i].toInt()).toByte()
-            val indexBytes = longBytes(index)
-            for (i in 0 until 6) iv[13 - i] = (iv[13 - i].toInt() xor indexBytes[7 - i].toInt()).toByte()
-            val stream = aesCtr(key, iv, length)
-            for (i in 0 until length) packet[offset + i] = (packet[offset + i].toInt() xor stream[i].toInt()).toByte()
-        }
-
         fun aesCtr(key: ByteArray, iv: ByteArray, length: Int): ByteArray {
             val cipher = Cipher.getInstance("AES/CTR/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
             return cipher.doFinal(ByteArray(length))
         }
 
-        fun hmac(key: ByteArray, input: ByteArray): ByteArray {
-            val mac = Mac.getInstance("HmacSHA1")
-            mac.init(SecretKeySpec(key, "HmacSHA1"))
-            return mac.doFinal(input)
+        fun putIntBe(bytes: ByteArray, offset: Int, value: Int) {
+            bytes[offset] = (value ushr 24).toByte()
+            bytes[offset + 1] = (value ushr 16).toByte()
+            bytes[offset + 2] = (value ushr 8).toByte()
+            bytes[offset + 3] = value.toByte()
         }
 
-        fun intBytes(value: Int): ByteArray = ByteBuffer.allocate(4).putInt(value).array()
-        fun longBytes(value: Long): ByteArray = ByteBuffer.allocate(8).putLong(value).array()
         fun u16(bytes: ByteArray, offset: Int): Int = ((bytes[offset].toInt() and 0xff) shl 8) or (bytes[offset + 1].toInt() and 0xff)
         fun u32(bytes: ByteArray, offset: Int): Int = ByteBuffer.wrap(bytes, offset, 4).int
         fun requirePacket(condition: Boolean) { if (!condition) throw SrtpException(Failure.INVALID_PACKET) }

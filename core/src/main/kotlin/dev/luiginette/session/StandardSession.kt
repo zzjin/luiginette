@@ -27,7 +27,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -52,10 +51,16 @@ private const val OFFER_WAIT_MS = 2_000L
 interface SessionObserver {
     suspend fun login(): Login
     suspend fun choose(choices: Set<Choice>): Choice
+    /** Offers both choices and the console user's display name when known. */
+    suspend fun choose(offer: SelectOffer): Choice = choose(offer.choices)
     /** Borrowed pixels; copy synchronously before returning. */
     fun frame(frame: DesktopFrame)
     fun clipboard(text: String?) {}
     fun clipboardContent(content: ClipboardContent?) = clipboard(content?.text)
+    /** Called when the Mac announces its pasteboard changed (MiscStatus 2). */
+    fun remotePasteboardChanged() {}
+    /** Called when the Mac moved the session off its virtual displays (e.g. user session change, status 17). */
+    fun reassertHighPerformance() {}
     fun cursor(state: CursorState) {}
     fun qualityFallback() {}
     fun mediaState(state: HighPerformanceController.State) {}
@@ -96,8 +101,18 @@ data class SessionState(
     val controlMode: ControlMode = ControlMode.CONTROL,
     /** Curtain state as the latest Mac layout reports it; null before the first layout. */
     val curtain: Curtain.State? = null,
-    /** Latest one-second High Performance figures; null outside HP media. */
+    /** Why curtain mode is unavailable, mirroring Swift `curtainCapability`. */
+    val curtainUnavailable: Curtain.UnavailableReason = Curtain.UnavailableReason.NOT_ON_CONSOLE,
+    /** True while a secure text field has focus on the Mac (KeyboardSource flag bit 0). */
+    val secureInput: Boolean = false,
+    /** Latest input source identifier reported by the Mac (KeyboardSource 0x455). */
+    val inputSourceId: String = "",
+    /** True when the Mac reports its physical displays are asleep (status 5/6). */
+    val remoteDisplaysAsleep: Boolean = false,
+    /** Latest one-second High Performance figures for leg 0; null outside HP media. */
     val statistics: dev.luiginette.media.MediaStatistics? = null,
+    /** Latest one-second High Performance figures for leg 1 (dual-display mode). */
+    val secondStatistics: dev.luiginette.media.MediaStatistics? = null,
     /** Why the last High Performance negotiation failed, for the session details. */
     val mediaError: String? = null,
 ) {
@@ -112,6 +127,8 @@ data class Timing(
     val layoutGraceMs: Long = 1_500,
     // macOS drops input for about two seconds after login even if the picture is ready.
     val inputGraceMs: Long = 2_600,
+    val displayChangeHoldMs: Long = 1_000,
+    val pointerNudgeDelayMs: Long = 150,
     val closeMs: Long = 1_000,
 )
 
@@ -148,7 +165,7 @@ class StandardSession(
     val state = mutableState.asStateFlow()
     private val started = AtomicBoolean()
     private val failure = AtomicReference<Failure?>(null)
-    private val clipboardRequest = AtomicInteger(0)
+    private val clipboardRequests = java.util.concurrent.ConcurrentHashMap<Int, Job>()
     private val dropAnswer = AtomicReference<Pair<Int, CompletableDeferred<String>>?>()
     private var nextToken = 1
     @Volatile private var socket: Socket? = null
@@ -156,6 +173,11 @@ class StandardSession(
     @Volatile private var stopping = false
     @Volatile private var visible = true
     private var graceElapsed = false
+    private var displayChangeHoldUntilNanos = 0L
+    private val heldInput = ArrayDeque<Event>()
+    private var pendingPointerMove: Event.Pointer? = null
+    private var pointerNudgeJob: Job? = null
+    private var sessionScope: kotlinx.coroutines.CoroutineScope? = null
     private var layoutGeneration = 0L
     private var acceptsTouch = false
     @Volatile private var highPerformance: HighPerformanceController? = null
@@ -174,6 +196,7 @@ class StandardSession(
         socket = connection
         try {
             coroutineScope {
+                sessionScope = this
                 // A cancelled coroutine does not interrupt a blocking java.net read or write.
                 val guard = launch(start = CoroutineStart.UNDISPATCHED) {
                     try { awaitCancellation() } finally { closeSocket() }
@@ -202,11 +225,19 @@ class StandardSession(
             stopping = true
             closeSocket()
             socket = null
+            sessionScope = null
+            pointerNudgeJob?.cancel()
+            pointerNudgeJob = null
+            synchronized(this@StandardSession) {
+                heldInput.clear()
+                pendingPointerMove = null
+            }
             highPerformance?.close()
             highPerformance = null
             files.close()
             outgoing.cancel()
-            clipboardRequest.set(0)
+            clipboardRequests.values.forEach { it.cancel() }
+            clipboardRequests.clear()
             display.close()
         }
     }
@@ -232,16 +263,26 @@ class StandardSession(
                 try {
                     val server = handshake.initialise()
                     if (server.flags and 4 != 0) {
-                        val offered = Opening.choices(wire)
-                        timer.cancel()
-                        val answer = observer.choose(offered)
-                        require(answer in offered)
-                        phase(Stage.WAITING_PERMISSION)
-                        // The Mac waits indefinitely for an answer to an explicit sharing request.
-                        if (answer == Choice.ASK) connection.soTimeout = 0 else timer = deadline()
-                        handshake.select(answer, wrap, login)
-                        connection.soTimeout = timing.handshakeMs
-                        if (answer == Choice.ASK) timer = deadline()
+                        var offer: SelectOffer? = Opening.selectOffer(wire)
+                        while (offer != null) {
+                            timer.cancel()
+                            val current = offer
+                            val answer = observer.choose(current)
+                            require(answer in current.choices)
+                            phase(Stage.WAITING_PERMISSION)
+                            // The Mac waits indefinitely for an answer to an explicit sharing request.
+                            if (answer == Choice.ASK) connection.soTimeout = 0 else timer = deadline()
+                            val verdict = handshake.selectResult(answer, wrap, login)
+                            connection.soTimeout = timing.handshakeMs
+                            if (answer == Choice.ASK) timer = deadline()
+                            offer = when (verdict) {
+                                Handshake.SelectVerdict.Accepted -> null
+                                is Handshake.SelectVerdict.Declined -> {
+                                    // Match Swift: a declined request leaves the connection open with a fresh offer.
+                                    verdict.offer ?: throw SessionException(Failure.DENIED)
+                                }
+                            }
+                        }
                     }
                     phase(Stage.ENCRYPTING)
                     handshake.encrypt(server, wrap, observe) to wire
@@ -261,11 +302,15 @@ class StandardSession(
             Stage.PREPARING,
             session.readOnly,
             canUpload = session.server.accepts(0x22),
-            canHighPerformance = session.server.accepts(0x1c) && session.server.accepts(0x1d),
+            canHighPerformance = session.server.accepts(0x1c) && session.server.accepts(0x1d) &&
+                session.server.maxVirtualDisplays >= 1,
         )
         acceptsTouch = session.server.accepts(0x26)
         serverObserveOnly = session.server.observeOnly
         display.onTransfer = files::receive
+        display.onKeyboardSource = { sourceId, secure ->
+            mutableState.update { it.copy(inputSourceId = sourceId, secureInput = secure) }
+        }
         display.onDragPasteboard = { _, uncompressed, compressed ->
             try {
                 val offer = dev.luiginette.transfer.DragPasteboard.parse(uncompressed, compressed)
@@ -323,11 +368,14 @@ class StandardSession(
         display.onStatus = { status ->
             when (status) {
                 1 -> throw SessionException(Failure.ENDED)
+                2 -> if (visible && !stopping) observer.remotePasteboardChanged()
+                5 -> mutableState.update { it.copy(remoteDisplaysAsleep = true) }
+                6 -> mutableState.update { it.copy(remoteDisplaysAsleep = false) }
                 9 -> changeControl(observe || session.server.observeOnly)
                 10 -> changeControl(true)
+                17 -> if (highPerformance != null && !stopping) observer.reassertHighPerformance()
             }
         }
-        var clipboardTimer: Job? = null
         val writer = launch {
             try {
                 val output = connection.getOutputStream()
@@ -352,16 +400,18 @@ class StandardSession(
                             when (val event = item.event) {
                                 is Event.Key -> events.key(event.symbol, event.down)
                                 is Event.Pointer -> events.pointer(event)
+                                is Event.Scroll -> events.scroll(event)
                                 is Event.Touch -> events.touch(event)
                                 is Event.Gesture -> events.gesture(event)
                                 is Event.Text -> events.text(event.value) { item.epoch == epoch && !stopping }
                                 is Event.Fetch -> {
-                                    send(MacClipboard.fetch(event.token))
-                                    clipboardTimer?.cancel()
-                                    clipboardTimer = launch {
+                                    val timeoutJob = launch(start = CoroutineStart.LAZY) {
                                         delay(10_000)
-                                        if (clipboardRequest.compareAndSet(event.token, 0)) observer.clipboardContent(null)
+                                        if (clipboardRequests.remove(event.token) != null) observer.clipboardContent(null)
                                     }
+                                    clipboardRequests[event.token] = timeoutJob
+                                    send(MacClipboard.fetch(event.token))
+                                    timeoutJob.start()
                                 }
                                 is Event.Clipboard -> {
                                     val message = MacClipboard.send(event.value)
@@ -381,9 +431,15 @@ class StandardSession(
                             break
                         }
                     }
+                    // Drain the newest coalesced pointer move if the channel had backed up.
+                    val coalesced = synchronized(this@StandardSession) {
+                        if (stopping) null else pendingPointerMove.also { pendingPointerMove = null }
+                    }
+                    if (coalesced != null) events.pointer(coalesced)
                 }
             } finally {
-                clipboardTimer?.cancel()
+                clipboardRequests.values.forEach { it.cancel() }
+                clipboardRequests.clear()
                 closeSocket()
             }
         }
@@ -400,6 +456,7 @@ class StandardSession(
             synchronized(this@StandardSession) {
                 graceElapsed = true
                 refreshInput()
+                flushHeldInputLocked()
             }
         }
         try {
@@ -416,10 +473,11 @@ class StandardSession(
                         presented(frame.generation)
                     }
                 }, { type, data ->
-                    val expected = clipboardRequest.get().takeIf { it != 0 }
-                    val text = MacClipboard.receiveContent(type, data, expected)
-                    if (text != null && expected != null && clipboardRequest.compareAndSet(expected, 0)) {
-                        if (visible && !stopping) observer.clipboardContent(text)
+                    val matched = MacClipboard.receiveContent(type, data, clipboardRequests.keys.toSet())
+                    if (matched != null) {
+                        val (token, content) = matched
+                        clipboardRequests.remove(token)?.cancel()
+                        if (visible && !stopping) observer.clipboardContent(content)
                     }
                 })
                 // HP sends layouts without Standard pixel rectangles, in either order with ports.
@@ -444,8 +502,9 @@ class StandardSession(
             mutableState.update {
                 val ids = if (layout.selection == null) layout.screens.map { screen -> screen.id } else it.displays
                 val touch = acceptsTouch && layout.flags and 4 != 0 && layout.screens.size == 1
+                val unavailable = Curtain.unavailableReason(layout.flags, it.readOnly, it.highPerformance)
                 it.copy(stage = Stage.LIVE, generation = generation, displays = ids, selected = layout.selection,
-                    canTouch = touch, curtain = curtain)
+                    canTouch = touch, curtain = curtain, curtainUnavailable = unavailable)
             }
             // The saved quality choice takes effect with the first usable layout.
             if (initialAdaptive && !adaptiveApplied) {
@@ -462,7 +521,13 @@ class StandardSession(
     @Synchronized private fun changeControl(readOnly: Boolean) {
         if (readOnly != state.value.readOnly) {
             releaseInput()
-            mutableState.update { it.copy(readOnly = readOnly) }
+            val flags = display.layout?.flags ?: 0
+            mutableState.update {
+                it.copy(
+                    readOnly = readOnly,
+                    curtainUnavailable = Curtain.unavailableReason(flags, readOnly, it.highPerformance),
+                )
+            }
             refreshInput()
         }
     }
@@ -479,8 +544,68 @@ class StandardSession(
         if (!stopping && outgoing.trySend(item).isFailure) abort(Failure.OVERLOAD)
     }
 
+    private fun isInputHeldLocked(): Boolean =
+        !graceElapsed || System.nanoTime() < displayChangeHoldUntilNanos
+
+    private fun flushHeldInputLocked() {
+        if (stopping || !visible || state.value.readOnly || isInputHeldLocked()) return
+        while (heldInput.isNotEmpty()) {
+            val event = heldInput.removeFirst()
+            if (outgoing.trySend(Outgoing.Input(event, epoch)).isFailure) {
+                abort(Failure.OVERLOAD)
+                return
+            }
+        }
+    }
+
     @Synchronized private fun submit(event: Event) {
-        if (state.value.inputReady && !stopping) enqueue(Outgoing.Input(event, epoch))
+        if (stopping) return
+        val current = state.value
+        if (current.inputReady) {
+            if (isInputHeldLocked()) {
+                if (heldInput.size < 256) heldInput.addLast(event)
+                return
+            }
+            if (outgoing.trySend(Outgoing.Input(event, epoch)).isFailure) {
+                if (event is Event.Pointer && event.mask == 0) {
+                    // Coalesce unpressed pointer moves instead of failing the session on a temporary backlog.
+                    pendingPointerMove = event
+                } else {
+                    abort(Failure.OVERLOAD)
+                }
+            } else if (event is Event.Pointer && event.mask == 0) {
+                schedulePointerNudgeLocked(event)
+            } else if (event is Event.Pointer && event.mask != 0) {
+                pointerNudgeJob?.cancel()
+                pointerNudgeJob = null
+            }
+        } else if (visible && current.stage == Stage.LIVE && !current.readOnly && isInputHeldLocked()) {
+            // Match Swift: hold input made during login settling or display changes and replay it in order.
+            if (heldInput.size < 256) heldInput.addLast(event)
+        }
+    }
+
+    private fun schedulePointerNudgeLocked(last: Event.Pointer) {
+        val delayMs = timing.pointerNudgeDelayMs
+        if (delayMs <= 0L) return
+        val scope = sessionScope ?: return
+        val layout = display.layout ?: return
+        val nudgeX = when {
+            last.x + 1 in 1 until (layout.width - 1) -> last.x + 1
+            last.x - 1 in 1 until (layout.width - 1) -> last.x - 1
+            else -> return
+        }
+        pointerNudgeJob?.cancel()
+        val capturedEpoch = epoch
+        pointerNudgeJob = scope.launch {
+            delay(delayMs)
+            synchronized(this@StandardSession) {
+                if (stopping || !visible || epoch != capturedEpoch || state.value.readOnly || isInputHeldLocked()) return@synchronized
+                val nudge = Event.Pointer(nudgeX, last.y, 0)
+                outgoing.trySend(Outgoing.Input(nudge, capturedEpoch))
+                outgoing.trySend(Outgoing.Input(last, capturedEpoch))
+            }
+        }
     }
 
     fun quality(adaptive: Boolean) {
@@ -517,6 +642,22 @@ class StandardSession(
     }
 
     /**
+     * Returns virtual-display requests matching the Mac's physical screens (main first, left-to-right),
+     * mirroring Swift `ARDEngine.requests(matching:limit:)`.
+     */
+    fun physicalDisplayRequests(limit: Int = 2, hdr: Boolean = false): List<MediaNegotiation.DisplayRequest> {
+        val layout = display.layout ?: return emptyList()
+        val physical = layout.screens
+            .filter { it.flags and 4 == 0 } // Skip another viewer's dynamic virtual displays.
+            .sortedWith(compareByDescending<DesktopScreen> { it.main }.thenBy { it.points.left }.thenBy { it.points.top })
+            .take(limit.coerceIn(1, 2))
+        return physical.map { screen ->
+            val scale = if (screen.density >= 1.5 && screen.points.width * 2 <= 3840 && screen.points.height * 2 <= 2160) 2 else 1
+            MediaNegotiation.DisplayRequest(screen.points.width, screen.points.height, scale, hdr = hdr)
+        }
+    }
+
+    /**
      * Starts control negotiation after Standard has produced a usable layout. [codec]/[hdr]
      * are the device-probed preference from the app layer; [legs] is 1 or 2.
      */
@@ -529,25 +670,40 @@ class StandardSession(
         legs: Int = 1,
         audio: Boolean = true,
         bandwidthProfile: Int = 7,
+        dynamic: Boolean = true,
+        explicitRequests: List<MediaNegotiation.DisplayRequest>? = null,
     ): Boolean {
         if (state.value.stage != Stage.LIVE || stopping || highPerformance != null) return false
-        val legCount = legs.coerceIn(1, 2)
+        if (!state.value.canHighPerformance) return false
+        val requests = if (!explicitRequests.isNullOrEmpty()) {
+            explicitRequests.take(2).map { req ->
+                MediaNegotiation.fitRequest(req.copy(hdr = req.hdr && codec == MediaVideoCodec.HEVC), bandwidthProfile)
+            }
+        } else {
+            val legCount = legs.coerceIn(1, 2)
+            if (windowWidth <= 0 || windowHeight <= 0 || scale !in 1..2) return false
+            val wanted = MediaNegotiation.fitRequest(
+                MediaNegotiation.DisplayRequest(windowWidth, windowHeight, scale, hdr = hdr && codec == MediaVideoCodec.HEVC),
+                bandwidthProfile,
+            )
+            List(legCount) { wanted }
+        }
+        val legCount = requests.size
         hpLegs = legCount
-        if (!state.value.canHighPerformance || windowWidth <= 0 || windowHeight <= 0 || scale !in 1..2) return false
         decodedLegs = 0
-        val wanted = MediaNegotiation.fitRequest(
-            MediaNegotiation.DisplayRequest(windowWidth, windowHeight, scale, hdr = hdr && codec == MediaVideoCodec.HEVC),
-            bandwidthProfile,
-        )
-        val requests = List(legCount) { wanted }
         hpTargetSizes = requests.map { it.width * it.scale to it.height * it.scale }
-        val configuration = MediaNegotiation.setDisplayConfiguration(requests, dynamic = true)
+        val configuration = MediaNegotiation.setDisplayConfiguration(requests, dynamic = dynamic)
+        displayChangeHoldUntilNanos = System.nanoTime() + timing.displayChangeHoldMs * 1_000_000L
+        sessionScope?.launch {
+            delay(timing.displayChangeHoldMs)
+            synchronized(this@StandardSession) { flushHeldInputLocked() }
+        }
         val controller = HighPerformanceController(
             send = ::request,
             remoteAddress = socket?.inetAddress,
             codec = codec,
             bandwidthProfile = bandwidthProfile,
-            hdr = wanted.hdr,
+            hdr = requests.any { it.hdr },
             legs = legCount,
             audio = audio,
             onPicture = { picture ->
@@ -566,15 +722,19 @@ class StandardSession(
                 observer.mediaSecondDimensions(width, height)
             },
             onAudio = observer::mediaAudio,
-            onStatistics = { stats ->
-                mutableState.update { it.copy(statistics = stats) }
+            onLegStatistics = { leg, stats ->
+                mutableState.update {
+                    if (leg == 0) it.copy(statistics = stats) else it.copy(secondStatistics = stats)
+                }
             },
         )
         highPerformance = controller
         pendingOffer = false
         mutableState.update {
             it.copy(highPerformance = true, mediaState = HighPerformanceController.State.WAITING_PORTS, mediaError = null,
-                mediaWidth = 0, mediaHeight = 0, secondMediaWidth = 0, secondMediaHeight = 0, statistics = null)
+                mediaWidth = 0, mediaHeight = 0, secondMediaWidth = 0, secondMediaHeight = 0,
+                statistics = null, secondStatistics = null,
+                curtainUnavailable = Curtain.UnavailableReason.REQUIRES_STANDARD)
         }
         controller.start(configuration)
         observer.mediaState(HighPerformanceController.State.WAITING_PORTS)
@@ -654,11 +814,15 @@ class StandardSession(
         pendingOffer = false
         offerTimer?.cancel()
         offerTimer = null
+        val flags = display.layout?.flags ?: 0
         mutableState.update {
             it.copy(
                 highPerformance = false,
                 mediaState = HighPerformanceController.State.FAILED,
                 mediaError = reason,
+                statistics = null,
+                secondStatistics = null,
+                curtainUnavailable = Curtain.unavailableReason(flags, it.readOnly, highPerformance = false),
             )
         }
         observer.mediaState(HighPerformanceController.State.FAILED)
@@ -673,9 +837,17 @@ class StandardSession(
         offerTimer = null
         if (restore && !stopping) request(display.quality(state.value.adaptive))
         observer.mediaSurfaceReady(false)
+        val flags = display.layout?.flags ?: 0
         mutableState.update {
-            it.copy(highPerformance = false, mediaState = HighPerformanceController.State.CLOSED,
-                secondMediaWidth = 0, secondMediaHeight = 0, statistics = null)
+            it.copy(
+                highPerformance = false,
+                mediaState = HighPerformanceController.State.CLOSED,
+                secondMediaWidth = 0,
+                secondMediaHeight = 0,
+                statistics = null,
+                secondStatistics = null,
+                curtainUnavailable = Curtain.unavailableReason(flags, it.readOnly, highPerformance = false),
+            )
         }
         observer.mediaState(HighPerformanceController.State.CLOSED)
     }
@@ -694,7 +866,7 @@ class StandardSession(
         directory: String = "~/Downloads",
     ): Receipt =
         withContext(Dispatchers.IO) {
-            if (!state.value.inputReady || !state.value.canUpload || stopping) throw IOException()
+            if (!state.value.inputReady || !state.value.canUpload || state.value.readOnly || stopping) throw IOException()
             files.send(name, size, source, progress, directory)
         }
 
@@ -751,6 +923,22 @@ class StandardSession(
         if (x in 0 until layout.width && y in 0 until layout.height) submit(Event.Pointer(x, y, mask))
     }
 
+    /** Sends a smooth or discrete scroll wheel event with optional phase/momentum flags. */
+    fun scroll(
+        x: Int,
+        y: Int,
+        deltaX: Int,
+        deltaY: Int,
+        phase: Int = 0,
+        momentumPhase: Int = 0,
+        flags: Int = MacEvents.SCROLL_FLAG_CONTINUOUS,
+    ) {
+        val layout = display.layout ?: return
+        if (x in 0 until layout.width && y in 0 until layout.height) {
+            submit(Event.Scroll(x, y, deltaX, deltaY, phase, momentumPhase, flags))
+        }
+    }
+
     /** Sends an Apple event2 gesture in framebuffer coordinates. */
     fun gesture(kind: Int, x: Int, y: Int, value: Double = 0.0, phase: Long = 0, mask: Long = 4) {
         val layout = display.layout ?: return
@@ -770,13 +958,19 @@ class StandardSession(
     @Synchronized fun fetchClipboard() {
         if (!state.value.inputReady || stopping) return
         val token = nextToken++
-        if (clipboardRequest.compareAndSet(0, token)) submit(Event.Fetch(token))
+        if (nextToken <= 0) nextToken = 1
+        submit(Event.Fetch(token))
     }
 
     /** Losing focus invalidates queued input, then releases only keys/buttons already transmitted. */
     @Synchronized fun releaseInput() {
         epoch++
-        clipboardRequest.set(0)
+        pointerNudgeJob?.cancel()
+        pointerNudgeJob = null
+        heldInput.clear()
+        pendingPointerMove = null
+        clipboardRequests.values.forEach { it.cancel() }
+        clipboardRequests.clear()
         enqueue(Outgoing.Release)
     }
 
@@ -786,6 +980,7 @@ class StandardSession(
             visible = value
             if (!value) releaseInput()
             refreshInput()
+            if (value) flushHeldInputLocked()
         }
         // Display callbacks may already hold the decoder's monitor when they invalidate input.
         request(if (value) display.resume() else display.pause())
@@ -796,6 +991,10 @@ class StandardSession(
         if (stopping) return
         stopping = true
         epoch++
+        pointerNudgeJob?.cancel()
+        pointerNudgeJob = null
+        heldInput.clear()
+        pendingPointerMove = null
         refreshInput()
         if (state.value.stage != Stage.LIVE || outgoing.trySend(Outgoing.Stop).isFailure) closeSocket()
     }

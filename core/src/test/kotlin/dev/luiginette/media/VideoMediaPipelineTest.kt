@@ -241,6 +241,37 @@ class VideoMediaPipelineTest {
         }
     }
 
+    @Test fun hevcOfferSwitchesDynamicallyToIncomingH264Packets() {
+        val master = ByteArray(46) { (it * 7).toByte() }
+        val sender = SrtpSession(SrtpSession.Direction.OUTBOUND, master)
+        val pictures = java.util.concurrent.LinkedBlockingQueue<MediaPicture>()
+        val stats = CopyOnWriteArrayList<MediaStatistics>()
+        DatagramSocket(0).use { remote ->
+            VideoMediaPipeline(
+                InetAddress.getLoopbackAddress(),
+                MediaReply.Ports(0, remote.localPort, null, listOf(false)),
+                video(master).copy(codec = MediaVideoCodec.HEVC),
+                onPicture = { pictures.add(it) },
+                onStatistics = { stats += it },
+            ).use { pipeline ->
+                pipeline.startReceiving(0)
+                // Send H.264 (PT 123) SPS/PPS/IDR into a pipeline opened with HEVC preference.
+                val sps = byteArrayOf(0x67, 0x42, 0x00, 0x1f)
+                val pps = byteArrayOf(0x68, 0xce.toByte(), 0x06, 0xe2.toByte())
+                send(remote, pipeline.localPort, sender.protect(rtp(1, timestamp = 200, marker = false, payload = sps)))
+                send(remote, pipeline.localPort, sender.protect(rtp(2, timestamp = 200, marker = false, payload = pps)))
+                send(remote, pipeline.localPort, sender.protect(rtp(3, timestamp = 200, marker = true, payload = byteArrayOf(0x65, 1, 2))))
+                val picture = requireNotNull(pictures.poll(2, TimeUnit.SECONDS))
+                assertTrue(picture is H264Picture)
+                val h264 = picture as H264Picture
+                assertEquals(200L, h264.unit.timestamp)
+                assertTrue(h264.unit.isKeyframe)
+                waitUntil(1_500) { stats.any { it.videoCodec == "h264" } }
+                assertTrue(stats.any { it.videoCodec == "h264" })
+            }
+        }
+    }
+
     private fun video(master: ByteArray): MediaVideo = MediaVideo(
         ssrc = 0x0102_0304,
         keys = MediaLegKeys(MediaKey(master), MediaKey(master)),

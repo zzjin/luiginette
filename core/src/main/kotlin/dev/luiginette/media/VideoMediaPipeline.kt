@@ -24,10 +24,14 @@ class VideoMediaPipeline(
     private var ticker: Thread? = null
     private var h264 = H264Depacketizer()
     private var hevc = HevcDepacketizer()
+    private var activeCodec: MediaVideoCodec = video.codec
     private val retired = mutableSetOf<Long>()
     private var source: Long? = null
     private var restartPoint = 0L
     private var lastRequest: Long? = null
+    private var lastAuthenticMedia: Long? = null
+    private var rejectedSinceAuthentic = 0
+    private var lastJumpRecovery: Long? = null
     private val pending = ArrayDeque<WeakReference<MediaPicture>>()
 
     private var rate = RateFeedback(System.nanoTime())
@@ -65,6 +69,21 @@ class VideoMediaPipeline(
                 onPacket = { packet, size, arrival ->
                     synchronized(lifecycle) { if (receiver === leg) noteAuthentic(packet, size, arrival) }
                 },
+                shouldRecoverJump = { ssrc, arrival ->
+                    synchronized(lifecycle) {
+                        if (receiver !== leg || ssrc != source) return@synchronized false
+                        val quiet = lastAuthenticMedia?.let { arrival - it >= JUMP_SILENCE_NANOS } ?: false
+                        val cooledDown = lastJumpRecovery?.let { arrival - it >= JUMP_RECOVERY_INTERVAL_NANOS } ?: true
+                        val allow = (quiet || rejectedSinceAuthentic >= JUMP_REJECTIONS) && cooledDown
+                        if (allow) lastJumpRecovery = arrival
+                        allow
+                    }
+                },
+                onRtpAuthFailure = { ssrc ->
+                    synchronized(lifecycle) {
+                        if (receiver === leg && ssrc == source) rejectedSinceAuthentic++
+                    }
+                },
             )
             leg.start()
             receiver = leg
@@ -86,6 +105,9 @@ class VideoMediaPipeline(
             source = null
             retired.clear()
             pending.clear()
+            lastAuthenticMedia = null
+            rejectedSinceAuthentic = 0
+            lastJumpRecovery = null
             bytesSinceStats = 0
             picturesSinceStats = 0
         }
@@ -125,11 +147,19 @@ class VideoMediaPipeline(
         }
     }
 
+    private fun codecForPayloadType(payloadType: Int): MediaVideoCodec? = when (payloadType) {
+        MediaVideoCodec.HEVC.payloadType -> MediaVideoCodec.HEVC
+        MediaVideoCodec.H264.payloadType -> MediaVideoCodec.H264
+        else -> null
+    }
+
     private fun noteAuthentic(packet: RtpPacket, size: Int, arrival: Long) {
-        if (packet.payloadType != video.codec.payloadType || packet.ssrc in retired) return
+        val codec = codecForPayloadType(packet.payloadType) ?: return
+        if (packet.ssrc in retired) return
         if (source != packet.ssrc) {
             source?.let { retired.add(it) }
             source = packet.ssrc
+            activeCodec = codec
             h264 = H264Depacketizer()
             hevc = HevcDepacketizer()
             pending.clear()
@@ -143,23 +173,39 @@ class VideoMediaPipeline(
             receivedAtLastReport = 0
             lastSenderReportMiddle = 0
             lastSenderReportNanos = null
+            rejectedSinceAuthentic = 0
+        } else if (codec != activeCodec) {
+            // Match Swift: the RTP payload type, not the offer, says which codec the Mac chose.
+            activeCodec = codec
+            h264 = H264Depacketizer()
+            hevc = HevcDepacketizer()
+            pending.clear()
         }
+        lastAuthenticMedia = arrival
+        rejectedSinceAuthentic = 0
         receivedCount++
         bytesSinceStats += size
         tracker.note(packet.sequence)
-        val starts = packet.payload.firstOrNull()?.let { ReceiveBandwidthEstimator.startsProbe(it.toInt()) } ?: false
+        val starts = packet.payload.firstOrNull()?.let { ReceiveBandwidthEstimator.startsProbe(it.toInt(), codec) } ?: false
         rate.received(packet.ssrc, packet.timestamp, arrival, size, packet.marker, starts)
     }
 
     private fun receiveRtp(leg: UdpMediaReceiver, packet: RtpPacket) {
         val picture = synchronized(lifecycle) {
-            if (receiver !== leg || packet.ssrc != source || packet.payloadType != video.codec.payloadType) return
+            val codec = codecForPayloadType(packet.payloadType) ?: return
+            if (receiver !== leg || packet.ssrc != source) return
+            if (codec != activeCodec) {
+                activeCodec = codec
+                h264 = H264Depacketizer()
+                hevc = HevcDepacketizer()
+                pending.clear()
+            }
             lastOrderedSequence?.let {
                 val distance = (packet.sequence - it) and 0xffff
                 if (distance in 2 until 0x8000) rate.lost(distance - 1)
             }
             lastOrderedSequence = packet.sequence
-            val assembled = when (video.codec) {
+            val assembled = when (codec) {
                 MediaVideoCodec.HEVC -> when (val output = hevc.push(packet)) {
                     is HevcDepacketizer.Output.Picture -> output.picture
                     HevcDepacketizer.Output.Loss -> null
@@ -213,14 +259,15 @@ class VideoMediaPipeline(
 
     private fun requestIfWaiting(now: Long) {
         val media = source ?: return
-        val waiting = when (video.codec) {
+        val waiting = when (activeCodec) {
             MediaVideoCodec.HEVC -> hevc.waitingForRestart
             MediaVideoCodec.H264 -> h264.waitingForKeyframe
         }
         if (!waiting || now - restartPoint < SERVER_GAP_NANOS) return
         lastRequest?.let { if (now - it < REPEAT_NANOS) return }
         lastRequest = now
-        send(if (hevc.acceptsRefresh) refreshPacket(media) else pictureLossPacket(media))
+        val useRefresh = activeCodec == MediaVideoCodec.HEVC && hevc.acceptsRefresh
+        send(if (useRefresh) refreshPacket(media) else pictureLossPacket(media))
     }
 
     private fun tickLoop(leg: UdpMediaReceiver) {
@@ -270,7 +317,7 @@ class VideoMediaPipeline(
             framesPerSecond = picturesSinceStats.toDouble(),
             bitrateBitsPerSecond = bytesSinceStats * 8.0,
             packetLoss = loss.coerceIn(0.0, 1.0),
-            videoCodec = if (video.codec == MediaVideoCodec.HEVC) "hevc" else "h264",
+            videoCodec = if (activeCodec == MediaVideoCodec.HEVC) "hevc" else "h264",
         )
         bytesSinceStats = 0
         picturesSinceStats = 0
@@ -290,5 +337,8 @@ class VideoMediaPipeline(
     private companion object {
         const val SERVER_GAP_NANOS = 1_050_000_000L
         const val REPEAT_NANOS = 500_000_000L
+        const val JUMP_SILENCE_NANOS = 500_000_000L
+        const val JUMP_REJECTIONS = 4
+        const val JUMP_RECOVERY_INTERVAL_NANOS = 50_000_000L
     }
 }

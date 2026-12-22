@@ -20,7 +20,7 @@ internal class MediaPlayback(
     private val scope: CoroutineScope,
     private val session: StandardSession,
     private val leg: Int,
-    private val failed: () -> Unit,
+    private val failed: (hdrFailure: Boolean) -> Unit,
 ) {
     private var surface: Surface? = null
     private var worker: Job? = null
@@ -76,8 +76,11 @@ internal class MediaPlayback(
         val output = surface ?: return
         val channel = Channel<MediaPicture>(6)
         queue = channel
+        var decodedAny = false
+        val legHdr = hdr
         fun failure() {
-            scope.launch(Dispatchers.Main) { if (queue === channel) failed() }
+            val isHdrFailure = legHdr && session.offersHdr(leg) && !decodedAny
+            scope.launch(Dispatchers.Main) { if (queue === channel) failed(isHdrFailure) }
         }
         worker = scope.launch(Dispatchers.Default) {
             var decoder: VideoMediaDecoder? = null
@@ -88,8 +91,9 @@ internal class MediaPlayback(
                     val width = if (leg == 0) state.mediaWidth else state.secondMediaWidth
                     val height = if (leg == 0) state.mediaHeight else state.secondMediaHeight
                     if (decoder == null) {
-                        decoder = VideoMediaDecoder(width, height, output, picture.codec, hdr && session.offersHdr(leg),
+                        decoder = VideoMediaDecoder(width, height, output, picture.codec, legHdr && session.offersHdr(leg),
                             onDecoded = { frame ->
+                                decodedAny = true
                                 scope.launch(Dispatchers.Main) {
                                     if (queue === channel) {
                                         stalled?.cancel()
@@ -103,7 +107,7 @@ internal class MediaPlayback(
                     scope.launch(Dispatchers.Main) {
                         if (queue === channel && stalled == null) stalled = scope.launch {
                             delay(5_000)
-                            if (queue === channel) failed()
+                            if (queue === channel) failed(legHdr && session.offersHdr(leg) && !decodedAny)
                         }
                     }
                     when (decoder.submit(picture)) {

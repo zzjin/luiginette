@@ -139,6 +139,10 @@ class UdpMediaReceiver(
     private val onRtcp: (ByteArray) -> Unit,
     /** Authentic packets in arrival order, before reordering: (packet, datagram size, arrival nanos). */
     private val onPacket: (RtpPacket, Int, Long) -> Unit = { _, _, _ -> },
+    /** Returns true when an RTP packet from [ssrc] may come from a sender that jumped ahead. */
+    private val shouldRecoverJump: (ssrc: Long, arrivalNanos: Long) -> Boolean = { _, _ -> false },
+    /** Called when an inbound RTP packet fails authentication or replay. */
+    private val onRtpAuthFailure: (ssrc: Long) -> Unit = {},
 ) : AutoCloseable {
     private val lifecycle = Any()
     private var socket: DatagramSocket? = null
@@ -245,9 +249,25 @@ class UdpMediaReceiver(
                 val clear = srtp.unprotectRtcp(datagram)
                 if (running) invokeRtcp(clear)
             } else {
-                val clear = srtp.unprotect(datagram)
-                val packet = RtpPacket.parse(clear)
                 val arrival = System.nanoTime()
+                val claimedSsrc = if (datagram.size >= 12) {
+                    java.nio.ByteBuffer.wrap(datagram, 8, 4).int.toUInt().toLong()
+                } else -1L
+                val clear = try {
+                    if (claimedSsrc >= 0 && shouldRecoverJump(claimedSsrc, arrival)) {
+                        srtp.unprotectAfterJump(datagram)
+                    } else {
+                        srtp.unprotect(datagram)
+                    }
+                } catch (error: SrtpSession.SrtpException) {
+                    if (claimedSsrc >= 0 && (error.failure == SrtpSession.Failure.AUTHENTICATION ||
+                            error.failure == SrtpSession.Failure.REPLAY)
+                    ) {
+                        runCatching { onRtpAuthFailure(claimedSsrc) }
+                    }
+                    throw error
+                }
+                val packet = RtpPacket.parse(clear)
                 if (running) {
                     try {
                         onPacket(packet, clear.size, arrival)

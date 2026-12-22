@@ -178,6 +178,14 @@ private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt)
                     prompt is Prompt.KeyboardInteractive -> KeyboardInteractive(attempt, prompt)
                     prompt is Prompt.Select -> {
                         Text(stringResource(R.string.session_choice), style = MaterialTheme.typography.titleMedium)
+                        if (prompt.consoleUser.isNotBlank()) {
+                            Text(
+                                stringResource(R.string.session_console_user, prompt.consoleUser),
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("session-console-user"),
+                            )
+                        }
                         for (choice in prompt.choices) {
                             OutlinedButton(onClick = { attempt.select(prompt, choice) },
                                 modifier = Modifier.fillMaxWidth().testTag("session-${choice.name.lowercase()}")) {

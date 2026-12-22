@@ -18,8 +18,11 @@ import java.util.concurrent.locks.LockSupport
  * Plays one ordered High Performance sound leg. The caller owns audio focus and starts playback
  * only after obtaining it. Codec and track calls, including teardown, run on a single audio thread.
  */
-class AudioOutput internal constructor(private val open: () -> AudioDevice) : AutoCloseable {
-    constructor() : this(::AndroidAudioDevice)
+class AudioOutput internal constructor(
+    private val open: () -> AudioDevice,
+    private val onFailure: () -> Unit = {},
+) : AutoCloseable {
+    constructor(onFailure: () -> Unit = {}) : this(::AndroidAudioDevice, onFailure)
 
     private sealed interface Work {
         class Frame(val packet: AacEldPacket, val generation: Long) : Work
@@ -108,9 +111,13 @@ class AudioOutput internal constructor(private val open: () -> AudioDevice) : Au
                             active.play(work.packet) { work.generation == generation }
                         } catch (_: Exception) {
                             // A missing decoder or failed route must not restart the device at 100 Hz.
-                            synchronized(this) {
-                                if (work.generation == generation) stop()
+                            val failed = synchronized(this) {
+                                if (work.generation == generation) {
+                                    stop()
+                                    true
+                                } else false
                             }
+                            if (failed) onFailure()
                         }
                     }
                 }
@@ -131,6 +138,19 @@ internal class AudioClock {
     private var previous: Long? = null
     private var samples = 0L
 
+    /** Returns true when a jump of 1 second or more (forward or backward) warrants a decoder reset. */
+    fun jumped(timestamp: Long): Boolean {
+        val prev = previous ?: return false
+        val expected = (prev + AacEldPacket.SAMPLES_PER_PACKET) and 0xffff_ffffL
+        val diff = ((timestamp - expected) and 0xffff_ffffL).toInt()
+        return diff >= AacEldPacket.SAMPLE_RATE || diff <= -AacEldPacket.SAMPLE_RATE
+    }
+
+    fun reset() {
+        previous = null
+        samples = 0L
+    }
+
     fun presentationTimeUs(timestamp: Long): Long {
         val delta = (timestamp - (previous ?: timestamp)) and 0xffff_ffffL
         samples += delta
@@ -146,6 +166,10 @@ private class AndroidAudioDevice : AudioDevice {
     private var track: AudioTrack? = null
 
     override fun play(packet: AacEldPacket, current: () -> Boolean) {
+        if (clock.jumped(packet.timestamp)) {
+            close()
+            clock.reset()
+        }
         val decoder = codec ?: startDecoder()
         if (!current()) return
         drain(decoder, 0L, current)

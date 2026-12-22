@@ -100,7 +100,13 @@ internal fun Keyboard.handle(event: KeyEvent): Boolean {
         KeyEvent.KEYCODE_META_LEFT -> Keys.Command
         KeyEvent.KEYCODE_META_RIGHT -> Keys.Command + 1
         KeyEvent.KEYCODE_CAPS_LOCK -> Keys.CapsLock
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> Keys.Return
+        KeyEvent.KEYCODE_NUM_LOCK -> Keys.NumLock
+        KeyEvent.KEYCODE_SCROLL_LOCK -> Keys.ScrollLock
+        KeyEvent.KEYCODE_SYSRQ -> Keys.PrintScreen
+        KeyEvent.KEYCODE_BREAK -> Keys.Pause
+        KeyEvent.KEYCODE_INSERT -> Keys.Insert
+        KeyEvent.KEYCODE_ENTER -> Keys.Return
+        KeyEvent.KEYCODE_NUMPAD_ENTER -> Keys.NumpadEnter
         KeyEvent.KEYCODE_TAB -> Keys.Tab
         KeyEvent.KEYCODE_ESCAPE -> Keys.Escape
         KeyEvent.KEYCODE_DEL -> Keys.Backspace
@@ -113,6 +119,13 @@ internal fun Keyboard.handle(event: KeyEvent): Boolean {
         KeyEvent.KEYCODE_DPAD_UP -> Keys.Up
         KeyEvent.KEYCODE_DPAD_RIGHT -> Keys.Right
         KeyEvent.KEYCODE_DPAD_DOWN -> Keys.Down
+        in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> Keys.Numpad0 + code - KeyEvent.KEYCODE_NUMPAD_0
+        KeyEvent.KEYCODE_NUMPAD_DIVIDE -> Keys.NumpadDivide
+        KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> Keys.NumpadMultiply
+        KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> Keys.NumpadSubtract
+        KeyEvent.KEYCODE_NUMPAD_ADD -> Keys.NumpadAdd
+        KeyEvent.KEYCODE_NUMPAD_DOT -> Keys.NumpadDecimal
+        KeyEvent.KEYCODE_NUMPAD_EQUALS -> Keys.NumpadEquals
         in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> Keys.F1 + code - KeyEvent.KEYCODE_F1
         else -> {
             val char = event.getUnicodeChar(event.metaState and (KeyEvent.META_SHIFT_MASK or KeyEvent.META_CAPS_LOCK_ON))

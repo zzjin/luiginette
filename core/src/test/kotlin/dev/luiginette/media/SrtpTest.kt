@@ -112,6 +112,26 @@ class SrtpTest {
         assertArrayEquals(rtcp(9, ByteArray(0)), receiver.unprotectRtcp(rtcp))
     }
 
+    @Test fun unprotectAfterJumpRecoversRolloverWithoutCorruptingStateOnFailure() {
+        val sender = SrtpSession(SrtpSession.Direction.OUTBOUND, master)
+        val receiver = SrtpSession(SrtpSession.Direction.INBOUND, master)
+        val first = sender.protect(rtp(10, ssrc = 7))
+        receiver.unprotect(first)
+        // Produce a packet two rollovers ahead (ROC = 2, seq = 5).
+        val jumpedClear = rtp(sequence = 5, ssrc = 7, payload = byteArrayOf(0x11, 0x22, 0x33))
+        val jumped = referenceRtp(jumpedClear, 2)
+        assertThrows(SrtpSession.SrtpException::class.java) { receiver.unprotect(jumped) }
+        val tampered = jumped.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xff).toByte() }
+        assertThrows(SrtpSession.SrtpException::class.java) { receiver.unprotectAfterJump(tampered, 4) }
+        // Stream state was not mutated by the failed jump recovery.
+        val nextClear = rtp(sequence = 11, ssrc = 7, payload = byteArrayOf(0x44))
+        assertArrayEquals(nextClear, receiver.unprotect(sender.protect(nextClear)))
+        // Valid jumped packet authenticates and advances stream state to ROC = 2.
+        assertArrayEquals(jumpedClear, receiver.unprotectAfterJump(jumped, 4))
+        val afterJumpClear = rtp(sequence = 6, ssrc = 7, payload = byteArrayOf(0x55))
+        assertArrayEquals(afterJumpClear, receiver.unprotect(referenceRtp(afterJumpClear, 2)))
+    }
+
     private fun referenceRtp(packet: ByteArray, roc: Long): ByteArray {
         val key = derive(0, 32)
         val auth = derive(1, 20)

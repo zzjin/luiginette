@@ -69,8 +69,9 @@ class AudioMediaPipeline(
     override fun close() = stop()
 
     private inner class Leg {
-        // Six 10 ms frames bound the backlog. A slow consumer never stalls UDP reception.
-        private val packets = ArrayBlockingQueue<AacEldPacket>(6)
+        // Twelve 10 ms frames bound the backlog while tolerating brief scheduler jitter.
+        // UdpMediaReceiver already orders packets through RtpReorderBuffer before onRtp runs.
+        private val packets = ArrayBlockingQueue<AacEldPacket>(12)
         @Volatile var stopped = false
         val worker = Thread(::deliver, "Luiginette-AudioMediaPipeline").apply { isDaemon = true }
         private val reports = AudioReceiverReports(viewerSsrc)
@@ -107,7 +108,10 @@ class AudioMediaPipeline(
             } catch (_: IllegalArgumentException) {
                 return
             }
-            packets.offer(audio)
+            if (!packets.offer(audio)) {
+                packets.poll()
+                packets.offer(audio)
+            }
         }
 
         private fun deliver() {

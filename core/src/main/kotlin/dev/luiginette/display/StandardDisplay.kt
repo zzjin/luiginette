@@ -34,14 +34,17 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
         private set
     var secureInput = false
         private set
+    var inputSourceId = ""
+        private set
 
-    /** MiscStatus codes include 2 (pasteboard changed), 9 (control) and 10 (observe only). */
+    /** MiscStatus codes include 2 (pasteboard changed), 5/6 (displays asleep/awake), 9 (control), 10 (observe only), 17 (user session changed). */
     var onStatus: (Int) -> Unit = {}
     var onCursor: (CursorState) -> Unit = {}
     var onTransfer: (ByteArray) -> Unit = {}
     var onResize: () -> Unit = {}
     var onQualityFallback: () -> Unit = {}
     var onMediaReply: (ByteArray) -> Unit = {}
+    var onKeyboardSource: (inputSourceId: String, secureInput: Boolean) -> Unit = { _, _ -> }
     /** DragPasteboard body: (token, uncompressed length, compressed bytes). */
     var onDragPasteboard: (Int, Int, ByteArray) -> Unit = { _, _, _ -> }
     /** DropDestination: (token, folder path on the Mac). */
@@ -223,7 +226,11 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
                     if (payload.size >= 8) {
                         val fields = ByteBuffer.wrap(payload)
                         val nameLength = fields.getShort(6).toInt() and 0xffff
-                        if (nameLength <= payload.size - 8) secureInput = fields.getInt(2) and 1 != 0
+                        if (nameLength <= payload.size - 8) {
+                            secureInput = fields.getInt(2) and 1 != 0
+                            inputSourceId = String(payload, 8, nameLength, Charsets.UTF_8)
+                            onKeyboardSource(inputSourceId, secureInput)
+                        }
                     }
                 }
                 DISPLAY_INFO -> {
@@ -338,6 +345,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
         onResize = {}
         onQualityFallback = {}
         onMediaReply = {}
+        onKeyboardSource = { _, _ -> }
         onDragPasteboard = { _, _, _ -> }
         onDropDestination = { _, _ -> }
     }

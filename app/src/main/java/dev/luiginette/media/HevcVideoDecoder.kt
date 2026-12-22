@@ -105,6 +105,7 @@ class HevcVideoDecoder(
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 if (hdr) {
                     // Main10HDR10 describes 4:2:0. Let the SPS select Main 4:4:4 10, not SDR.
+                    format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
                     format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_ST2084)
                     format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
                 } else {

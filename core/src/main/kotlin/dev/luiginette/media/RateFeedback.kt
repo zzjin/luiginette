@@ -164,9 +164,18 @@ class ReceiveBandwidthEstimator {
         private const val PROBING_INTERVAL_SECONDS = 2.0
 
         /** HEVC fragmentation units (type 49) and single VCL NAL units open a probe train. */
-        fun startsProbe(payloadFirstByte: Int): Boolean {
-            val nalType = (payloadFirstByte shr 1) and 0x3f
-            return nalType == 49 || nalType < 32
+        fun startsProbe(payloadFirstByte: Int): Boolean = startsProbe(payloadFirstByte, MediaVideoCodec.HEVC)
+
+        /** Codec-aware probe start check for both HEVC (RFC 7798) and H.264 (RFC 6184). */
+        fun startsProbe(payloadFirstByte: Int, codec: MediaVideoCodec): Boolean = when (codec) {
+            MediaVideoCodec.HEVC -> {
+                val nalType = (payloadFirstByte shr 1) and 0x3f
+                nalType == 49 || nalType < 32
+            }
+            MediaVideoCodec.H264 -> {
+                val nalType = payloadFirstByte and 0x1f
+                nalType == 28 || nalType in 1..5
+            }
         }
     }
 }

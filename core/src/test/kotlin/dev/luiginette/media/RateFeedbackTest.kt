@@ -17,6 +17,18 @@ class RateFeedbackTest {
         assertEquals(false, ReceiveBandwidthEstimator.startsProbe(0x40))
     }
 
+    @Test fun h264ProbeStartsOnFragmentationAndVclUnits() {
+        // H.264 FU-A (type 28): 0x7c (nal_ref_idc=3, type=28) and 0x1c.
+        assertTrue(ReceiveBandwidthEstimator.startsProbe(0x7c, MediaVideoCodec.H264))
+        assertTrue(ReceiveBandwidthEstimator.startsProbe(0x1c, MediaVideoCodec.H264))
+        // IDR slice (type 5): 0x65; non-IDR slice (type 1): 0x41.
+        assertTrue(ReceiveBandwidthEstimator.startsProbe(0x65, MediaVideoCodec.H264))
+        assertTrue(ReceiveBandwidthEstimator.startsProbe(0x41, MediaVideoCodec.H264))
+        // SPS (type 7): 0x67 and PPS (type 8): 0x68 are not probe starts.
+        assertEquals(false, ReceiveBandwidthEstimator.startsProbe(0x67, MediaVideoCodec.H264))
+        assertEquals(false, ReceiveBandwidthEstimator.startsProbe(0x68, MediaVideoCodec.H264))
+    }
+
     @Test fun estimatorTracksTrainBandwidthAndRctl() {
         val estimator = ReceiveBandwidthEstimator()
         // A train of one picture's packets arriving over 10 ms, 12 500 bytes total after the

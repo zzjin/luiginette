@@ -19,6 +19,7 @@ object Curtain {
     const val FLAG_CURTAIN = 0x02
     const val FLAG_ON_CONSOLE = 0x04
     const val FLAG_LOCK_SCREEN = 0x08
+    const val FLAG_LOGIN_WINDOW = 0x10
 
     enum class State {
         /** The Mac would not curtain now (Remote Management off, locked, login window…). */
@@ -29,11 +30,30 @@ object Curtain {
         CURTAINED,
     }
 
+    enum class UnavailableReason {
+        NONE,
+        REQUIRES_STANDARD,
+        NOT_PERMITTED,
+        REMOTE_SCREEN_LOCKED,
+        REMOTE_MANAGEMENT_OFF,
+        NOT_ON_CONSOLE,
+    }
+
     /** Derives the curtain state from a layout's flags word, exactly like Swift `curtainState`. */
     fun state(flags: Int): State = when {
         flags and FLAG_CURTAIN == 0 -> State.UNAVAILABLE
         flags and FLAG_ON_VIRTUAL_DISPLAY != 0 -> State.CURTAINED
         else -> State.AVAILABLE
+    }
+
+    /** Explains why curtain mode is unavailable, mirroring Swift `curtainCapability`. */
+    fun unavailableReason(flags: Int, readOnly: Boolean, highPerformance: Boolean): UnavailableReason = when {
+        highPerformance -> UnavailableReason.REQUIRES_STANDARD
+        readOnly -> UnavailableReason.NOT_PERMITTED
+        state(flags) != State.UNAVAILABLE -> UnavailableReason.NONE
+        flags and (FLAG_LOCK_SCREEN or FLAG_LOGIN_WINDOW) != 0 -> UnavailableReason.REMOTE_SCREEN_LOCKED
+        flags and FLAG_ON_CONSOLE != 0 && flags and FLAG_ON_VIRTUAL_DISPLAY == 0 -> UnavailableReason.REMOTE_MANAGEMENT_OFF
+        else -> UnavailableReason.NOT_ON_CONSOLE
     }
 
     /**

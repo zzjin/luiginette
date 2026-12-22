@@ -62,7 +62,7 @@ internal sealed interface Prompt {
         val account: String = "",
         val ssh: Boolean = false,
     ) : Prompt
-    class Select(val choices: Set<Choice>, val answer: CompletableDeferred<Choice>) : Prompt
+    class Select(val choices: Set<Choice>, val answer: CompletableDeferred<Choice>, val consoleUser: String = "") : Prompt
     class HostKey(
         val endpoint: String,
         val fingerprint: String,
@@ -172,6 +172,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         foreground.value = value
         val current = active ?: return
         current.session.setVisible(value)
+        current.onVisibilityChanged(value)
     }
 
     fun focus(value: Boolean) {
@@ -241,9 +242,15 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             get() = session.state
         override fun quality(adaptive: Boolean) = session.quality(adaptive)
         private val hp = HighPerformanceSession(app, viewModelScope, computer, session) {
-            // A virtual desktop may keep sending only media. Reconnect once in Standard,
-            // without retaining credentials or automatically trying HP again.
+            // Respect explicit High Performance choice like Swift's ConnectionLadder: do not
+            // silently downgrade to Standard when the user explicitly required High Performance.
             if (active === this && !reconnecting) {
+                if (computer.effectiveMode == dev.luiginette.library.ConnectionMode.HIGH_PERFORMANCE) {
+                    session.disconnect()
+                    failure = Failure.NETWORK
+                    image.clear()
+                    return@HighPerformanceSession
+                }
                 reconnecting = true
                 val previous = running
                 transfer.stop()
@@ -258,14 +265,105 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                 }
             }
         }
+        private val audioManager by lazy { app.getSystemService(android.media.AudioManager::class.java) }
+        private var audioFocusHeld = false
+        private var noisyReceiverRegistered = false
+        private val audioFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
+            when (change) {
+                android.media.AudioManager.AUDIOFOCUS_LOSS,
+                android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                -> {
+                    audioFocusHeld = false
+                    audioOutput?.stop()
+                }
+                android.media.AudioManager.AUDIOFOCUS_GAIN -> {
+                    audioFocusHeld = true
+                    if (computer.audioEnabled && !mutedState) audioOutput?.start()
+                }
+            }
+        }
+        private val audioFocusRequest by lazy {
+            android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build(),
+                )
+                .setOnAudioFocusChangeListener(audioFocusListener)
+                .build()
+        }
+        private val noisyReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                if (intent?.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                    audioOutput?.reset()
+                }
+            }
+        }
+
+        private fun acquireAudioFocus(): Boolean {
+            if (audioFocusHeld) return true
+            val manager = audioManager ?: return false
+            val result = runCatching { manager.requestAudioFocus(audioFocusRequest) }.getOrNull()
+            audioFocusHeld = result == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            if (audioFocusHeld && !noisyReceiverRegistered) {
+                runCatching {
+                    app.registerReceiver(
+                        noisyReceiver,
+                        android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                    )
+                    noisyReceiverRegistered = true
+                }
+            }
+            return audioFocusHeld
+        }
+
+        private fun releaseAudioFocus() {
+            if (noisyReceiverRegistered) {
+                runCatching { app.unregisterReceiver(noisyReceiver) }
+                noisyReceiverRegistered = false
+            }
+            if (audioFocusHeld) {
+                runCatching { audioManager?.abandonAudioFocusRequest(audioFocusRequest) }
+                audioFocusHeld = false
+            }
+        }
+
+        fun onVisibilityChanged(value: Boolean) {
+            hp.setVisible(value)
+            if (!value) {
+                audioOutput?.stop()
+                releaseAudioFocus()
+            }
+        }
+
+        override fun reassertHighPerformance() {
+            viewModelScope.launch(Dispatchers.Main) {
+                if (active === this@Attempt) hp.reassert()
+            }
+        }
+
+        override fun remotePasteboardChanged() {
+            if (preferences.clipboardMode == ClipboardMode.AUTOMATIC && effectiveClipboard() &&
+                foreground.value && focused
+            ) {
+                session.fetchClipboard()
+            }
+        }
+
         fun closeMedia() {
             hp.close()
             audioOutput?.close()
             audioOutput = null
+            releaseAudioFocus()
         }
-        override fun startHighPerformance(width: Int, height: Int, scale: Int) = hp.start(width, height, scale)
+        override fun startHighPerformance(width: Int, height: Int, scale: Int) =
+            hp.start(width, height, scale, matchRemoteDisplays = computer.displayKind == dev.luiginette.library.DisplayKind.REMOTE_DISPLAYS)
         override fun resizeHighPerformance(width: Int, height: Int, scale: Int) = hp.resize(width, height, scale)
-        override fun stopHighPerformance() = hp.stop()
+        override fun stopHighPerformance() {
+            hp.stop()
+            releaseAudioFocus()
+        }
         override fun hdrEnabled() = hp.hdr
         override fun setHdrEnabled(enabled: Boolean) { hp.hdr = enabled }
         override fun attachVideoSurface(surface: Surface, width: Int, height: Int) = hp.displays[0].attach(surface)
@@ -274,11 +372,9 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override fun detachSecondVideoSurface(surface: Surface) = hp.displays[1].detach(surface)
         override fun selectDisplay(id: Int?) = session.selectDisplay(id)
         // Like the reference ladder, automatic means High Performance first, Standard as the
-        // fallback (the timeout in startHighPerformance keeps a silent Mac from hanging the
-        // session). Fit This Device is the only display choice the HP request implements.
+        // fallback (supporting both Fit This Device and Remote Displays).
         override fun shouldAutoHighPerformance(): Boolean =
-            !standardOnly && !computer.tunnelEnabled && computer.effectiveMode != dev.luiginette.library.ConnectionMode.STANDARD &&
-                computer.displayKind == dev.luiginette.library.DisplayKind.FIT_TO_DEVICE
+            !standardOnly && !computer.tunnelEnabled && computer.effectiveMode != dev.luiginette.library.ConnectionMode.STANDARD
         override fun setControlMode(mode: dev.luiginette.session.ControlMode) = session.setControlMode(mode)
         override fun setCurtained(curtained: Boolean, note: String) =
             session.setCurtained(curtained, note.ifEmpty { curtainNote() })
@@ -291,6 +387,10 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         }
         override fun setAudioMuted(muted: Boolean) {
             mutedState = muted
+            if (muted) {
+                audioOutput?.stop()
+                releaseAudioFocus()
+            }
             val updated = preferences.copy(audioMutedByDefault = muted)
             preferences = updated
             updated.save(app)
@@ -306,8 +406,19 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override fun mediaPicture(picture: MediaPicture) = hp.displays[0].submit(picture)
         override fun mediaSecondPicture(picture: MediaPicture) = hp.displays[1].submit(picture)
         override fun mediaAudio(packet: dev.luiginette.media.AacEldPacket) {
-            if (!computer.audioEnabled || mutedState) return
-            if (audioOutput == null) audioOutput = AudioOutput()
+            if (!computer.audioEnabled || mutedState || !foreground.value) return
+            if (!acquireAudioFocus()) return
+            if (audioOutput == null) {
+                audioOutput = AudioOutput {
+                    viewModelScope.launch(Dispatchers.Main) {
+                        if (active === this@Attempt) {
+                            audioOutput?.close()
+                            audioOutput = null
+                            releaseAudioFocus()
+                        }
+                    }
+                }
+            }
             audioOutput?.start()
             audioOutput?.submit(packet.accessUnit, packet.timestamp)
         }
@@ -368,8 +479,11 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             }
         }
 
-        override suspend fun choose(choices: Set<Choice>): Choice {
-            val request = Prompt.Select(choices, CompletableDeferred())
+        override suspend fun choose(choices: Set<Choice>): Choice =
+            choose(dev.luiginette.session.SelectOffer(choices))
+
+        override suspend fun choose(offer: dev.luiginette.session.SelectOffer): Choice {
+            val request = Prompt.Select(offer.choices, CompletableDeferred(), offer.consoleUser)
             present(request)
             return request.answer.await()
         }
@@ -499,6 +613,13 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             }
         }
 
+        override fun sftpParent() {
+            val current = sftpPath ?: return
+            val trimmed = current.trimEnd('/')
+            val parent = if (trimmed.isEmpty() || trimmed == "/") "/" else trimmed.substringBeforeLast('/').ifEmpty { "/" }
+            if (parent != current) sftpOpen(parent)
+        }
+
         override fun sftpDownload(remotePath: String) {
             viewModelScope.launch {
                 sftpBusy = true
@@ -621,6 +742,15 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override fun touch(fingers: List<Finger>) = session.touch(fingers)
         override fun key(keysym: Int, down: Boolean) = session.key(keysym, down)
         override fun pointer(x: Int, y: Int, mask: Int) = session.pointer(x, y, mask)
+        override fun scroll(
+            x: Int,
+            y: Int,
+            deltaX: Int,
+            deltaY: Int,
+            phase: Int,
+            momentumPhase: Int,
+            flags: Int,
+        ) = session.scroll(x, y, deltaX, deltaY, phase, momentumPhase, flags)
         override fun gesture(kind: Int, x: Int, y: Int, value: Double, phase: Long, mask: Long) =
             session.gesture(kind, x, y, value, phase, mask)
         override fun text(text: String) = session.text(text)
@@ -629,6 +759,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override var dragPendingNames by mutableStateOf<List<String>?>(null)
         override var completedDownloads by mutableStateOf<List<java.io.File>>(emptyList())
         override var downloadProgress by mutableStateOf<Double?>(null)
+        private var downloadJob: kotlinx.coroutines.Job? = null
 
         override fun remoteDrag(files: List<String>, previewPng: ByteArray?) {
             viewModelScope.launch(Dispatchers.Main) {
@@ -656,7 +787,8 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
 
         override fun fetchMacFile(path: String) {
             if (path.isBlank()) return
-            viewModelScope.launch {
+            downloadJob?.cancel()
+            downloadJob = viewModelScope.launch {
                 downloadProgress = 0.0
                 try {
                     val top = withContext(Dispatchers.IO) {
@@ -671,10 +803,30 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                         completedDownloads = downloadsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
                     }
                     Toast.makeText(app, R.string.download_success, Toast.LENGTH_SHORT).show()
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    // User cancelled download.
                 } catch (_: Exception) {
                     Toast.makeText(app, R.string.download_failed, Toast.LENGTH_LONG).show()
                 } finally {
                     downloadProgress = null
+                    downloadJob = null
+                }
+            }
+        }
+
+        override fun cancelDownload() {
+            downloadJob?.cancel()
+            downloadJob = null
+            downloadProgress = null
+        }
+
+        override fun deleteDownload(file: java.io.File) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val root = downloadsDir.canonicalFile
+                val target = file.canonicalFile
+                if (target.parentFile == root) {
+                    target.deleteRecursively()
+                    completedDownloads = downloadsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
                 }
             }
         }

@@ -80,7 +80,10 @@ object MacClipboard {
     fun receive(type: Int, input: DataInput, expectedToken: Int?): String? =
         receiveContent(type, input, expectedToken)?.text?.takeIf { it.isNotEmpty() }
 
-    fun receiveContent(type: Int, input: DataInput, expectedToken: Int?): ClipboardContent? {
+    fun receiveContent(type: Int, input: DataInput, expectedToken: Int?): ClipboardContent? =
+        receiveContent(type, input, expectedToken?.let(::setOf) ?: emptySet())?.second
+
+    fun receiveContent(type: Int, input: DataInput, expectedTokens: Set<Int>): Pair<Int, ClipboardContent>? {
         require(type == 3 || type == 0x1f)
         input.readByte()
         val flags = input.readUnsignedByte()
@@ -97,14 +100,14 @@ object MacClipboard {
         val length = input.readInt()
         require(length in 0..MAX_PAYLOAD)
         val promisesOnly = flags and 1 != 0
-        if (token != expectedToken || promisesOnly || inflated !in 4..MAX_ARCHIVE || length !in 1..MAX_ARCHIVE) {
+        if (token !in expectedTokens || promisesOnly || inflated !in 4..MAX_ARCHIVE || length !in 1..MAX_ARCHIVE) {
             input.discard(length)
             return null
         }
         val compressed = ByteArray(length).also(input::readFully)
         val archive = inflate(compressed, inflated) ?: return null
         return try {
-            firstText(archive)
+            firstText(archive)?.let { token to it }
         } catch (_: BufferUnderflowException) {
             null
         } catch (_: CharacterCodingException) {

@@ -16,6 +16,17 @@
     <string name="login_biometric_title">解锁已保存密码</string>
     <string name="curtain_note">这台电脑正被远程使用。</string>
     <string name="curtain_mode">幕帘模式</string>
+    <string name="curtain_raise_title">升起幕帘</string>
+    <string name="curtain_note_label">在 Mac 锁屏上显示的说明</string>
+    <string name="curtain_raise">升起</string>
+    <string name="curtain_unavailable_standard">幕帘模式仅在标准模式下可用。</string>
+    <string name="curtain_unavailable_permitted">只查看模式不能升起幕帘。</string>
+    <string name="curtain_unavailable_locked">Mac 当前处于锁屏或登录窗口。</string>
+    <string name="curtain_unavailable_management">请在 Mac 上启用“远程管理”以使用幕帘模式。</string>
+    <string name="curtain_unavailable_console">当前会话不在 Mac 控制台上。</string>
+    <string name="desk_secure_input">Mac 正在输入密码或安全文本，部分快捷键可能被系统拦截。</string>
+    <string name="desk_displays_asleep">Mac 的物理显示器正在睡眠。</string>
+    <string name="desk_stats_leg">显示器 %1$d：%2$.0f fps · %3$.1f Mbit/s · 丢包 %4$.1f%%</string>
     <string name="control_observe">观察</string>
     <string name="control_control">控制</string>
     <string name="control_exclusive">独占控制</string>
@@ -80,6 +91,7 @@
     <string name="input_panel_system">系统键盘</string>
     <string name="cancel">取消</string>
     <string name="session_choice">选择会话</string>
+    <string name="session_console_user">当前登录用户：%1$s</string>
     <string name="session_ask">请求共享当前屏幕</string>
     <string name="session_own">登录自己的会话</string>
     <string name="session_console">直接连接当前会话</string>
@@ -138,6 +150,7 @@
     <string name="no_downloads">尚未下载文件。</string>
     <string name="download_success">文件已保存到本机，轻点列表中的文件可另存到设备。</string>
     <string name="download_failed">未能从 Mac 获取文件。</string>
+    <string name="download_delete">删除</string>
     <string name="drag_offer_title">Mac 上正在拖动文件</string>
     <string name="drag_save_here">获取到本机</string>
     <string name="drag_cancel">取消拖动</string>
@@ -151,6 +164,7 @@
     <string name="ssh_reject">拒绝</string>
     <string name="sftp_failed">无法读取远程目录，请检查 SSH 登录权限。</string>
     <string name="sftp_title">SSH 文件浏览</string>
+    <string name="sftp_parent">返回上级目录</string>
     <string name="sftp_upload_here">上传到此目录…</string>
     <string name="ssh_keys_title">SSH 密钥</string>
     <string name="ssh_import_key">导入密钥文件…</string>
