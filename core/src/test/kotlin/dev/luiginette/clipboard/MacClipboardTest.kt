@@ -123,7 +123,7 @@ class MacClipboardTest {
     }
 
     @Test fun skippedArchivesAreDrainedInSmallChunksEvenWhenTheirContentsAreInvalid() {
-        for ((size, expected) in listOf(500_000 to null, 500_000 to token + 1, 3_000_000 to token)) {
+        for ((size, expected) in listOf(500_000 to null, 500_000 to token + 1, 8_000_000 to token)) {
             val frame = bytes {
                 writeInt(0x1f000000)
                 writeInt(token)

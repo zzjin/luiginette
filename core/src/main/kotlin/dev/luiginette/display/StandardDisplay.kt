@@ -45,6 +45,8 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
     var onQualityFallback: () -> Unit = {}
     var onMediaReply: (ByteArray) -> Unit = {}
     var onKeyboardSource: (inputSourceId: String, secureInput: Boolean) -> Unit = { _, _ -> }
+    /** Diagnostic notices from server messages 0x15, 0x23, and 0x51. */
+    var onNotice: (String) -> Unit = {}
     /** DragPasteboard body: (token, uncompressed length, compressed bytes). */
     var onDragPasteboard: (Int, Int, ByteArray) -> Unit = { _, _, _ -> }
     /** DropDestination: (token, folder path on the Mac). */
@@ -56,6 +58,20 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
         adaptive = useAdaptive
         return messages { encodings() } + arm()
     }
+
+    /** Sends BGRX pixel format, incremental update arming, and optional auto-pasteboard for HP layouts. */
+    fun armForHighPerformance(wantsClipboard: Boolean = true): ByteArray = messages {
+        writeInt(0) // SetPixelFormat with three pad bytes.
+        write(byteArrayOf(32, 24, 0, 1))
+        repeat(3) { writeShort(255) }
+        write(byteArrayOf(16, 8, 0, 0, 0, 0))
+        write(arm(incremental = true))
+        if (wantsClipboard) write(autoPasteboard(true))
+    }
+
+    /** Enables or disables MiscStatus 2 pasteboard-change announcements from the Mac. */
+    fun autoPasteboard(enabled: Boolean): ByteArray =
+        byteArrayOf(0x15, 0, 0, if (enabled) 1 else 0, 0, 0, 0, 0)
 
     /** Post-rekey configuration. The Mac sends its layout in response to SetEncodings. */
     fun setup(): ByteArray = messages {
@@ -119,9 +135,13 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
             0x03, 0x1f -> clipboard(type, input)
             0x14 -> status(input)
             0x15 -> {
-                // Accessibility is the exception: its length is little-endian.
-                framebuffer.discard(input, 12)
-                framebuffer.discard(input, input.readUnsignedByte() or (input.readUnsignedByte() shl 8))
+                // Accessibility is the exception: its fields are little-endian.
+                val feature = java.lang.Integer.reverseBytes(input.readInt())
+                val message = java.lang.Integer.reverseBytes(input.readInt())
+                val replyTo = java.lang.Integer.reverseBytes(input.readInt())
+                val length = input.readUnsignedByte() or (input.readUnsignedByte() shl 8)
+                framebuffer.discard(input, length)
+                onNotice("accessibility: feature=$feature message=$message replyTo=$replyTo bytes=$length")
             }
             0x1e -> {
                 // DropDestination: 3 pad bytes, u32 token, u32 path length, UTF-8 path (no NUL).
@@ -150,11 +170,31 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
             0x23 -> {
                 input.readUnsignedByte()
                 // UserRequest always has its fixed fields, even for a shorter stated length.
-                framebuffer.discard(input, maxOf(14, input.readUnsignedShort()))
+                val stated = maxOf(14, input.readUnsignedShort())
+                val version = input.readUnsignedShort()
+                val request = input.readInt()
+                val first = input.readInt()
+                val second = input.readInt()
+                framebuffer.discard(input, stated - 14)
+                onNotice("userRequest: version=$version request=$request first=$first second=$second extra=${stated - 14}")
             }
             0x51 -> {
                 input.readUnsignedByte()
-                framebuffer.discard(input, input.length(16 shl 20))
+                val length = input.length(16 shl 20)
+                if (length >= 18) {
+                    val version = input.readUnsignedShort()
+                    val senderToken = input.readInt()
+                    val flags = input.readInt()
+                    val inflatedLength = input.readInt()
+                    val payloadLength = input.readInt()
+                    val remaining = length - 18
+                    val safeRead = minOf(payloadLength.coerceAtLeast(0), remaining)
+                    framebuffer.discard(input, remaining)
+                    onNotice("systemInfo: version=$version token=$senderToken flags=0x${flags.toString(16)} inflated=$inflatedLength payload=$safeRead")
+                } else {
+                    framebuffer.discard(input, length)
+                    onNotice("systemInfo: short body bytes=$length")
+                }
             }
             else -> throw IllegalArgumentException("Unknown server message type $type")
         }
@@ -290,13 +330,13 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
         return arm()
     }
 
-    private fun arm(): ByteArray {
+    private fun arm(incremental: Boolean = false): ByteArray {
         val current = layout ?: return byteArrayOf()
         val suspended = paused
         return messages {
             if (!suspended) {
                 writeByte(3)
-                writeByte(0) // Non-incremental request just before arming.
+                writeByte(if (incremental) 1 else 0)
                 area(current)
             }
             writeByte(9)
@@ -346,6 +386,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
         onQualityFallback = {}
         onMediaReply = {}
         onKeyboardSource = { _, _ -> }
+        onNotice = {}
         onDragPasteboard = { _, _, _ -> }
         onDropDestination = { _, _ -> }
     }

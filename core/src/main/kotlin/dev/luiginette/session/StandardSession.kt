@@ -61,6 +61,10 @@ interface SessionObserver {
     fun remotePasteboardChanged() {}
     /** Called when the Mac moved the session off its virtual displays (e.g. user session change, status 17). */
     fun reassertHighPerformance() {}
+    /** Called when the person at the Mac ended screen sharing (MiscStatus 1). */
+    fun sessionEndedByUser() {}
+    /** Diagnostic notice from server messages 0x15, 0x23, or 0x51. */
+    fun notice(message: String) {}
     fun cursor(state: CursorState) {}
     fun qualityFallback() {}
     fun mediaState(state: HighPerformanceController.State) {}
@@ -115,6 +119,10 @@ data class SessionState(
     val secondStatistics: dev.luiginette.media.MediaStatistics? = null,
     /** Why the last High Performance negotiation failed, for the session details. */
     val mediaError: String? = null,
+    /** Structured failure kind reported by the Mac's 0x3f2 reply, if any. */
+    val mediaFailure: dev.luiginette.media.MediaFailure? = null,
+    /** Local UDP bind error kind when HP sockets failed to bind, if any. */
+    val mediaBindError: HighPerformanceController.BindError? = null,
 ) {
     val canCurtain: Boolean get() = curtain == Curtain.State.AVAILABLE || curtain == Curtain.State.CURTAINED
     val isCurtained: Boolean get() = curtain == Curtain.State.CURTAINED
@@ -186,9 +194,17 @@ class StandardSession(
     private var offerTimer: Job? = null
     private var hpLegs = 1
     private var hpTargetSizes: List<Pair<Int, Int>> = emptyList()
+    private var reassertsWithoutVirtualLayout = 0
+    private var lastHpLayout: DesktopLayout? = null
+    @Volatile private var streamRestartedForStallNanos = 0L
     @Volatile private var resizing = false
     @Volatile private var serverObserveOnly = false
     private var adaptiveApplied = false
+
+    /** Records that HP restarted after a stall so an imminent Mac close counts as logout/lost rather than ended. */
+    fun markStreamRestartedForStall() {
+        streamRestartedForStallNanos = System.nanoTime()
+    }
 
     /** Call once. Both the network-bound socket and DNS lookup are supplied by the platform. */
     suspend fun run(connection: Socket, address: () -> InetSocketAddress) = withContext(Dispatchers.IO) {
@@ -211,7 +227,7 @@ class StandardSession(
             }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            val reason = failure.get() ?: when (e) {
+            val rawReason = failure.get() ?: when (e) {
                 is SessionException -> e.reason
                 is CancellationException -> throw e
                 is SocketTimeoutException -> Failure.TIMEOUT
@@ -220,6 +236,10 @@ class StandardSession(
                 is DisplayTooLargeException -> Failure.DISPLAY_TOO_LARGE
                 else -> Failure.PROTOCOL
             }
+            val restarted = streamRestartedForStallNanos
+            val reason = if (rawReason == Failure.NETWORK && restarted != 0L &&
+                System.nanoTime() - restarted < 10_000_000_000L
+            ) Failure.CONNECTION_LOST_AFTER_STALL else rawReason
             if (!stopping) throw SessionException(reason)
         } finally {
             stopping = true
@@ -254,12 +274,12 @@ class StandardSession(
             connection.connect(address(), timing.handshakeMs)
             val wire = DataInputStream(connection.getInputStream().buffered(64 * 1024))
             val handshake = Handshake(wire, connection.getOutputStream())
-            handshake.greet()
+            val securityType = handshake.greetType()
             timer.cancel()
             observer.login().use { login ->
                 timer = deadline()
                 phase(Stage.VERIFYING)
-                val wrap = handshake.authenticate(login)
+                val wrap = handshake.authenticate(login, securityType)
                 try {
                     val server = handshake.initialise()
                     if (server.flags and 4 != 0) {
@@ -311,6 +331,7 @@ class StandardSession(
         display.onKeyboardSource = { sourceId, secure ->
             mutableState.update { it.copy(inputSourceId = sourceId, secureInput = secure) }
         }
+        display.onNotice = observer::notice
         display.onDragPasteboard = { _, uncompressed, compressed ->
             try {
                 val offer = dev.luiginette.transfer.DragPasteboard.parse(uncompressed, compressed)
@@ -346,12 +367,18 @@ class StandardSession(
                         HighPerformanceController.Outcome.Started -> {
                             publishIfReady(controller)
                         }
-                        is HighPerformanceController.Outcome.Failed -> failHighPerformance(outcome.reason)
+                        is HighPerformanceController.Outcome.Failed ->
+                            failHighPerformance(outcome.reason, outcome.failure, outcome.bindError)
                     }
                 } catch (error: Exception) {
                     // Any malformed or refused media reply ends High Performance, never the
                     // whole session: the Standard picture keeps working.
-                    failHighPerformance(error.message ?: "Media negotiation failed")
+                    val bindError = when (error) {
+                        is java.net.BindException -> HighPerformanceController.BindError.PORT_IN_USE
+                        is SecurityException -> HighPerformanceController.BindError.LOCAL_NETWORK_DENIED
+                        else -> null
+                    }
+                    failHighPerformance(error.message ?: "Media negotiation failed", bindError = bindError)
                 }
             }
         } }
@@ -367,7 +394,10 @@ class StandardSession(
         }
         display.onStatus = { status ->
             when (status) {
-                1 -> throw SessionException(Failure.ENDED)
+                1 -> {
+                    observer.sessionEndedByUser()
+                    throw SessionException(Failure.ENDED)
+                }
                 2 -> if (visible && !stopping) observer.remotePasteboardChanged()
                 5 -> mutableState.update { it.copy(remoteDisplaysAsleep = true) }
                 6 -> mutableState.update { it.copy(remoteDisplaysAsleep = false) }
@@ -481,7 +511,20 @@ class StandardSession(
                     }
                 })
                 // HP sends layouts without Standard pixel rectangles, in either order with ports.
-                if (highPerformance != null) synchronized(this@StandardSession) { tryOffer(false) }
+                if (highPerformance != null) synchronized(this@StandardSession) {
+                    val currentLayout = display.layout
+                    if (currentLayout != null && currentLayout !== lastHpLayout) {
+                        lastHpLayout = currentLayout
+                        request(display.armForHighPerformance(wantsClipboard = true))
+                        if (currentLayout.flags and 1 != 0) {
+                            reassertsWithoutVirtualLayout = 0
+                        } else if (reassertsWithoutVirtualLayout < 1 && !stopping) {
+                            reassertsWithoutVirtualLayout++
+                            observer.reassertHighPerformance()
+                        }
+                    }
+                    tryOffer(false)
+                }
             }
             if (!stopping) throw SessionException(failure.get() ?: Failure.NETWORK)
         } finally {
@@ -730,11 +773,23 @@ class StandardSession(
         )
         highPerformance = controller
         pendingOffer = false
+        lastHpLayout = display.layout
+        reassertsWithoutVirtualLayout = 0
         mutableState.update {
-            it.copy(highPerformance = true, mediaState = HighPerformanceController.State.WAITING_PORTS, mediaError = null,
-                mediaWidth = 0, mediaHeight = 0, secondMediaWidth = 0, secondMediaHeight = 0,
-                statistics = null, secondStatistics = null,
-                curtainUnavailable = Curtain.UnavailableReason.REQUIRES_STANDARD)
+            it.copy(
+                highPerformance = true,
+                mediaState = HighPerformanceController.State.WAITING_PORTS,
+                mediaError = null,
+                mediaFailure = null,
+                mediaBindError = null,
+                mediaWidth = 0,
+                mediaHeight = 0,
+                secondMediaWidth = 0,
+                secondMediaHeight = 0,
+                statistics = null,
+                secondStatistics = null,
+                curtainUnavailable = Curtain.UnavailableReason.REQUIRES_STANDARD,
+            )
         }
         controller.start(configuration)
         observer.mediaState(HighPerformanceController.State.WAITING_PORTS)
@@ -745,7 +800,12 @@ class StandardSession(
         try {
             sendPendingOffer(force)
         } catch (error: Exception) {
-            failHighPerformance(error.message ?: "Media negotiation failed")
+            val bindError = when (error) {
+                is java.net.BindException -> HighPerformanceController.BindError.PORT_IN_USE
+                is SecurityException -> HighPerformanceController.BindError.LOCAL_NETWORK_DENIED
+                else -> null
+            }
+            failHighPerformance(error.message ?: "Media negotiation failed", bindError = bindError)
         }
     }
 
@@ -808,10 +868,15 @@ class StandardSession(
         observer.mediaState(HighPerformanceController.State.STARTED)
     }
 
-    private fun failHighPerformance(reason: String) {
+    private fun failHighPerformance(
+        reason: String,
+        mediaFailure: dev.luiginette.media.MediaFailure? = null,
+        bindError: HighPerformanceController.BindError? = null,
+    ) {
         highPerformance?.close()
         highPerformance = null
         pendingOffer = false
+        lastHpLayout = null
         offerTimer?.cancel()
         offerTimer = null
         val flags = display.layout?.flags ?: 0
@@ -820,6 +885,8 @@ class StandardSession(
                 highPerformance = false,
                 mediaState = HighPerformanceController.State.FAILED,
                 mediaError = reason,
+                mediaFailure = mediaFailure,
+                mediaBindError = bindError,
                 statistics = null,
                 secondStatistics = null,
                 curtainUnavailable = Curtain.unavailableReason(flags, it.readOnly, highPerformance = false),
@@ -833,6 +900,7 @@ class StandardSession(
         highPerformance?.close()
         highPerformance = null
         pendingOffer = false
+        lastHpLayout = null
         offerTimer?.cancel()
         offerTimer = null
         if (restore && !stopping) request(display.quality(state.value.adaptive))
@@ -842,6 +910,8 @@ class StandardSession(
             it.copy(
                 highPerformance = false,
                 mediaState = HighPerformanceController.State.CLOSED,
+                mediaFailure = null,
+                mediaBindError = null,
                 secondMediaWidth = 0,
                 secondMediaHeight = 0,
                 statistics = null,

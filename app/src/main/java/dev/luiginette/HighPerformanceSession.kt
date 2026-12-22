@@ -82,7 +82,8 @@ internal class HighPerformanceSession(
     /** Asks for the session's virtual displays again (e.g. after user switch or >1 s in background). */
     fun reassert() {
         val size = current ?: return
-        if (!session.state.value.highPerformance) return
+        val state = session.state.value
+        if (!state.highPerformance || state.mediaState != State.STARTED) return
         offer(pending ?: size, useOpening = false)
     }
 
@@ -167,6 +168,7 @@ internal class HighPerformanceSession(
         if (!codecFailure && !hdrFailure && (lastStallRestartNanos == 0L || now - lastStallRestartNanos >= STALL_MEMORY_NANOS)) {
             // Match Swift: restart the stream once on the same connection before stepping down.
             lastStallRestartNanos = now
+            session.markStreamRestartedForStall()
             if (!offer(pending ?: size, useOpening = false)) fallback()
             return
         }

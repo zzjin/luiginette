@@ -15,22 +15,34 @@ import java.util.zip.DataFormatException
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 
-/** Representations of one pasteboard item. HTML-only replies have empty [text]. */
-data class ClipboardContent(val text: String, val html: String? = null)
+/** Representations of one pasteboard item. HTML-only or image-only replies have empty [text]. */
+data class ClipboardContent(val text: String, val html: String? = null, val png: ByteArray? = null) {
+    override fun equals(other: Any?): Boolean =
+        other is ClipboardContent && text == other.text && html == other.html &&
+            (if (png == null) other.png == null else other.png != null && png.contentEquals(other.png))
 
-/** On-demand text exchange with the Mac. All lengths on the wire count bytes. */
+    override fun hashCode(): Int {
+        var result = text.hashCode()
+        result = 31 * result + (html?.hashCode() ?: 0)
+        result = 31 * result + (png?.contentHashCode() ?: 0)
+        return result
+    }
+}
+
+/** On-demand text, HTML, and PNG exchange with the Mac. All lengths on the wire count bytes. */
 object MacClipboard {
     private const val UTF8 = "public.utf8-plain-text"
     private const val HTML = "public.html"
     private const val HTML_MIME = "text/html"
+    private const val PNG = "public.png"
     private const val PLAIN = "text/plain"
     private const val PLAIN_UTF8 = "text/plain;charset=utf-8"
     private const val MAX_TEXT = 256 * 1024
     private const val MAX_CUT_TEXT = 1 shl 20
     private const val MAX_PAYLOAD = 100 shl 20
 
-    // Leave room for several representations of the same text, but drain image-heavy archives.
-    private const val MAX_ARCHIVE = 2 shl 20
+    // Match Swift PasteboardArchive.maximumSentLength (7 MiB).
+    private const val MAX_ARCHIVE = 7 shl 20
     private const val MAX_NAME = 1024
     private const val MAX_ITEMS = 4096
 
@@ -43,6 +55,8 @@ object MacClipboard {
     fun canSend(content: ClipboardContent): Boolean {
         val html = content.html.orEmpty()
         if (content.text.length > MAX_TEXT || html.length > MAX_TEXT - content.text.length) return false
+        val pngSize = content.png?.size ?: 0
+        if (pngSize > MAX_ARCHIVE) return false
         return try {
             content.text.encodeToByteArray(throwOnInvalidSequence = true).size +
                 html.encodeToByteArray(throwOnInvalidSequence = true).size <= MAX_TEXT
@@ -54,12 +68,29 @@ object MacClipboard {
     fun send(content: ClipboardContent): ByteArray {
         require(canSend(content))
         // An empty flavour promises data later. Clearing takes one item with no flavours instead.
-        val flavours = buildList {
+        val textFlavours = buildList {
             if (content.text.isNotEmpty()) add(UTF8.toByteArray() to content.text.toByteArray())
-            if (!content.html.isNullOrEmpty()) add(HTML.toByteArray() to content.html.toByteArray())
         }
+        val optionalFlavours = buildList {
+            if (!content.html.isNullOrEmpty()) add(HTML.toByteArray() to content.html.toByteArray())
+            if (content.png != null && content.png.isNotEmpty()) add(PNG.toByteArray() to content.png)
+        }.sortedByDescending { it.second.size }.toMutableList()
+        var archive = encodeArchive(textFlavours + optionalFlavours)
+        var compressed = compress(archive)
+        // Drop non-text flavors largest-first when the compressed archive exceeds 7 MiB (Swift parity).
+        while (compressed.size > MAX_ARCHIVE && optionalFlavours.isNotEmpty()) {
+            optionalFlavours.removeAt(0)
+            archive = encodeArchive(textFlavours + optionalFlavours)
+            compressed = compress(archive)
+        }
+        require(compressed.size <= MAX_ARCHIVE) { "Clipboard archive exceeds 7 MiB limit" }
+        return ByteBuffer.allocate(16 + compressed.size)
+            .putInt(0x1f000000).putInt(0).putInt(archive.size).putInt(compressed.size).put(compressed).array()
+    }
+
+    private fun encodeArchive(flavours: List<Pair<ByteArray, ByteArray>>): ByteArray {
         val size = 4 + flavours.sumOf { (name, data) -> 16 + name.size + data.size }
-        val archive = ByteBuffer.allocate(size).apply {
+        return ByteBuffer.allocate(size).apply {
             putInt(flavours.size)
             for ((name, data) in flavours) {
                 putInt(name.size).put(name)
@@ -67,9 +98,6 @@ object MacClipboard {
                 putInt(data.size).put(data)
             }
         }.array()
-        val compressed = compress(archive)
-        return ByteBuffer.allocate(16 + compressed.size)
-            .putInt(0x1f000000).putInt(0).putInt(archive.size).putInt(compressed.size).put(compressed).array()
     }
 
     /**
@@ -170,6 +198,7 @@ object MacClipboard {
     private fun firstText(archive: ByteBuffer): ClipboardContent? {
         var items = 0
         var result: ClipboardContent? = null
+        var firstPng: ByteArray? = null
         while (archive.hasRemaining()) {
             if (++items > MAX_ITEMS) return null
             val flavours = archive.int
@@ -178,6 +207,7 @@ object MacClipboard {
             var legacy: ByteBuffer? = null
             var utf16: ByteBuffer? = null
             var html: ByteBuffer? = null
+            var png: ByteBuffer? = null
             repeat(flavours) {
                 val name = archive.flavourName()
                 val data = archive.field()
@@ -185,12 +215,17 @@ object MacClipboard {
                     when (name) {
                         UTF8 -> if (utf8 == null) utf8 = data
                         HTML, HTML_MIME, "Apple HTML pasteboard type" -> if (html == null) html = data
+                        PNG -> if (png == null) png = data
                         "public.plain-text", "NSStringPboardType", PLAIN, PLAIN_UTF8 -> if (legacy == null) legacy = data
                         "public.utf16-plain-text", "public.utf16-external-plain-text" -> if (utf16 == null) utf16 = data
                     }
                 }
             }
             if (result != null) continue
+            val pngBytes = png?.takeIf { it.remaining() in 1..MAX_ARCHIVE }?.let { buf ->
+                ByteArray(buf.remaining()).also { buf.slice().get(it) }
+            }
+            if (firstPng == null && pngBytes != null) firstPng = pngBytes
             val data = utf8 ?: legacy
             val text = when {
                 data != null -> {
@@ -206,9 +241,11 @@ object MacClipboard {
             } catch (_: CharacterCodingException) {
                 null
             }
-            if (text.isNotEmpty() || markup != null) result = ClipboardContent(text, markup)
+            if (text.isNotEmpty() || markup != null) {
+                result = ClipboardContent(text, markup, pngBytes)
+            }
         }
-        return result
+        return result ?: firstPng?.let { ClipboardContent("", null, it) }
     }
 
     private fun ByteBuffer.flavourName(): String {

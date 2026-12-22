@@ -148,8 +148,13 @@ private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt)
                         Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
                         Text(stringResource(failure.message()), Modifier.testTag("connection-error")
                             .semantics { liveRegion = LiveRegionMode.Assertive }, textAlign = TextAlign.Center)
-                        if (failure in listOf(Failure.NETWORK, Failure.TIMEOUT, Failure.AUTHENTICATION, Failure.OVERLOAD) &&
-                            (computer.network == null || failure == Failure.AUTHENTICATION)) {
+                        if (failure in listOf(
+                                Failure.NETWORK,
+                                Failure.TIMEOUT,
+                                Failure.AUTHENTICATION,
+                                Failure.OVERLOAD,
+                                Failure.CONNECTION_LOST_AFTER_STALL,
+                            ) && (computer.network == null || failure == Failure.AUTHENTICATION)) {
                             Button(onClick = { model.stop(); model.connect(computer) }, modifier = Modifier.testTag("retry-connection")) {
                                 Text(stringResource(R.string.retry))
                             }
@@ -360,4 +365,5 @@ private fun Failure.message() = when (this) {
     Failure.NETWORK -> R.string.network_error
     Failure.LOCAL_PERMISSION -> R.string.local_permission
     Failure.DISPLAY_TOO_LARGE -> R.string.display_too_large
+    Failure.CONNECTION_LOST_AFTER_STALL -> R.string.connection_lost_after_stall
 }

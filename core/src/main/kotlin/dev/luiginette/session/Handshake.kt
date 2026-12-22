@@ -27,7 +27,7 @@ enum class Choice(val command: Int) { ASK(0), CONSOLE(1), OWN(2) }
 enum class Failure {
     NOT_APPLE, REFUSED, NO_SRP, AUTHENTICATION, INVALID_PROOF, NO_ENCRYPTION, INTEGRITY,
     BAD_CREDENTIAL_LENGTH, NO_SELECTION, DENIED, ENDED, TIMEOUT, PROTOCOL, OVERLOAD, NETWORK, LOCAL_PERMISSION,
-    DISPLAY_TOO_LARGE,
+    DISPLAY_TOO_LARGE, CONNECTION_LOST_AFTER_STALL,
 }
 
 class SessionException(val reason: Failure) : Exception(reason.name)
@@ -161,11 +161,22 @@ internal fun DataInput.takeBytes(count: Int): ByteArray = ByteArray(count).also 
 /** One shared buffered input survives the boundary between clear and sealed records. */
 internal class Handshake(private val input: DataInput, private val output: OutputStream) {
     fun greet() {
+        greetType()
+    }
+
+    /** Negotiates security type: prefers SRP (36), falls back to Diffie-Hellman (30) only when SRP is absent. */
+    fun greetType(allowDiffieHellman: Boolean = true): Int {
         if (!input.takeBytes(12).contentEquals(Opening.version)) throw SessionException(Failure.NOT_APPLE)
         output.write(Opening.version)
         val count = input.readUnsignedByte()
         if (count == 0) throw SessionException(Failure.REFUSED)
-        if (36.toByte() !in input.takeBytes(count)) throw SessionException(Failure.NO_SRP)
+        val offered = input.takeBytes(count)
+        return when {
+            36.toByte() in offered -> 36
+            allowDiffieHellman && dev.luiginette.crypto.DiffieHellmanLogin.SECURITY_TYPE.toByte() in offered ->
+                dev.luiginette.crypto.DiffieHellmanLogin.SECURITY_TYPE
+            else -> throw SessionException(Failure.NO_SRP)
+        }
     }
 
     private fun sasl(): ByteArray {
@@ -175,7 +186,24 @@ internal class Handshake(private val input: DataInput, private val output: Outpu
         return ByteBuffer.allocate(length + 4).putInt(length).array().also { input.readFully(it, 4, length) }
     }
 
-    suspend fun authenticate(login: Login): ByteArray {
+    suspend fun authenticate(login: Login, securityType: Int = 36): ByteArray {
+        if (securityType == dev.luiginette.crypto.DiffieHellmanLogin.SECURITY_TYPE) {
+            output.write(securityType)
+            val challenge = dev.luiginette.crypto.DiffieHellmanLogin.Challenge.parse(input)
+            val response = try {
+                withContext(Dispatchers.Default) {
+                    dev.luiginette.crypto.DiffieHellmanLogin.respond(challenge, login.account, login.password)
+                }
+            } catch (_: IllegalArgumentException) {
+                throw SessionException(Failure.BAD_CREDENTIAL_LENGTH)
+            }
+            output.write(response.message)
+            if (input.readInt() != 0) {
+                response.close()
+                throw SessionException(Failure.AUTHENTICATION)
+            }
+            return response.wrapKey
+        }
         val srp = try {
             SrpLogin(login.account, login.password)
         } catch (_: IllegalArgumentException) {

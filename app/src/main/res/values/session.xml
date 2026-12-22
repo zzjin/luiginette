@@ -110,6 +110,8 @@
     <string name="no_selection">Mac 没有提供可用的会话。</string>
     <string name="denied">Mac 未允许共享屏幕。</string>
     <string name="ended">Mac 用户已结束共享。</string>
+    <string name="session_ended_by_user">Mac 上的用户已结束屏幕共享。</string>
+    <string name="connection_lost_after_stall">Mac 在画面停止后关闭了连接（可能已注销），请重新连接。</string>
     <string name="timed_out">Mac 未及时响应，请检查网络和屏幕共享设置。</string>
     <string name="protocol_error">Mac 返回了无法处理的数据。</string>
     <string name="overload">未能及时发送操作，请检查网络。</string>
@@ -125,7 +127,12 @@
     <string name="hp_negotiating">正在协商高性能模式…</string>
     <string name="hp_live">高性能模式已启动</string>
     <string name="hp_failed">高性能模式不可用，已回到标准模式</string>
+    <string name="hp_busy">另一台查看器正在使用这台 Mac 的高性能流，已回到标准模式。</string>
+    <string name="hp_port_in_use">高性能媒体端口被本机其他会话占用，已回到标准模式。</string>
+    <string name="hp_local_network_denied">缺少本地网络访问权限，无法接收高性能媒体。</string>
     <string name="hp_timeout">高性能模式协商超时，已回到标准模式</string>
+    <string name="desk_mac_deck">Mac 键盘</string>
+    <string name="transfer_clear_completed">清除已完成</string>
     <string name="crash_title">上次运行时发生错误</string>
     <string name="crash_copy">复制错误信息</string>
     <string name="crash_close">关闭</string>

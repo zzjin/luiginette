@@ -18,11 +18,11 @@ import java.util.concurrent.locks.LockSupport
  * Plays one ordered High Performance sound leg. The caller owns audio focus and starts playback
  * only after obtaining it. Codec and track calls, including teardown, run on a single audio thread.
  */
-class AudioOutput internal constructor(
-    private val open: () -> AudioDevice,
-    private val onFailure: () -> Unit = {},
-) : AutoCloseable {
-    constructor(onFailure: () -> Unit = {}) : this(::AndroidAudioDevice, onFailure)
+class AudioOutput internal constructor(private val open: () -> AudioDevice) : AutoCloseable {
+    constructor() : this(::AndroidAudioDevice)
+
+    /** Invoked on the audio thread when a playback or route error stops audio output. */
+    @Volatile var onFailure: () -> Unit = {}
 
     private sealed interface Work {
         class Frame(val packet: AacEldPacket, val generation: Long) : Work

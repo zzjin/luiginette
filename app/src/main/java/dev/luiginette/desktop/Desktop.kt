@@ -97,6 +97,7 @@ internal class Controls {
     var panel by mutableStateOf(Panel.None)
     var collapsed by mutableStateOf(false)
     var keyboard by mutableStateOf(false)
+    var macDeck by mutableStateOf(false)
     var relative by mutableStateOf(false)
     /** Set once the user picks an input mode (or one is restored), so the default stops applying. */
     var touchChosen by mutableStateOf(false)
@@ -120,6 +121,7 @@ internal class Controls {
     fun back() {
         when {
             panel != Panel.None -> panel = Panel.None
+            macDeck -> macDeck = false
             keyboard -> keyboard = false
             fullScreen -> fullScreen = false
             else -> panel = Panel.Disconnect
@@ -281,7 +283,8 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                             )
                         }
                     }
-                    if (enabled && controls.keyboard) KeyRow(input) { controls.keyboard = false }
+                    if (enabled && controls.macDeck) MacKeyboardDeck(input) { controls.macDeck = false }
+                    else if (enabled && controls.keyboard) KeyRow(input) { controls.keyboard = false }
                 }
                 if (active) SessionDialogs(name, controls, size, viewing, actions, options) { dir ->
                     sftpUploadDir = dir
@@ -554,6 +557,33 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                                 onClick = { actions.cancelDownload() },
                                 modifier = Modifier.testTag("cancel-download"),
                             ) { Text(stringResource(R.string.cancel)) }
+                        }
+                        val queue = actions.transferQueue?.items?.collectAsState()?.value.orEmpty()
+                        if (queue.isNotEmpty()) {
+                            queue.forEach { item ->
+                                androidx.compose.foundation.layout.Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "${item.name} · ${item.state.name} ${(item.progress * 100).toInt()}%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (item.isActive) {
+                                        TextButton(
+                                            onClick = { actions.cancelTransfer(item.id) },
+                                            modifier = Modifier.testTag("cancel-transfer-" + item.id),
+                                        ) { Text(stringResource(R.string.cancel)) }
+                                    }
+                                }
+                            }
+                            if (queue.any { !it.isActive }) {
+                                TextButton(
+                                    onClick = { actions.clearCompletedTransfers() },
+                                    modifier = Modifier.testTag("clear-completed-transfers"),
+                                ) { Text(stringResource(R.string.transfer_clear_completed)) }
+                            }
                         }
                         Text(stringResource(R.string.downloaded_files), style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))

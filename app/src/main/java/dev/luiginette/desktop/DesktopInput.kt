@@ -60,11 +60,14 @@ interface DesktopActions {
     val dragPendingNames: List<String>? get() = null
     val completedDownloads: List<java.io.File> get() = emptyList()
     val downloadProgress: Double? get() = null
+    val transferQueue: dev.luiginette.transfer.TransferQueue? get() = null
     fun takeRemoteDrag() {}
     fun downloadRemoteDrag() {}
     fun dismissRemoteDrag() {}
     fun fetchMacFile(path: String) {}
     fun cancelDownload() {}
+    fun cancelTransfer(id: String) {}
+    fun clearCompletedTransfers() {}
     fun deleteDownload(file: java.io.File) {}
     fun refreshDownloads() {}
     fun beginDragMode(names: List<String>) {}
@@ -95,11 +98,12 @@ interface DesktopActions {
         deltaY: Int,
         phase: Int = 0,
         momentumPhase: Int = 0,
-        flags: Int = dev.luiginette.session.MacEvents.SCROLL_FLAG_CONTINUOUS,
+        flags: Int = 1 shl 1, // Continuous scroll (MacEvents.SCROLL_FLAG_CONTINUOUS)
     ) {}
     fun gesture(kind: Int, x: Int, y: Int, value: Double = 0.0, phase: Long = 0, mask: Long = 4) {}
     fun text(text: String)
     fun sendClipboard(text: String)
+    fun sendClipboard(text: dev.luiginette.clipboard.ClipboardContent) = sendClipboard(text.text)
     fun fetchClipboard()
     fun disconnect()
     fun releaseInput()
@@ -161,7 +165,12 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
             onInset = false
             position = null
             pointer = null
-            inset = second?.let { PointerInput(Viewport(it.layout), thresholds, ::point) }
+            inset = second?.let {
+                PointerInput(Viewport(it.layout), thresholds, ::point).apply {
+                    onScroll = ::scroll
+                    onMagnify = ::magnify
+                }
+            }
         }
         if (layout == null) {
             reset()
@@ -172,6 +181,10 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         }
         val initial = if (main != null) null else viewport.value?.resized(layout)
         val input = pointer ?: PointerInput(initial ?: Viewport(layout), thresholds, ::point)
+            .apply {
+                onScroll = ::scroll
+                onMagnify = ::magnify
+            }
             .also { created ->
                 position = position?.takeIf(created::remoteCursor)
                 pointer = created
@@ -242,6 +255,14 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         position = current?.cursor
         if (held != 0 && mask == 0) keyboard.consumeOnce()
         held = mask
+    }
+
+    private fun scroll(x: Int, y: Int, deltaX: Int, deltaY: Int, phase: Int, momentumPhase: Int, flags: Int) {
+        actions.scroll(x + (area?.left ?: 0), y + (area?.top ?: 0), deltaX, deltaY, phase, momentumPhase, flags)
+    }
+
+    private fun magnify(x: Int, y: Int, delta: Double, phase: Long) {
+        actions.gesture(3, x + (area?.left ?: 0), y + (area?.top ?: 0), value = delta, phase = phase)
     }
 
     fun reset() {

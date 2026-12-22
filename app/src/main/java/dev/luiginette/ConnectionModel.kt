@@ -409,12 +409,14 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             if (!computer.audioEnabled || mutedState || !foreground.value) return
             if (!acquireAudioFocus()) return
             if (audioOutput == null) {
-                audioOutput = AudioOutput {
-                    viewModelScope.launch(Dispatchers.Main) {
-                        if (active === this@Attempt) {
-                            audioOutput?.close()
-                            audioOutput = null
-                            releaseAudioFocus()
+                audioOutput = AudioOutput().apply {
+                    onFailure = {
+                        viewModelScope.launch(Dispatchers.Main) {
+                            if (active === this@Attempt) {
+                                audioOutput?.close()
+                                audioOutput = null
+                                releaseAudioFocus()
+                            }
                         }
                     }
                 }
@@ -434,13 +436,31 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                 val message = when (state) {
                     dev.luiginette.session.HighPerformanceController.State.WAITING_PORTS -> R.string.hp_negotiating
                     dev.luiginette.session.HighPerformanceController.State.STARTED -> R.string.hp_live
-                    dev.luiginette.session.HighPerformanceController.State.FAILED -> R.string.hp_failed
+                    dev.luiginette.session.HighPerformanceController.State.FAILED -> {
+                        val current = session.state.value
+                        when {
+                            current.mediaFailure is dev.luiginette.media.MediaFailure.HeldByAnotherViewer -> R.string.hp_busy
+                            current.mediaBindError == dev.luiginette.session.HighPerformanceController.BindError.PORT_IN_USE -> R.string.hp_port_in_use
+                            current.mediaBindError == dev.luiginette.session.HighPerformanceController.BindError.LOCAL_NETWORK_DENIED -> R.string.hp_local_network_denied
+                            else -> R.string.hp_failed
+                        }
+                    }
                     else -> null
                 }
                 if (message != null && foreground.value) {
                     Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+        override fun sessionEndedByUser() {
+            viewModelScope.launch(Dispatchers.Main) {
+                if (active === this@Attempt && foreground.value) {
+                    Toast.makeText(app, R.string.session_ended_by_user, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        override fun notice(message: String) {
+            android.util.Log.d("LuiginetteNotice", message)
         }
         override fun qualityFallback() {
             viewModelScope.launch {
@@ -723,15 +743,15 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             }
         }
 
-        override fun clipboardContent(text: ClipboardContent?) {
+        override fun clipboardContent(content: ClipboardContent?) {
             if (!effectiveClipboard()) return
-            if (text != null) lastAutoSentClipboard = text
+            if (content != null) lastAutoSentClipboard = content
             viewModelScope.launch {
                 if (active !== this@Attempt || !foreground.value || !focused || failure != null) return@launch
                 val copied = try {
                     val manager = app.getSystemService(ClipboardManager::class.java)
-                    if (text != null && manager != null) {
-                        manager.setPrimaryClip(AndroidClipboard.write(text))
+                    if (content != null && manager != null) {
+                        manager.setPrimaryClip(AndroidClipboard.write(content))
                         true
                     } else false
                 } catch (_: SecurityException) { false }
@@ -759,7 +779,10 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override var dragPendingNames by mutableStateOf<List<String>?>(null)
         override var completedDownloads by mutableStateOf<List<java.io.File>>(emptyList())
         override var downloadProgress by mutableStateOf<Double?>(null)
+        override val transferQueue = dev.luiginette.transfer.TransferQueue()
+        private val transferJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
         private var downloadJob: kotlinx.coroutines.Job? = null
+        private var currentDownloadItemId: String? = null
 
         override fun remoteDrag(files: List<String>, previewPng: ByteArray?) {
             viewModelScope.launch(Dispatchers.Main) {
@@ -788,36 +811,70 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override fun fetchMacFile(path: String) {
             if (path.isBlank()) return
             downloadJob?.cancel()
-            downloadJob = viewModelScope.launch {
+            val item = transferQueue.enqueue(
+                path.substringAfterLast('/').ifBlank { path },
+                dev.luiginette.transfer.TransferQueue.Direction.DOWNLOAD,
+            )
+            currentDownloadItemId = item.id
+            val job = viewModelScope.launch {
+                transferQueue.start(item.id)
                 downloadProgress = 0.0
                 try {
                     val top = withContext(Dispatchers.IO) {
-                        session.download(path, downloadsDir) { fraction -> downloadProgress = fraction }
+                        session.download(path, downloadsDir) { fraction ->
+                            downloadProgress = fraction
+                            transferQueue.progress(item.id, fraction)
+                        }
                     }
-                    withContext(Dispatchers.IO) {
+                    val saved = withContext(Dispatchers.IO) {
                         val destination = uniqueDownloadFile(top.name)
                         if (!top.renameTo(destination)) {
                             top.copyTo(destination, overwrite = true)
                             top.deleteRecursively()
                         }
                         completedDownloads = downloadsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
+                        destination
                     }
+                    transferQueue.complete(item.id, saved)
                     Toast.makeText(app, R.string.download_success, Toast.LENGTH_SHORT).show()
                 } catch (_: kotlinx.coroutines.CancellationException) {
-                    // User cancelled download.
-                } catch (_: Exception) {
+                    transferQueue.cancel(item.id)
+                } catch (error: Exception) {
+                    transferQueue.fail(item.id, error.message)
                     Toast.makeText(app, R.string.download_failed, Toast.LENGTH_LONG).show()
                 } finally {
-                    downloadProgress = null
-                    downloadJob = null
+                    transferJobs.remove(item.id)
+                    if (currentDownloadItemId == item.id) {
+                        currentDownloadItemId = null
+                        downloadProgress = null
+                        downloadJob = null
+                    }
                 }
             }
+            transferJobs[item.id] = job
+            downloadJob = job
         }
 
         override fun cancelDownload() {
+            currentDownloadItemId?.let { transferQueue.cancel(it) }
             downloadJob?.cancel()
             downloadJob = null
+            currentDownloadItemId = null
             downloadProgress = null
+        }
+
+        override fun cancelTransfer(id: String) {
+            transferQueue.cancel(id)
+            transferJobs.remove(id)?.cancel()
+            if (currentDownloadItemId == id) {
+                currentDownloadItemId = null
+                downloadJob = null
+                downloadProgress = null
+            }
+        }
+
+        override fun clearCompletedTransfers() {
+            transferQueue.clearCompleted()
         }
 
         override fun deleteDownload(file: java.io.File) {

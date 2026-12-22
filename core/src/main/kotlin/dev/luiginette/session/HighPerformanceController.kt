@@ -44,13 +44,19 @@ class HighPerformanceController(
 
     enum class State { IDLE, WAITING_PORTS, OFFER_SENT, STARTED, FAILED, CLOSED }
 
+    enum class BindError { PORT_IN_USE, LOCAL_NETWORK_DENIED }
+
     /** What one server media reply asked of the session. */
     sealed class Outcome {
         /** Ports are known; the offer waits for the Mac's layout to show the display. */
         data object WaitingForLayout : Outcome()
         data object OfferSent : Outcome()
         data object Started : Outcome()
-        data class Failed(val reason: String) : Outcome()
+        data class Failed(
+            val reason: String,
+            val failure: dev.luiginette.media.MediaFailure? = null,
+            val bindError: BindError? = null,
+        ) : Outcome()
         data object Ignored : Outcome()
     }
 
@@ -98,7 +104,10 @@ class HighPerformanceController(
                     send(setEncodings())
                     Outcome.Started
                 }
-                is MediaReply.Failure -> fail("The Mac rejected High Performance media: ${reply.failure}")
+                is MediaReply.Failure -> fail(
+                    "The Mac rejected High Performance media: ${reply.failure}",
+                    failure = reply.failure,
+                )
                 is MediaReply.Unknown -> Outcome.Ignored
             }
         } catch (error: Exception) {
@@ -140,28 +149,56 @@ class HighPerformanceController(
                 if (audio) audioPipeline = AudioMediaPipeline(
                     reply, parsed.audioKeys, onAudio, remoteAddress = remoteAddress, viewerSsrc = parsed.audioSsrc,
                 )
-                pipeline?.start()
-                check(pipeline?.localPort == reply.video) { "Could not bind video port" }
-                secondPipeline?.let {
-                    it.start()
-                    check(it.localPort == reply.secondVideo) { "Could not bind second video port" }
+                bindWithRetry {
+                    pipeline?.start()
+                    check(pipeline?.localPort == reply.video) { "Could not bind video port" }
+                    secondPipeline?.let {
+                        it.start()
+                        check(it.localPort == reply.secondVideo) { "Could not bind second video port" }
+                    }
+                    audioPipeline?.let { check(it.start() == reply.audio) { "Could not bind audio port" } }
                 }
-                audioPipeline?.let { check(it.start() == reply.audio) { "Could not bind audio port" } }
             }
             offer = message
             state = State.OFFER_SENT
             send(message)
             return true
         } catch (error: Exception) {
-            fail(error.message ?: "Could not offer media")
+            val bindError = when (error) {
+                is java.net.BindException -> BindError.PORT_IN_USE
+                is SecurityException -> BindError.LOCAL_NETWORK_DENIED
+                else -> null
+            }
+            fail(error.message ?: "Could not offer media", bindError = bindError)
             throw error
         }
     }
 
-    private fun fail(reason: String): Outcome {
+    /** A port released moments ago may still be closing; retry briefly like Swift ARDEngine. */
+    private fun bindWithRetry(block: () -> Unit) {
+        var attempt = 0
+        while (true) {
+            try {
+                block()
+                return
+            } catch (error: java.net.BindException) {
+                if (++attempt >= 5) throw error
+                pipeline?.close()
+                secondPipeline?.close()
+                audioPipeline?.close()
+                Thread.sleep(20)
+            }
+        }
+    }
+
+    private fun fail(
+        reason: String,
+        failure: dev.luiginette.media.MediaFailure? = null,
+        bindError: BindError? = null,
+    ): Outcome {
         state = State.FAILED
         releaseMedia()
-        return Outcome.Failed(reason)
+        return Outcome.Failed(reason, failure = failure, bindError = bindError)
     }
 
     @Synchronized override fun close() {

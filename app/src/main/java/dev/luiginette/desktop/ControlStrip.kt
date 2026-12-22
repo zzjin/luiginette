@@ -238,7 +238,16 @@ private fun MoreMenu(
                 ui.relative = false
                 ui.nativeTouch = !ui.nativeTouch
             }
-            if (slots < 3) item(R.string.desk_keyboard, "input-panel") { ui.keyboard = true; ui.collapsed = true }
+            if (slots < 3) item(R.string.desk_keyboard, "input-panel") {
+                ui.macDeck = false
+                ui.keyboard = true
+                ui.collapsed = true
+            }
+            item(R.string.desk_mac_deck, "mac-deck-toggle", ui.macDeck) {
+                ui.keyboard = false
+                ui.macDeck = !ui.macDeck
+                if (ui.macDeck) ui.collapsed = true
+            }
             if (slots < 5) item(R.string.desk_type_clipboard, "paste-text") { context.paste(actions, true) }
             item(R.string.desk_send_clipboard, "send-clipboard") { context.paste(actions, false) }
             item(R.string.desk_fetch_clipboard, "fetch-clipboard") { fetch = true }
