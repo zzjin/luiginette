@@ -50,13 +50,12 @@ jobs:
           # Save caches from main only; other branches and PRs read main's cache without evicting it.
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK 37.0
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "$ANDROID_SDK_PLATFORM" "$ANDROID_BUILD_TOOLS"
+          sdkmanager="$(ls -1d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1)"
+          [[ -x "$sdkmanager" ]] || { echo "::error::sdkmanager not found under $ANDROID_HOME"; exit 1; }
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platform-tools" "$ANDROID_SDK_PLATFORM" "$ANDROID_BUILD_TOOLS"
 
       - name: Run JVM unit tests (:core)
         run: ./gradlew :core:test --stacktrace
@@ -126,13 +125,12 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK 37.0
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "$ANDROID_SDK_PLATFORM" "$ANDROID_BUILD_TOOLS"
+          sdkmanager="$(ls -1d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1)"
+          [[ -x "$sdkmanager" ]] || { echo "::error::sdkmanager not found under $ANDROID_HOME"; exit 1; }
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platform-tools" "$ANDROID_SDK_PLATFORM" "$ANDROID_BUILD_TOOLS"
 
       - name: Prepare optional release signing
         id: signing
