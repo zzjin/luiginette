@@ -23,14 +23,26 @@ adb shell am start -n dev.luiginette/.MainActivity
 
 ## 构建与验证
 
-使用 JDK 21（Robolectric API 36/37 需要；应用和核心输出 JVM 17 字节码），Android SDK Platform `android-37.0`、Build Tools `37.0.0`（或 `36.0.0`）、Platform Tools。用 Android Studio 直接打开仓库根目录，或设置 `JAVA_HOME` 和 `ANDROID_HOME` 后在根目录运行：
+使用 JDK 21（Robolectric API 36/37 需要；应用和核心输出 JVM 17 字节码），Android SDK Platform `android-37.0`、Build Tools `37.0.0`、Platform Tools。用 Android Studio 直接打开仓库根目录，或设置 `JAVA_HOME` 和 `ANDROID_HOME` 后在根目录运行：
 
 ```sh
 ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
 ```
 
-构建产物为 `app/build/outputs/apk/debug/app-debug.apk`；只构建调试安装包可运行 `./gradlew :app:assembleDebug`。首次构建需要下载 Gradle、Maven 组件，界面测试还需下载 Robolectric 平台镜像。Adaptive 分块测试样本已随仓置于 `core/src/test/resources/fixtures/adaptive/`，测试无需额外下载上游仓库；如需在本地浅克隆上游 Swift 参考源码与协议文档对照，可运行 `./scripts/sync-reference.sh`（详见 [reference/UPSTREAM.md](reference/UPSTREAM.md)）。
+打包发布版（已启用 R8 代码与资源裁剪）可运行：
+
+```sh
+./gradlew :app:assembleRelease :app:bundleRelease
+```
+
+未配置签名环境变量时，上述命令生成未签名的 `app/build/outputs/apk/release/app-release-unsigned.apk`、`app/build/outputs/bundle/release/app-release.aab` 与 R8 映射文件 `app/build/outputs/mapping/release/mapping.txt`。如需在构建时直接签名，可传入环境变量 `LUIGINETTE_KEYSTORE_FILE`、`LUIGINETTE_KEYSTORE_PASSWORD`、`LUIGINETTE_KEY_ALIAS`（及可选 `LUIGINETTE_KEY_PASSWORD`，未设置时复用 keystore 密码；亦支持 `LUIGINETTE_VERSION_CODE` / `LUIGINETTE_VERSION_NAME` 覆盖版本号）；或使用 `./scripts/sign-apk.sh <unsigned-apk> [output-apk]` 对未签名 APK 做 16 KiB 页对齐与本地签名。
+
+GitHub Actions 工作流（[.github/workflows/android.yml](.github/workflows/android.yml)）参考上游 Marionette 的双任务结构，在分支推送、PR 和手动触发时并行运行：
+- **`Test & Lint`**：执行 `:core:test`、`:app:testDebugUnitTest`、`:app:lintDebug`，汇总结果并上传测试与 Lint 报告。
+- **`Package Android`**：打包并校验 `app-debug.apk`、发布版 APK 与 AAB，上传构件（保留 30 天）。在仓库 Secrets 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`（及可选 `ANDROID_KEY_PASSWORD`）后自动签发已签名发布包，未配置时默认产出未签名发布包。
+
+调试构建产物为 `app/build/outputs/apk/debug/app-debug.apk`；只构建调试安装包可运行 `./gradlew :app:assembleDebug`。首次构建需要下载 Gradle、Maven 组件，界面测试还需下载 Robolectric 平台镜像。Adaptive 分块测试样本已随仓置于 `core/src/test/resources/fixtures/adaptive/`，测试无需额外下载上游仓库；如需在本地浅克隆上游 Swift 参考源码与协议文档对照，可运行 `./scripts/sync-reference.sh`（详见 [reference/UPSTREAM.md](reference/UPSTREAM.md)）。
 
 - `core`：纯 Kotlin 协议编码、认证、记录层、显示器与分块、输入和会话、高性能媒体（SRTP/RTP/带宽反馈）、文件传输与拖放、SSH/SFTP 客户端。`testFixtures` 的模拟 Mac 只接受本机回环连接，独立计算服务器证明，不进入 APK。
 - `app`：Compose 电脑库、发现和系统权限、登录及 SSH 提示界面、触摸与键鼠、IME、Surface 和存储访问框架、密钥库密码与 SSH 密钥/已知主机存储、设置。Robolectric 测试使用回环对端，不发现或登录真实 Mac；SSH/SFTP 有环境门控的本地 sshd 集成测试（`LUIGINETTE_LIVE_SSH=1`）。

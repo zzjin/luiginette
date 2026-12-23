@@ -9,18 +9,55 @@ plugins {
 android {
     namespace = "dev.luiginette"
     compileSdk = 37
+    buildToolsVersion = "37.0.0"
     defaultConfig {
         applicationId = "dev.luiginette"
         minSdk = 36
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = System.getenv("LUIGINETTE_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("LUIGINETTE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
+    }
+    signingConfigs {
+        val keystoreFile = System.getenv("LUIGINETTE_KEYSTORE_FILE")
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::file)
+        val keystorePassword = System.getenv("LUIGINETTE_KEYSTORE_PASSWORD")
+        val keyAliasValue = System.getenv("LUIGINETTE_KEY_ALIAS")
+        val keyPasswordValue = System.getenv("LUIGINETTE_KEY_PASSWORD")
+            ?.takeIf { it.isNotEmpty() }
+            ?: keystorePassword
+        if (keystoreFile != null && keystoreFile.isFile &&
+            !keystorePassword.isNullOrEmpty() &&
+            !keyAliasValue.isNullOrEmpty() &&
+            !keyPasswordValue.isNullOrEmpty()
+        ) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = signingConfigs.findByName("release")
+        }
     }
     buildFeatures { compose = true }
     testOptions.unitTests {
         isIncludeAndroidResources = true
         all {
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            val robolectricRepo = System.getenv("ROBOLECTRIC_DEPENDENCY_REPO_URL")
+                ?.takeIf { it.isNotBlank() }
+                ?: "https://repo.maven.apache.org/maven2"
+            it.systemProperty("robolectric.dependency.repo.url", robolectricRepo)
             it.maxHeapSize = "1024m"
         }
     }

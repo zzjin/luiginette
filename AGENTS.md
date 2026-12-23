@@ -33,10 +33,10 @@ Compose as an independent adaptation of Marionette.
 ## Build and Test
 
 Requires JDK 21 (bytecode targets JVM 17; JDK 21 is required by Robolectric on API 36/37) and
-Android SDK Platform `android-37.0` with Build-Tools `37.0.0` (or `36.0.0`).
+Android SDK Platform `android-37.0` with Build-Tools `37.0.0`.
 
 ```sh
-./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:bundleRelease
 ```
 
 When consulting Apple Screen Sharing wire behaviour against the Swift reference, run

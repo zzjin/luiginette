@@ -1,20 +1,38 @@
 # Copyright © 2026 Luiginette contributors
 # SPDX-License-Identifier: Apache-2.0
+#
+# Runs unit tests + Android Lint and builds Android packages (debug APK, release APK, release AAB)
+# on every branch push, pull request, and manual dispatch. Release packages are built unsigned by
+# default (mirroring upstream Marionette's unsigned archive workflow) and signed automatically when
+# repository signing secrets are configured; unsigned release APKs can also be signed locally with
+# scripts/sign-apk.sh.
 
 name: Android CI
 
 on:
+  # Branch pushes (tag pushes do not re-trigger CI on an already-built commit).
   push:
     branches: ['**']
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Mirror upstream Marionette: a run on main gets its own group and is never cancelled, while
+# superseded runs on other branches or pull requests are cancelled automatically.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  ANDROID_SDK_PLATFORM: platforms;android-37.0
+  ANDROID_BUILD_TOOLS: build-tools;37.0.0
+  ANDROID_BUILD_TOOLS_VERSION: 37.0.0
+
 jobs:
-  build:
+  test:
+    name: Test & Lint
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -25,7 +43,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          # Save caches from main only; other branches and PRs read main's cache without evicting it.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -33,16 +56,190 @@ jobs:
       - name: Install Android SDK 37.0
         run: |
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
+          sdkmanager "platform-tools" "$ANDROID_SDK_PLATFORM" "$ANDROID_BUILD_TOOLS"
 
-      - name: Test, lint, and assemble debug APK
-        run: ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Run JVM unit tests (:core)
+        run: ./gradlew :core:test --stacktrace
 
-      - name: Verify debug APK signature
-        run: "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+      - name: Run Android unit and UI tests (:app)
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - uses: actions/upload-artifact@v4
+      - name: Run Android Lint (:app)
+        run: ./gradlew :app:lintDebug --stacktrace
+
+      - name: Summarize test results
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob
+          import xml.etree.ElementTree as ET
+
+          def summarize(label, pattern):
+              files = sorted(glob.glob(pattern))
+              if not files:
+                  return f"| {label} | - | - | - | - |"
+              tests = failures = errors = skipped = 0
+              for path in files:
+                  root = ET.parse(path).getroot()
+                  tests += int(root.attrib.get("tests", 0))
+                  failures += int(root.attrib.get("failures", 0))
+                  errors += int(root.attrib.get("errors", 0))
+                  skipped += int(root.attrib.get("skipped", 0))
+              return f"| {label} | {tests} | {failures} | {errors} | {skipped} |"
+
+          print("### Test Results\n")
+          print("| Suite | Tests | Failures | Errors | Skipped |")
+          print("|---|---:|---:|---:|---:|")
+          print(summarize("`:core:test`", "core/build/test-results/test/TEST-*.xml"))
+          print(summarize("`:app:testDebugUnitTest`", "app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          PY
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Luiginette-test-reports
+          path: |
+            core/build/reports/tests/test/
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.sarif
+            app/build/reports/lint-results-debug.xml
+          retention-days: 14
+          if-no-files-found: ignore
+
+  package:
+    name: Package Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 37.0
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "$ANDROID_SDK_PLATFORM" "$ANDROID_BUILD_TOOLS"
+
+      - name: Prepare optional release signing
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" ]]; then
+            keystore_path="$RUNNER_TEMP/release.keystore"
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$keystore_path"
+            chmod 600 "$keystore_path"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=$keystore_path" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not configured; building unsigned release packages."
+          fi
+
+      - name: Assemble debug APK, release APK, and release AAB
+        env:
+          LUIGINETTE_KEYSTORE_FILE: ${{ steps.signing.outputs.keystore_path }}
+          LUIGINETTE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LUIGINETTE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LUIGINETTE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleDebug :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Verify packages and write summary
+        id: verify
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          build_tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+          apksigner="$build_tools/apksigner"
+          aapt2="$build_tools/aapt2"
+
+          debug_apk="app/build/outputs/apk/debug/app-debug.apk"
+          "$apksigner" verify --verbose "$debug_apk"
+
+          if [[ "$SIGNED" == "true" ]]; then
+            release_apk="app/build/outputs/apk/release/app-release.apk"
+            "$apksigner" verify --verbose "$release_apk"
+            release_label="signed"
+          else
+            release_apk="app/build/outputs/apk/release/app-release-unsigned.apk"
+            [[ -f "$release_apk" ]] || { echo "::error::Expected unsigned release APK at $release_apk"; exit 1; }
+            release_label="unsigned"
+          fi
+
+          release_aab="app/build/outputs/bundle/release/app-release.aab"
+          [[ -f "$release_aab" ]] || { echo "::error::Expected release AAB at $release_aab"; exit 1; }
+          if [[ "$SIGNED" == "true" ]]; then
+            jarsigner -verify "$release_aab" | awk '/jar verified\./ { ok = 1 } END { exit(ok ? 0 : 1) }'
+          fi
+
+          badging="$("$aapt2" dump badging "$release_apk" | awk '/^package:/ { print }')"
+          version_name="$(printf '%s\n' "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          version_code="$(printf '%s\n' "$badging" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+
+          {
+            echo "### Android Packages"
+            echo ""
+            echo "Luiginette ${version_name} (${version_code}), release **${release_label}**"
+            echo ""
+            echo "| Artifact | Size | SHA-256 |"
+            echo "|---|---:|---|"
+            for f in "$debug_apk" "$release_apk" "$release_aab"; do
+              size="$(du -h "$f" | cut -f1)"
+              sha="$(sha256sum "$f" | awk '{print $1}')"
+              echo "| \`$(basename "$f")\` | ${size} | \`${sha}\` |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "release_apk=$release_apk" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up temporary keystore
+        if: always() && steps.signing.outputs.keystore_path != ''
+        run: rm -f "${{ steps.signing.outputs.keystore_path }}"
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
         with:
           name: Luiginette-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+          compression-level: 0
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Luiginette-release-apk
+          path: ${{ steps.verify.outputs.release_apk }}
+          retention-days: 30
+          compression-level: 0
+
+      - name: Upload release AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: Luiginette-release-aab
+          path: app/build/outputs/bundle/release/app-release.aab
+          retention-days: 30
+          compression-level: 0
+
+      - name: Upload R8 mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: Luiginette-release-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          retention-days: 30
+          if-no-files-found: ignore
