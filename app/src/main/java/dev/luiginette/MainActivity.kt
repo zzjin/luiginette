@@ -39,9 +39,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
@@ -120,89 +123,134 @@ class MainActivity : ComponentActivity() {
 private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt) {
     val state by attempt.session.state.collectAsStateWithLifecycle()
     val failure = attempt.failure
-    val computer = attempt.computer
     val prompt = attempt.prompt
-    if (state.stage == Stage.LIVE && failure == null && !attempt.reconnecting) {
-        key(state.generation) {
-            Desktop(computer.displayName, attempt.image, state.readOnly, state.inputReady, attempt)
-        }
-        UploadDialog(attempt.transfer, state.inputReady) {
-            val picked = attempt.transfer.document
-            if (picked != null) {
-                attempt.transfer.armDrag()
-                attempt.beginDragMode(listOf(picked.name))
+    val live = state.stage == Stage.LIVE && failure == null && !attempt.reconnecting
+    // High Performance only publishes the first decoded picture after it has a Surface.
+    // Keep the desktop surface composed behind the connecting screen while waiting for it,
+    // without exposing its controls or semantics until the session is actually live.
+    val startingMedia = state.stage == Stage.STARTING_MEDIA && state.highPerformance &&
+        state.mediaWidth > 0 && state.mediaHeight > 0 &&
+        failure == null && !attempt.reconnecting
+    if (live || startingMedia) {
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().then(
+                if (live) Modifier else Modifier.testTag("starting-high-performance"),
+            )) {
+                Box(Modifier.fillMaxSize().then(
+                    if (live) Modifier else Modifier.clearAndSetSemantics {},
+                )) {
+                    key(state.generation) {
+                        Desktop(attempt.computer.displayName, attempt.image, state.readOnly, state.inputReady, attempt)
+                    }
+                }
             }
+            if (!live) ConnectionScreen(model, attempt, state.stage, failure)
         }
-        if (prompt != null && prompt.fileLogin) {
-            FileLoginDialog(attempt, prompt, onCancel = attempt::cancelFileLogin)
+        if (live) {
+            UploadDialog(attempt.transfer, state.inputReady) {
+                val picked = attempt.transfer.document
+                if (picked != null) {
+                    attempt.transfer.armDrag()
+                    attempt.beginDragMode(listOf(picked.name))
+                }
+            }
+            if (prompt != null && prompt.fileLogin) {
+                FileLoginDialog(attempt, prompt, onCancel = attempt::cancelFileLogin)
+            }
         }
         return
     }
+    ConnectionScreen(model, attempt, state.stage, failure)
+}
+
+@Composable
+private fun ConnectionScreen(
+    model: ConnectionModel,
+    attempt: ConnectionModel.Attempt,
+    stage: Stage,
+    failure: Failure?,
+) {
+    val computer = attempt.computer
+    val prompt = attempt.prompt
     val cancelConnection: () -> Unit = {
-        if (state.stage == Stage.LIVE && failure == null && prompt?.fileLogin == true) {
+        if (stage == Stage.LIVE && failure == null && prompt?.fileLogin == true) {
             attempt.cancelFileLogin()
         } else {
             model.stop()
         }
     }
     BackHandler(onBack = cancelConnection)
+    val density = LocalDensity.current
     Surface(Modifier.fillMaxSize()) {
-        Box(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
-            Column(Modifier.widthIn(max = 400.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(computer.displayName, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-                when {
-                    failure != null -> {
-                        val title = if (state.stage == Stage.LIVE) R.string.disconnected_title else R.string.failure_title
-                        Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(failure.message()), Modifier.testTag("connection-error")
-                            .semantics { liveRegion = LiveRegionMode.Assertive }, textAlign = TextAlign.Center)
-                        val sshFailure = attempt.sshFailure
-                        if (sshFailure != null) {
-                            Text(
-                                sshFailure,
-                                Modifier.testTag("ssh-error").semantics { liveRegion = LiveRegionMode.Assertive },
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center,
-                            )
-                            if (computer.tunnelEnabled) {
-                                Button(
-                                    onClick = { attempt.retryWithoutTunnel() },
-                                    modifier = Modifier.fillMaxWidth().testTag("retry-without-tunnel"),
-                                ) {
-                                    Text(stringResource(R.string.ssh_retry_without_tunnel))
+        Box(
+            Modifier.fillMaxSize().onSizeChanged { size ->
+                if (size.width > 0 && size.height > 0 && density.density > 0f) {
+                    attempt.reportPane(
+                        size.width / density.density.toDouble(),
+                        size.height / density.density.toDouble(),
+                        density.density.toDouble(),
+                    )
+                }
+            },
+        ) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(Modifier.widthIn(max = 400.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(computer.displayName, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                    when {
+                        failure != null -> {
+                            val title = if (stage == Stage.LIVE) R.string.disconnected_title else R.string.failure_title
+                            Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
+                            Text(stringResource(failure.message()), Modifier.testTag("connection-error")
+                                .semantics { liveRegion = LiveRegionMode.Assertive }, textAlign = TextAlign.Center)
+                            val sshFailure = attempt.sshFailure
+                            if (sshFailure != null) {
+                                Text(
+                                    sshFailure,
+                                    Modifier.testTag("ssh-error").semantics { liveRegion = LiveRegionMode.Assertive },
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center,
+                                )
+                                if (computer.tunnelEnabled) {
+                                    Button(
+                                        onClick = { attempt.retryWithoutTunnel() },
+                                        modifier = Modifier.fillMaxWidth().testTag("retry-without-tunnel"),
+                                    ) {
+                                        Text(stringResource(R.string.ssh_retry_without_tunnel))
+                                    }
+                                }
+                            }
+                            if (failure in listOf(
+                                    Failure.NETWORK,
+                                    Failure.TIMEOUT,
+                                    Failure.AUTHENTICATION,
+                                    Failure.OVERLOAD,
+                                    Failure.CONNECTION_LOST_AFTER_STALL,
+                                ) && (computer.network == null || failure == Failure.AUTHENTICATION)) {
+                                Button(onClick = { model.stop(); model.connect(computer) }, modifier = Modifier.testTag("retry-connection")) {
+                                    Text(stringResource(R.string.retry))
                                 }
                             }
                         }
-                        if (failure in listOf(
-                                Failure.NETWORK,
-                                Failure.TIMEOUT,
-                                Failure.AUTHENTICATION,
-                                Failure.OVERLOAD,
-                                Failure.CONNECTION_LOST_AFTER_STALL,
-                            ) && (computer.network == null || failure == Failure.AUTHENTICATION)) {
-                            Button(onClick = { model.stop(); model.connect(computer) }, modifier = Modifier.testTag("retry-connection")) {
-                                Text(stringResource(R.string.retry))
+                        prompt != null -> PromptContent(attempt, prompt)
+                        else -> {
+                            CircularProgressIndicator()
+                            val status = when (stage) {
+                                Stage.CONNECTING -> R.string.connecting
+                                Stage.VERIFYING -> R.string.verifying
+                                Stage.WAITING_PERMISSION -> R.string.permission_wait
+                                Stage.ENCRYPTING -> R.string.encrypting
+                                Stage.PREPARING -> R.string.preparing
+                                Stage.STARTING_MEDIA -> R.string.starting_media
+                                Stage.LIVE -> R.string.reconnecting
                             }
+                            Text(stringResource(if (attempt.reconnecting) R.string.reconnecting else status),
+                                Modifier.testTag("connection-status").semantics { liveRegion = LiveRegionMode.Polite })
                         }
                     }
-                    prompt != null -> PromptContent(attempt, prompt)
-                    else -> {
-                        CircularProgressIndicator()
-                        val status = when (state.stage) {
-                            Stage.CONNECTING -> R.string.connecting
-                            Stage.VERIFYING -> R.string.verifying
-                            Stage.WAITING_PERMISSION -> R.string.permission_wait
-                            Stage.ENCRYPTING -> R.string.encrypting
-                            Stage.PREPARING -> R.string.preparing
-                            Stage.LIVE -> R.string.reconnecting
-                        }
-                        Text(stringResource(if (attempt.reconnecting) R.string.reconnecting else status),
-                            Modifier.testTag("connection-status").semantics { liveRegion = LiveRegionMode.Polite })
+                    TextButton(onClick = cancelConnection, modifier = Modifier.testTag("cancel-connection")) {
+                        Text(stringResource(if (failure == null) R.string.cancel else R.string.return_library))
                     }
-                }
-                TextButton(onClick = cancelConnection, modifier = Modifier.testTag("cancel-connection")) {
-                    Text(stringResource(if (failure == null) R.string.cancel else R.string.return_library))
                 }
             }
         }
@@ -578,4 +626,7 @@ private fun Failure.message() = when (this) {
     Failure.LOCAL_PERMISSION -> R.string.local_permission
     Failure.DISPLAY_TOO_LARGE -> R.string.display_too_large
     Failure.CONNECTION_LOST_AFTER_STALL -> R.string.connection_lost_after_stall
+    Failure.HIGH_PERFORMANCE_UNAVAILABLE -> R.string.high_performance_unavailable
+    Failure.HIGH_PERFORMANCE_BUSY -> R.string.high_performance_busy
+    Failure.HIGH_PERFORMANCE_PORT_IN_USE -> R.string.high_performance_port_in_use
 }

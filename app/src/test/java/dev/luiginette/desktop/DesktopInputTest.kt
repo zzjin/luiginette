@@ -42,8 +42,6 @@ class DesktopInputTest {
 
         override fun touch(fingers: List<Finger>) = Unit
         override fun quality(adaptive: Boolean) = Unit
-        override fun startHighPerformance(width: Int, height: Int, scale: Int) = true
-        override fun stopHighPerformance() = Unit
         override fun attachVideoSurface(surface: Surface, width: Int, height: Int) = Unit
         override fun detachVideoSurface(surface: Surface) = Unit
         override fun selectDisplay(id: Int?) = Unit

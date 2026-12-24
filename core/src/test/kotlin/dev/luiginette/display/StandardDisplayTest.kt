@@ -75,6 +75,26 @@ class StandardDisplayTest {
         }
     }
 
+    @Test fun inFlightAdaptiveRectanglesAfterSwitchingToFullDoNotRearmForever() {
+        StandardDisplay(8).use { display ->
+            var fallback = false
+            display.onQualityFallback = { fallback = true }
+            display.read(update(layout()))
+            display.read(update(rect(0, 4, 2, ByteArray(32))))
+            assertEquals(1, received.size)
+            display.quality(true)
+            display.quality(false)
+            val sentBefore = sent.size
+            // A rectangle the Mac had already encoded before it saw the Full-quality list.
+            display.read(update(rect(0x3f3, 4, 2, counted(byteArrayOf(0)))))
+            assertFalse(fallback)
+            assertEquals(sentBefore, sent.size)
+            // Lossless pixels resume without waiting for another encodings refresh.
+            display.read(update(rect(0, 4, 2, ByteArray(32))))
+            assertEquals(2, received.size)
+        }
+    }
+
     @Test fun theFirstPictureNeedsEveryScreenButNotTheGapBetweenThem() {
         StandardDisplay(8).use { display ->
             val next = layout(

@@ -235,29 +235,14 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                             if (!controls.fullScreen && statusTop > 0) {
                                 StatusBarScrim(statusTop)
                             }
-                            // Automatic High Performance (saved mode/display choices), once
-                            // per layout generation. The virtual display is sized to this
-                            // device's pane in points, and a negotiation that never reaches
-                            // live media is abandoned after a timeout, back in Standard.
-                            val autoAttempted = remember { mutableStateOf(false) }
                             // The keyboard covers part of the pane but doesn't resize the virtual desktop.
-                            val pointsW = (windowSize.width / density.density).toInt()
-                            val pointsH = (windowSize.height / density.density).toInt()
+                            val deviceScale = density.density.toDouble().takeIf { it > 0.0 } ?: 1.0
+                            val pointsW = windowSize.width.toDouble() / deviceScale
+                            val pointsH = windowSize.height.toDouble() / deviceScale
                             LaunchedEffect(media, pointsW, pointsH, controls.keyboard, imeVisible) {
                                 if (media && !controls.keyboard && !imeVisible && pointsW > 0 && pointsH > 0) {
                                     delay(350)
-                                    actions.resizeHighPerformance(pointsW, pointsH, actions.hpScale())
-                                }
-                            }
-                            LaunchedEffect(options.generation, options.canHighPerformance, options.highPerformance, layout) {
-                                if (!autoAttempted.value && layout != null && options.canHighPerformance &&
-                                    !options.highPerformance && actions.shouldAutoHighPerformance()
-                                ) {
-                                    autoAttempted.value = true
-                                    // The connection layer owns the timeout and fallback.
-                                    runCatching {
-                                        actions.startHighPerformance(pointsW, pointsH, actions.hpScale())
-                                    }
+                                    actions.resizeHighPerformance(pointsW, pointsH, deviceScale)
                                 }
                             }
                             LaunchedEffect(actions.dragPendingNames, enabled) {
@@ -293,8 +278,6 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 actions,
                                 readOnly,
                                 enabled,
-                                pointsW = pointsW,
-                                pointsH = pointsH,
                                 pickFolder = { folderPicker.launch(null) },
                                 pickFile = { picker.launch(arrayOf("*/*")) },
                             )

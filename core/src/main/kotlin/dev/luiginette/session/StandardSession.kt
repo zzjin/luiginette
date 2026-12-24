@@ -10,6 +10,7 @@ import dev.luiginette.clipboard.MacClipboard
 import dev.luiginette.display.CursorState
 import dev.luiginette.display.DesktopLayout
 import dev.luiginette.display.DesktopScreen
+import dev.luiginette.interaction.DisplayLimits
 import dev.luiginette.media.MediaPicture
 import dev.luiginette.clipboard.ClipboardContent
 import dev.luiginette.media.MediaNegotiation
@@ -53,6 +54,8 @@ interface SessionObserver {
     suspend fun choose(choices: Set<Choice>): Choice
     /** Offers both choices and the console user's display name when known. */
     suspend fun choose(offer: SelectOffer): Choice = choose(offer.choices)
+    /** How the computer's saved mode chooses the session's transport mode at connect. */
+    fun modePreference(): ModePreference = ModePreference.STANDARD
     /** Borrowed pixels; copy synchronously before returning. */
     fun frame(frame: DesktopFrame)
     fun clipboard(text: String?) {}
@@ -78,7 +81,10 @@ interface SessionObserver {
     fun mediaSurfaceReady(ready: Boolean) {}
 }
 
-enum class Stage { CONNECTING, VERIFYING, WAITING_PERMISSION, ENCRYPTING, PREPARING, LIVE }
+/** How a connection chooses High Performance versus Standard, mirroring Swift `SessionOptions.ModePreference`. */
+enum class ModePreference { AUTOMATIC, HIGH_PERFORMANCE, STANDARD }
+
+enum class Stage { CONNECTING, VERIFYING, WAITING_PERMISSION, ENCRYPTING, PREPARING, STARTING_MEDIA, LIVE }
 
 data class SessionState(
     val stage: Stage = Stage.CONNECTING,
@@ -91,6 +97,8 @@ data class SessionState(
     val highPerformance: Boolean = false,
     val mediaState: HighPerformanceController.State = HighPerformanceController.State.IDLE,
     val canHighPerformance: Boolean = false,
+    /** Maximum virtual displays reported by `ServerInit.flags >> 5`, clamped to protocol bounds. */
+    val maxVirtualDisplays: Int = 0,
     val mediaLeft: Int = 0,
     val mediaTop: Int = 0,
     val secondMediaLeft: Int = 0,
@@ -196,6 +204,7 @@ class StandardSession(
     private var hpTargetSizes: List<Pair<Int, Int>> = emptyList()
     private var reassertsWithoutVirtualLayout = 0
     private var lastHpLayout: DesktopLayout? = null
+    @Volatile private var awaitingInitialHighPerformance = false
     @Volatile private var streamRestartedForStallNanos = 0L
     @Volatile private var resizing = false
     @Volatile private var serverObserveOnly = false
@@ -318,12 +327,23 @@ class StandardSession(
     private suspend fun stream(connection: Socket, session: Established, wire: DataInputStream) = coroutineScope {
         val input = DataInputStream(SealedStream(wire, session.records))
         connection.soTimeout = timing.firstFrameMs
+        val supportsHp = session.server.accepts(0x1c) && session.server.accepts(0x1d) &&
+            session.server.maxVirtualDisplays >= 1
+        val preference = observer.modePreference()
+        if (preference == ModePreference.HIGH_PERFORMANCE && !supportsHp) {
+            throw SessionException(Failure.HIGH_PERFORMANCE_UNAVAILABLE)
+        }
+        // Hold the Standard frame back until the initial High Performance attempt is live or
+        // declined, so the connecting screen never flashes a Standard desktop first.
+        awaitingInitialHighPerformance = supportsHp && preference != ModePreference.STANDARD
         mutableState.value = SessionState(
             Stage.PREPARING,
             session.readOnly,
             canUpload = session.server.accepts(0x22),
-            canHighPerformance = session.server.accepts(0x1c) && session.server.accepts(0x1d) &&
-                session.server.maxVirtualDisplays >= 1,
+            canHighPerformance = supportsHp,
+            maxVirtualDisplays = if (supportsHp) {
+                minOf(session.server.maxVirtualDisplays, MediaNegotiation.MAX_DISPLAY_COUNT)
+            } else 0,
         )
         acceptsTouch = session.server.accepts(0x26)
         serverObserveOnly = session.server.observeOnly
@@ -384,8 +404,10 @@ class StandardSession(
         } }
         display.onCursor = observer::cursor
         display.onResize = {
-            resizing = true
-            mutableState.update { it.copy(inputReady = false) }
+            if (highPerformance == null) {
+                resizing = true
+                mutableState.update { it.copy(inputReady = false) }
+            }
             if (state.value.stage == Stage.LIVE) releaseInput()
         }
         display.onQualityFallback = {
@@ -515,9 +537,15 @@ class StandardSession(
                     val currentLayout = display.layout
                     if (currentLayout != null && currentLayout !== lastHpLayout) {
                         lastHpLayout = currentLayout
-                        request(display.armForHighPerformance(wantsClipboard = true))
                         if (currentLayout.flags and 1 != 0) {
                             reassertsWithoutVirtualLayout = 0
+                            if (pendingOffer || highPerformance?.state == HighPerformanceController.State.WAITING_PORTS) {
+                                displayChangeHoldUntilNanos = System.nanoTime() + timing.displayChangeHoldMs * 1_000_000L
+                                sessionScope?.launch {
+                                    delay(timing.displayChangeHoldMs)
+                                    synchronized(this@StandardSession) { flushHeldInputLocked() }
+                                }
+                            }
                         } else if (reassertsWithoutVirtualLayout < 1 && !stopping) {
                             reassertsWithoutVirtualLayout++
                             observer.reassertHighPerformance()
@@ -537,26 +565,58 @@ class StandardSession(
     }
 
     @Synchronized private fun presented(generation: Long) {
-        if (generation != layoutGeneration || state.value.stage != Stage.LIVE) {
+        if (generation != layoutGeneration) {
             layoutGeneration = generation
             resizing = false
             val layout = requireNotNull(display.layout)
             val curtain = Curtain.state(layout.flags)
-            mutableState.update {
-                val ids = if (layout.selection == null) layout.screens.map { screen -> screen.id } else it.displays
+            mutableState.update { current ->
+                val isVirtual = layout.flags and 1 != 0
+                val ids = if (!isVirtual && layout.selection == null) layout.screens.map { screen -> screen.id } else current.displays
+                val selected = if (!isVirtual) layout.selection else current.selected
                 val touch = acceptsTouch && layout.flags and 4 != 0 && layout.screens.size == 1
-                val unavailable = Curtain.unavailableReason(layout.flags, it.readOnly, it.highPerformance)
-                it.copy(stage = Stage.LIVE, generation = generation, displays = ids, selected = layout.selection,
-                    canTouch = touch, curtain = curtain, curtainUnavailable = unavailable)
+                val unavailable = Curtain.unavailableReason(layout.flags, current.readOnly, current.highPerformance)
+                current.copy(
+                    stage = if (awaitingInitialHighPerformance) current.stage else Stage.LIVE,
+                    generation = generation, displays = ids, selected = selected,
+                    canTouch = touch, curtain = curtain, curtainUnavailable = unavailable,
+                )
             }
-            // The saved quality choice takes effect with the first usable layout.
-            if (initialAdaptive && !adaptiveApplied) {
-                adaptiveApplied = true
-                mutableState.update { it.copy(adaptive = true) }
-                request(display.quality(true))
-            }
-            refreshInput()
         }
+        if (!awaitingInitialHighPerformance) {
+            if (state.value.stage != Stage.LIVE) mutableState.update { it.copy(stage = Stage.LIVE) }
+            // The saved quality choice takes effect with the first usable Standard layout.
+            applyInitialAdaptive()
+        }
+        refreshInput()
+    }
+
+    @Synchronized private fun applyInitialAdaptive() {
+        if (initialAdaptive && !adaptiveApplied && !awaitingInitialHighPerformance) {
+            adaptiveApplied = true
+            mutableState.update { it.copy(adaptive = true) }
+            request(display.quality(true))
+        }
+    }
+
+    /** True once a display layout has arrived from the Mac (used for physical-display requests). */
+    fun hasLayout(): Boolean = display.layout != null
+
+    /**
+     * Abandons a pending initial High Performance attempt and lets the Standard stream become
+     * visible. Used when automatic mode falls back, or when no pane measurement ever arrived.
+     */
+    @Synchronized fun showStandard() {
+        if (!awaitingInitialHighPerformance) return
+        awaitingInitialHighPerformance = false
+        if (state.value.stage == Stage.STARTING_MEDIA) {
+            mutableState.update { it.copy(stage = Stage.PREPARING) }
+        }
+        if (state.value.generation > 0) {
+            mutableState.update { it.copy(stage = Stage.LIVE) }
+        }
+        applyInitialAdaptive()
+        refreshInput()
     }
 
     private fun phase(stage: Stage) = mutableState.update { it.copy(stage = stage) }
@@ -677,9 +737,18 @@ class StandardSession(
         request(Curtain.message(curtained, note))
     }
 
+    /** Virtual-display sizing bounds derived from this session's negotiated server capabilities. */
+    fun displayLimits(): DisplayLimits {
+        val current = state.value
+        val maxDisplays = if (current.canHighPerformance) current.maxVirtualDisplays else 0
+        return DisplayLimits(maximumVirtualDisplays = maxDisplays)
+    }
+
     fun selectDisplay(id: Int?) {
         val current = state.value
-        if (current.stage != Stage.LIVE || stopping || id == current.selected || id != null && id !in current.displays) return
+        if (current.stage != Stage.LIVE || current.highPerformance || stopping ||
+            id == current.selected || id != null && id !in current.displays
+        ) return
         releaseInput()
         request(display.selectDisplay(id))
     }
@@ -690,12 +759,19 @@ class StandardSession(
      */
     fun physicalDisplayRequests(limit: Int = 2, hdr: Boolean = false): List<MediaNegotiation.DisplayRequest> {
         val layout = display.layout ?: return emptyList()
+        val serverMax = state.value.maxVirtualDisplays
+            .let { if (it > 0) it else MediaNegotiation.MAX_DISPLAY_COUNT }
+            .coerceIn(1, MediaNegotiation.MAX_DISPLAY_COUNT)
+        val cap = limit.coerceIn(1, serverMax)
         val physical = layout.screens
             .filter { it.flags and 4 == 0 } // Skip another viewer's dynamic virtual displays.
             .sortedWith(compareByDescending<DesktopScreen> { it.main }.thenBy { it.points.left }.thenBy { it.points.top })
-            .take(limit.coerceIn(1, 2))
+            .take(cap)
         return physical.map { screen ->
-            val scale = if (screen.density >= 1.5 && screen.points.width * 2 <= 3840 && screen.points.height * 2 <= 2160) 2 else 1
+            val scale = if (screen.density >= 1.5 &&
+                screen.points.width * 2 <= MediaNegotiation.MAX_PIXEL_WIDTH &&
+                screen.points.height * 2 <= MediaNegotiation.MAX_PIXEL_HEIGHT
+            ) 2 else 1
             MediaNegotiation.DisplayRequest(screen.points.width, screen.points.height, scale, hdr = hdr)
         }
     }
@@ -716,14 +792,17 @@ class StandardSession(
         dynamic: Boolean = true,
         explicitRequests: List<MediaNegotiation.DisplayRequest>? = null,
     ): Boolean {
-        if (state.value.stage != Stage.LIVE || stopping || highPerformance != null) return false
+        val initial = state.value.stage == Stage.PREPARING || state.value.stage == Stage.STARTING_MEDIA
+        if ((state.value.stage != Stage.LIVE && !initial) || stopping || highPerformance != null) return false
+        if (!awaitingInitialHighPerformance && initial) return false
         if (!state.value.canHighPerformance) return false
+        val maxLegs = state.value.maxVirtualDisplays.coerceIn(1, MediaNegotiation.MAX_DISPLAY_COUNT)
         val requests = if (!explicitRequests.isNullOrEmpty()) {
-            explicitRequests.take(2).map { req ->
+            explicitRequests.take(maxLegs).map { req ->
                 MediaNegotiation.fitRequest(req.copy(hdr = req.hdr && codec == MediaVideoCodec.HEVC), bandwidthProfile)
             }
         } else {
-            val legCount = legs.coerceIn(1, 2)
+            val legCount = legs.coerceIn(1, maxLegs)
             if (windowWidth <= 0 || windowHeight <= 0 || scale !in 1..2) return false
             val wanted = MediaNegotiation.fitRequest(
                 MediaNegotiation.DisplayRequest(windowWidth, windowHeight, scale, hdr = hdr && codec == MediaVideoCodec.HEVC),
@@ -772,11 +851,13 @@ class StandardSession(
             },
         )
         highPerformance = controller
+        display.highPerformance = true
         pendingOffer = false
         lastHpLayout = display.layout
         reassertsWithoutVirtualLayout = 0
         mutableState.update {
             it.copy(
+                stage = if (initial) Stage.STARTING_MEDIA else it.stage,
                 highPerformance = true,
                 mediaState = HighPerformanceController.State.WAITING_PORTS,
                 mediaError = null,
@@ -864,7 +945,15 @@ class StandardSession(
     private fun publishIfReady(controller: HighPerformanceController) {
         if (controller.state != HighPerformanceController.State.STARTED || decodedLegs != (1 shl hpLegs) - 1 ||
             state.value.mediaState == HighPerformanceController.State.STARTED) return
-        mutableState.update { it.copy(mediaState = HighPerformanceController.State.STARTED) }
+        val initial = awaitingInitialHighPerformance
+        mutableState.update {
+            it.copy(
+                mediaState = HighPerformanceController.State.STARTED,
+                stage = if (initial && it.stage != Stage.LIVE) Stage.LIVE else it.stage,
+            )
+        }
+        if (initial) awaitingInitialHighPerformance = false
+        refreshInput()
         observer.mediaState(HighPerformanceController.State.STARTED)
     }
 
@@ -875,6 +964,8 @@ class StandardSession(
     ) {
         highPerformance?.close()
         highPerformance = null
+        display.highPerformance = false
+        resizing = false
         pendingOffer = false
         lastHpLayout = null
         offerTimer?.cancel()
@@ -892,6 +983,7 @@ class StandardSession(
                 curtainUnavailable = Curtain.unavailableReason(flags, it.readOnly, highPerformance = false),
             )
         }
+        refreshInput()
         observer.mediaState(HighPerformanceController.State.FAILED)
     }
 
@@ -899,6 +991,8 @@ class StandardSession(
         val restore = restoreStandard && (highPerformance != null || state.value.mediaState == HighPerformanceController.State.FAILED)
         highPerformance?.close()
         highPerformance = null
+        display.highPerformance = false
+        resizing = false
         pendingOffer = false
         lastHpLayout = null
         offerTimer?.cancel()
@@ -919,6 +1013,7 @@ class StandardSession(
                 curtainUnavailable = Curtain.unavailableReason(flags, it.readOnly, highPerformance = false),
             )
         }
+        refreshInput()
         observer.mediaState(HighPerformanceController.State.CLOSED)
     }
 

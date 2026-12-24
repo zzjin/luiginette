@@ -72,8 +72,6 @@ internal fun ControlStrip(
     actions: DesktopActions,
     readOnly: Boolean,
     enabled: Boolean,
-    pointsW: Int = 0,
-    pointsH: Int = 0,
     pickFolder: () -> Unit = {},
     pickFile: () -> Unit,
 ) {
@@ -153,7 +151,7 @@ internal fun ControlStrip(
                                 ui.keyboard = false
                                 ui.panel = Panel.More
                             }) { Icon(Icons.Default.MoreVert, null) }
-                            MoreMenu(ui, input, actions, enabled, readOnly, slots, pointsW, pointsH, pickFile, pickFolder)
+                            MoreMenu(ui, input, actions, enabled, readOnly, slots, pickFile, pickFolder)
                         }
                     }
                     if (vertical) Column(Modifier.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }

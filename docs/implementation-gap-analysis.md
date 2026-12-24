@@ -27,11 +27,11 @@
 | macOS 27.3 原生触摸上报 | `DigitizerReport`、`TouchTests` | `Digitizer`、`InputView` | **部分实现** | 支持最多 5 个触点的稳定槽位映射、取消标志和单显示器控制台场景；多显示器和自己的会话原生触摸未启用。 |
 | 剪贴板 | `ClipboardBridge`、`PasteboardArchive` | `MacClipboard`、`AndroidClipboard`、前台剪贴板控制 | **部分实现** | 支持 UTF-8 文本与 HTML 的手动/自动同步；核心解析支持 `public.png` 与 7 MiB 归档裁剪，Android 应用层当前只把文本/HTML 写入系统剪贴板；不镜像文件类型和 promise。 |
 | 原生文件上传与队列 | `ARDFileTransfers`、`FileTransfer`、`TransferQueue` | `FileSender`、`Upload`、`DownloadReceiver`、`TransferQueue`、`Panel.Files` | **已实现** | 支持单文件/文件夹上传、按路径下载文件/文件夹、上传/下载进度与取消、下载队列与清除、本机另存和拖放；遵循一次一个传输的约束，取消上传可能留下部分文件。 |
-| 高性能控制协商 | `ARDEngine`、`MediaNegotiation` | `HighPerformanceSession`、`HighPerformanceController`、`MediaNegotiation`、`MediaReply` | **已对齐** | 支持单/双虚拟显示器、`maxVirtualDisplays` 门控、适配本设备与匹配 Mac 物理显示器、`VirtualDisplaySizer` Retina/8% 容差/去重协商、开启显示器回退、布局重新准备、5×20 ms UDP 绑定重试、类型化 `MediaFailure`/`BindError` 和停滞处理。 |
+| 高性能控制协商 | `ARDEngine`、`MediaNegotiation` | `HighPerformanceSession`、`HighPerformanceController`、`MediaNegotiation`、`MediaReply` | **已对齐** | 连接阶段直接协商，首帧前保持连接进度页且不先渲染标准桌面；支持单/双虚拟显示器、`maxVirtualDisplays` 门控、适配本设备与匹配 Mac 物理显示器、`VirtualDisplaySizer` Retina/8% 容差/去重协商、开启显示器回退、布局重新准备、5×20 ms UDP 绑定重试、类型化 `MediaFailure`/`BindError` 和停滞处理。 |
 | 高性能视频传输 | `MediaStream`、`SwiftSRTP`、`VideoDepacketizer` | 纯 Kotlin/JCA SRTP（重放窗口 2048、缓存 cipher/MAC、回绕恢复）、RTP 重排、PLI/刷新、ACK、周期 RR/RCTL、编解码相关带宽估计、动态 HEVC/H.264 payload 切换 | **已对齐** | 生产路径采用纯 Kotlin/JCA 实现，不引入 JNI libsrtp；媒体端口绑定失败会按 5×20 ms 重试并上报原因。 |
 | 高性能视频解码 | `RemoteDesktopDecode.VideoDecoder`、VideoToolbox、Metal | `VideoDecoder`、`HevcVideoDecoder`、`VideoMediaDecoder`、MediaCodec、Surface | **已实现** | H.264 与 HEVC 4:4:4/10 位 HDR 路径均已实现；使用 `MediaCodec` 低延迟模式、BT.2020/ST2084/full-range 元数据和窗口 `COLOR_MODE_HDR`；显示面变化时重建解码器并等待关键帧，不使用 `FEATURE_DetachedSurface` 优化路径。 |
 | 高性能音频 | `AudioDecoder`、`AudioPlayer`、Oboe/AAudio | `AacEldPacket`、`AudioMediaPipeline`（12 帧丢最旧队列）、`AudioOutput`（MediaCodec + AudioTrack 低延迟、6 帧队列、`AudioClock` 跳变重置）、`AudioFocusRequest` 与 `ACTION_AUDIO_BECOMING_NOISY` | **已实现** | 使用 Android `AudioTrack` 而非 Oboe/AAudio；处理音频焦点、静音、噪声路由重置、时间戳跳变和播放失败清理。 |
-| 高性能回落 | Swift 在特定失败下自动选择标准模式 | 自动模式优先高性能并按原因回落；显式 `HIGH_PERFORMANCE` 仅报错不静默降级；HDR→HEVC SDR、HEVC→H.264、带宽档位 7→5 逐级降级 | **已对齐** | 媒体回复失败以 `MediaFailure`（另一查看器占用/无配置/其他）和 `BindError`（端口占用/本地网络权限）区分，并映射为界面提示。 |
+| 高性能回落 | Swift 在连接阶段自动选择标准模式或报错 | 自动模式在连接阶段失败时直接回落标准模式（不先显示标准桌面，不弹协商/成功 Toast）；显式 `HIGH_PERFORMANCE` 仅显示失败原因不静默降级；HDR→HEVC SDR、HEVC→H.264、带宽档位 7→5 逐级降级 | **已对齐** | 媒体回复失败以 `MediaFailure`（另一查看器占用/无配置/其他）和 `BindError`（端口占用/本地网络权限）区分，并映射为失败页文案。 |
 | HEVC 4:4:4 | Swift 请求并解码设备支持的 HEVC Range Extensions | HEVC 解包（RFC 7798）、带 HEVC 条目的 offer、MediaCodec HEVC 解码器；仅在探测到 Main444 解码器时启用（`HevcCapability`） | **已实现** | 编码选择由运行时 `MediaCodecList` 能力探测决定；设备不支持时选择 H.264。 |
 | HDR / 10 位 / Display P3 | Swift HDR 能力、EDR 渲染器和 HDR 虚拟显示器 | 协商 HDR offer（HEVC + 10 位探测 + 保存开关，菜单切换会重启高性能会话）；解码器设置 BT.2020/ST2084/full-range，窗口请求 `COLOR_MODE_HDR`，失败时退回 HEVC SDR | **已实现** | 是否实际启用 HDR 取决于解码器探测和设备窗口/屏幕能力。 |
 | 双虚拟显示器 | Swift 双路高性能显示与排列 | 双路协商、两条管线和解码器、每路统计；第二路以画中画 Surface 显示并支持独立输入映射 | **已实现** | 同一 Android 窗口中以画中画呈现第二显示器，不提供独立多窗口排列。 |
@@ -47,6 +47,7 @@
 | 可访问性 | Swift 可访问性标识、VoiceOver 和动态字体测试 | Compose 语义、TalkBack 标签、自定义语义动作和稳定测试标识 | **部分实现** | 远端应用控件仍是像素画面；Android 标签覆盖本地控件，不覆盖远端桌面层级。 |
 | 隐私与备份 | Swift Keychain/数据保护和隐私设置 | `FLAG_SECURE`、私有 SQLite、`allowBackup=false`、备份规则、可选 Keystore/生物识别密码存储 | **已实现** | 不保存桌面缩略图；密码默认不保存，启用后仅保存 Keystore 密文。 |
 | 控制模式与快捷键 | `setControlMode`（观察/控制/独占）、`ShortcutCatalog`、幕帘备注 | 三种模式的菜单项、完整快捷键目录、幕帘备注编辑、安全输入/显示器睡眠状态提示、扩展 keysym 与数字键盘 | **已实现** | 独占模式需要服务器接受；快捷键为即时按下/释放，不模拟长按保持时长。 |
+| 会话内模式切换 | 无（模式在连接时固定） | 已移除更多菜单中的标准/高性能切换入口，仅在电脑设置中选择模式并重新连接 | **已对齐** | 与 Swift 一致，会话建立后不切换传输模式；修改模式需要断开后以新设置重连。 |
 | 设置 | `SessionPreferences`（默认面板、自然滚动、指针速度、剪贴板模式、HDR、静音） | SharedPreferences 中的设置对话框；剪贴板关闭/手动/自动、自然滚动、指针速度（25%–300%）、默认触控板模式和默认静音 | **已实现** | 不含外接显示器边缘设置。 |
 | 捐赠、App Store 与 Apple 专属界面 | Swift StoreKit 和 App Store 资源 | 不属于 Android 客户端 | **设计决定** | Android 分发、计费和品牌需要单独的产品决定，不属于协议移植工作。 |
 
@@ -69,7 +70,7 @@
 
 1. **SRTP 生产实现**：采用纯 Kotlin/JCA 实现 RFC 3711 / RFC 6188 的 `AES_CM_256_HMAC_SHA1_80`，支持重放窗口、cached cipher/MAC 和回绕恢复；不引入 JNI libsrtp 或 NDK。
 2. **音频后端**：采用 `MediaCodec`（AAC-ELD）+ `AudioTrack` 低延迟 PCM 输出，48 kHz 双声道 16 位；不引入 Oboe/AAudio 原生层。
-3. **高性能策略**：自动模式先尝试高性能，按协商超时、媒体失败、停滞、编解码失败逐级降级或回落标准模式；显式高性能模式只报告原因。失败类型由 `MediaFailure`、`BindError`、`Failure` 枚举和会话状态承载。
+3. **高性能策略**：自动模式在连接阶段直接尝试高性能（首帧前保持进度页，不先显示标准桌面），按协商超时、媒体失败、停滞、编解码失败逐级降级或回落标准模式；显式高性能模式只报告原因。会话内不提供模式切换。失败类型由 `MediaFailure`、`BindError`、`Failure` 枚举和会话状态承载。
 4. **设备支持矩阵**：HEVC 4:4:4、10 位 HDR、双虚拟显示器和音频路径均在运行时探测并通过协商启用；不支持时自动选择 H.264/SDR/单屏或标准模式，不按机型硬编码。
 5. **显示范围**：单个或两个虚拟显示器在同一 Android 窗口内呈现，第二显示器使用画中画 Surface 和独立输入映射；Android 外接显示器与多窗口跨屏排列不在当前实现范围内。
 6. **SSH/SFTP 范围**：采用 ConnectBot sshlib（cbssh）作为 SSH/SFTP 协议库，`core/ssh` 只保留轻量封装，支持密码、公钥、键盘交互和带口令的 OpenSSH 私钥；SFTP 支持直连桌面内独立登录或使用隧道的登录信息，传输接入文件面板队列。

@@ -41,16 +41,11 @@ interface DesktopActions {
         get() = dev.luiginette.SessionPreferences()
     fun touch(fingers: List<Finger>)
     fun quality(adaptive: Boolean)
-    fun startHighPerformance(width: Int, height: Int, scale: Int = 1): Boolean
-    fun resizeHighPerformance(width: Int, height: Int, scale: Int) {}
-    fun stopHighPerformance()
-    /** Whether this computer's saved settings ask for automatic High Performance at connect. */
-    fun shouldAutoHighPerformance(): Boolean = false
+    fun resizeHighPerformance(width: Double, height: Double, deviceScale: Double) {}
     fun setControlMode(mode: dev.luiginette.session.ControlMode) {}
     fun setCurtained(curtained: Boolean, note: String = "") {}
     fun performShortcut(id: String) {}
     fun setAudioMuted(muted: Boolean) {}
-    fun hpScale(): Int = 1
     fun audioEnabled(): Boolean = true
     fun isAudioMuted(): Boolean = false
     /** Files being dragged on the Mac right now, or null. */

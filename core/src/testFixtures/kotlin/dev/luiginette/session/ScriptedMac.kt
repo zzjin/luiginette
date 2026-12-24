@@ -28,6 +28,7 @@ class ScriptedMac(
     val readOnly: Boolean = false,
     val touch: Boolean = false,
     val highPerformance: Boolean = false,
+    val maxVirtualDisplays: Int = 2,
 ) {
     private lateinit var input: DataInputStream
     private lateinit var output: OutputStream
@@ -136,13 +137,15 @@ class ScriptedMac(
         write(byteArrayOf(32, 24, 0, 1, 0, -1, 0, -1, 0, -1, 16, 8, 0, 0, 0, 0))
         val name = packet {
             writeShort(0)
-            val flags = if (readOnly) 0x51 else 0x52
+            val baseFlags = if (readOnly) 0x11 else 0x12
+            val flags = (maxVirtualDisplays.coerceAtLeast(0) shl 5) or baseFlags
             writeInt(if (offerSelect) flags or 4 else flags)
             // Bits 0x10 (encrypted events) and 0x12 (SetEncryption) are in the third byte;
             // 0x1c (media offer) and 0x1d (display configuration) are in the fourth.
-            writeShort(if (highPerformance) 0xbffe else 0xbff6)
+            writeShort(0xbffe)
             writeByte(if (allowEncryption) 0xe7 else 0xc7)
-            writeShort(if (touch) 0x2fee else 0x2fec)
+            writeByte(if (highPerformance) 0x2f else 0x23)
+            writeByte(if (touch) 0xee else 0xec)
             write(ByteArray(11))
             writeBytes("Scripted Mac")
         }
@@ -193,8 +196,36 @@ class ScriptedMac(
     }
 
     /** Replaces the desktop with one [width]-by-[height]-pixel screen (High Performance tests). */
-    fun sendLayout(width: Int, height: Int) {
-        output.write(records.seal(layoutMessage(width, height, flags = 5)))
+    fun sendLayout(width: Int, height: Int, screenFlags: Int = 1) {
+        output.write(records.seal(layoutMessage(width, height, flags = 5, screenFlags = screenFlags)))
+    }
+
+    /** Sends a two-screen physical console layout (non-main screen first, main screen second) plus a pixel. */
+    fun sendDualPhysicalFrame(secondaryId: Int = 202, mainId: Int = 101) {
+        val multiLayout = update(0x451) {
+            writeShort(20 + 56 * 2)
+            writeShort(1)
+            repeat(2) { writeShort(4); writeShort(1) }
+            writeInt(-1)
+            writeInt(4) // onConsole
+            writeShort(2)
+            // First record: secondary screen at x = 0..2 (non-main, flags = 0)
+            writeDouble(1.0)
+            writeDouble(1.0)
+            writeInt(secondaryId)
+            repeat(2) { writeShort(0); writeShort(0); writeShort(1); writeShort(2) }
+            writeInt(0)
+            write(ByteArray(16))
+            // Second record: main screen at x = 2..4 (main, flags = 1)
+            writeDouble(1.0)
+            writeDouble(1.0)
+            writeInt(mainId)
+            repeat(2) { writeShort(0); writeShort(2); writeShort(1); writeShort(4) }
+            writeInt(1)
+            write(ByteArray(16))
+        }
+        val raw = update(0, 4, 1) { write(ByteArray(16) { -1 }) }
+        output.write(records.seal(multiLayout + raw))
     }
 
     /** One opaque BGRX pixel at the origin, so a layout change is presented. */
@@ -225,6 +256,21 @@ class ScriptedMac(
     /** Reads the next complete media offer (0x1c) from the viewer. */
     fun readMediaOffer(): ByteArray = nextMessage(0x1c)
 
+    /** The Mac rejects a media offer (0x3f2): kind 1/subCode 1 is held by another viewer. */
+    fun sendMediaFailure(kind: Int = 1, subCode: Int = 1) {
+        val body = packet {
+            writeShort(3) // Failure.
+            writeShort(0)
+            writeInt(0)
+            writeInt(kind)
+            writeInt(subCode)
+        }
+        output.write(records.seal(update(0x3f2) {
+            writeShort(body.size)
+            write(body)
+        }))
+    }
+
     /** The Mac's answer to the media offer (0x3f2): one video leg unless [videoLegs] is 2. */
     fun sendMediaAnswer(videoLegs: Int = 1) {
         val body = packet {
@@ -242,7 +288,7 @@ class ScriptedMac(
         }))
     }
 
-    private fun layoutMessage(width: Int, height: Int, flags: Int = 4) = update(0x451) {
+    private fun layoutMessage(width: Int, height: Int, flags: Int = 4, screenFlags: Int = 1) = update(0x451) {
         writeShort(76)
         writeShort(1)
         repeat(2) { writeShort(width); writeShort(height) } // Desktop in points and pixels.
@@ -254,7 +300,7 @@ class ScriptedMac(
         writeInt(77)
         // Bounds read as top, left (one int), then bottom, right (two shorts).
         repeat(2) { writeInt(0); writeShort(height); writeShort(width) }
-        writeInt(1)
+        writeInt(screenFlags)
         write(ByteArray(16))
     }
 
