@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -53,13 +54,20 @@ internal fun bottomOverlaySafeInsets(): WindowInsets =
     overlaySafeInsets().only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
 
 /**
- * Keeps the remote picture out of system bars and display cutouts in windowed mode. Full screen
- * hides the bars, so only the cutout (if any) remains reserved and the picture fills the display.
+ * Keeps the remote picture out of system bars and display cutouts in windowed mode. Full screen is
+ * true edge-to-edge: hidden bars drop to zero and the camera cutout is ignored by the picture.
  */
 @Composable
-internal fun desktopBarInsets(): WindowInsets =
-    WindowInsets.systemBars
-        .union(WindowInsets.displayCutout)
+internal fun desktopBarInsets(fullScreen: Boolean): WindowInsets =
+    if (fullScreen) WindowInsets.systemBars
+    else WindowInsets.systemBars.union(WindowInsets.displayCutout)
+
+internal val SessionToolbarVerticalPadding = 8.dp
+
+/** Top safe insets for the floating session toolbar, without shifting it off the screen center. */
+@Composable
+internal fun sessionTopBarInsets(): WindowInsets =
+    WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
 
 /** Insets that keep floating geometry clear of bars, cutouts and gesture edges; IME is handled by layout height. */
 @Composable

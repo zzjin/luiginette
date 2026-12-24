@@ -3,6 +3,9 @@
 
 package dev.luiginette.desktop
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
@@ -14,6 +17,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -47,6 +51,7 @@ interface DesktopActions {
     fun setCurtained(curtained: Boolean, note: String = "") {}
     fun performShortcut(id: String) {}
     fun setAudioMuted(muted: Boolean) {}
+    fun setFullScreen(fullScreen: Boolean) {}
     fun audioEnabled(): Boolean = true
     fun isAudioMuted(): Boolean = false
     /** Files being dragged on the Mac right now, or null. */
@@ -128,7 +133,25 @@ private fun DisplayArea?.sameRemoteDisplayAs(other: DisplayArea?): Boolean =
 
 internal data class CursorOverlay(val point: Point, val scale: Float, val update: CursorUpdate)
 
-/** Main-thread bridge; drawing alone reads [viewport] on a worker. */
+/** Matching safe-area bounds and viewport for one rendered frame. */
+internal data class DisplayFrame(val area: DisplayArea, val viewport: Viewport)
+
+/** Keep zoomed content at its old physical screen point across safe-area/inset changes. */
+private fun anchoredViewport(
+    oldViewport: Viewport?,
+    oldArea: DisplayArea?,
+    main: DisplayArea?,
+    layout: Layout,
+    remoteAreasChanged: Boolean,
+): Viewport? {
+    if (remoteAreasChanged || oldViewport == null || oldArea == null || main == null) return null
+    if (layout.frameWidth != oldArea.layout.frameWidth || layout.frameHeight != oldArea.layout.frameHeight) return null
+    // Fit still centres because Viewport places content smaller than the pane in its centre.
+    val oldCentre = oldArea.origin + Point(oldArea.layout.width / 2f, oldArea.layout.availableHeight / 2f)
+    return oldViewport.resized(layout, oldArea.layout.centre, oldCentre - main.origin)
+}
+
+/** Main-thread input bridge; high-performance layout reads snapshot state and standard drawing reads [renderFrame]. */
 internal class DesktopInput(val actions: DesktopActions, val viewport: MutableStateFlow<Viewport?>) {
     var cursor by mutableStateOf<CursorOverlay?>(null)
         private set
@@ -141,6 +164,11 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
     val keyboard = Keyboard(actions::key, actions::text)
     var pointer: PointerInput? = null
         private set
+    /** Snapshot state read during layout so projection sees the viewport configured in the same frame. */
+    var renderViewport by mutableStateOf<Viewport?>(null)
+        private set
+    /** Atomic area + viewport pair for the full-window standard renderer. */
+    val renderFrame = MutableStateFlow<DisplayFrame?>(null)
     private var primary: DisplayArea? = null
     private var secondary: DisplayArea? = null
     private var inset: PointerInput? = null
@@ -166,9 +194,61 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
     var dragTap: ((Point) -> Boolean)? = null
     var naturalScrolling = false
     var pointerSpeed = 1f
+    private var zoomAnimator: ValueAnimator? = null
+    private var zoomAnimating = false
+
+    /** Change a local zoom mode; returning to Fit animates the stored viewport back to centre. */
+    fun zoomTo(mode: Zoom, animate: Boolean) {
+        val p = pointer ?: return
+        cancelZoomAnimation()
+        val before = p.view
+        p.zoom(mode)
+        val target = p.view
+        val alreadyThere = before.scale == target.scale && before.origin == target.origin &&
+            before.zoom == target.zoom
+        if (!animate || mode != Zoom.Fit || before.layout != target.layout || alreadyThere) {
+            publish()
+            return
+        }
+        zoom = mode
+        zoomAnimating = true
+        p.adoptViewport(before)
+        render(before)
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260L
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener { animation ->
+                val fraction = animation.animatedValue as Float
+                p.adoptViewport(before.interpolatedTo(target, fraction))
+                publish()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (zoomAnimator === animation) {
+                        zoomAnimator = null
+                        zoomAnimating = false
+                        p.adoptViewport(target)
+                        publish()
+                    }
+                }
+            })
+        }
+        zoomAnimator = animator
+        animator.start()
+    }
+
+    fun cancelZoomAnimation() {
+        val animator = zoomAnimator ?: return
+        zoomAnimator = null
+        zoomAnimating = false
+        animator.cancel()
+        zoom = pointer?.view?.zoom ?: zoom
+    }
 
     fun configure(layout: Layout?, thresholds: Thresholds, relative: Boolean, enabled: Boolean,
                   main: DisplayArea?, second: DisplayArea?) {
+        val oldArea = primary
+        val oldViewport = viewport.value
         val remoteAreasChanged = !main.sameRemoteDisplayAs(primary) || !second.sameRemoteDisplayAs(secondary)
         if (remoteAreasChanged) {
             reset()
@@ -187,11 +267,14 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         if (layout == null) {
             reset()
             pointer = null
+            renderViewport = null
+            renderFrame.value = null
             writable = false
             cursor = null
             return
         }
-        val initial = viewport.value?.resized(layout)
+        val anchored = anchoredViewport(oldViewport, oldArea, main, layout, remoteAreasChanged)
+        val initial = anchored ?: oldViewport?.resized(layout)
         val input = pointer ?: wire(PointerInput(initial ?: Viewport(layout), thresholds, ::point))
             .also { created ->
                 position = position?.takeIf(created::remoteCursor)
@@ -208,7 +291,7 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
             inset?.cancel()
         }
         writable = enabled
-        input.configure(layout, relative, enabled)
+        input.configure(layout, relative, enabled, anchored)
         input.naturalScrolling = naturalScrolling
         input.pointerSpeed = pointerSpeed
         inset?.let {
@@ -248,10 +331,16 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         } else null
     }
 
+    private fun render(view: Viewport) {
+        viewport.value = view
+        renderViewport = view
+        renderFrame.value = primary?.let { DisplayFrame(it, view) }
+    }
+
     fun publish() {
         val p = pointer ?: return
-        viewport.value = p.view
-        zoom = p.view.zoom
+        render(p.view)
+        if (!zoomAnimating) zoom = p.view.zoom
         current?.let(::publishCursor)
         if (modifiers.any { (key, value) -> keyboard.state(key) != value }) refreshModifiers()
     }
@@ -303,6 +392,7 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
     }
 
     fun reset() {
+        cancelZoomAnimation()
         pointer?.cancel()
         inset?.cancel()
         if (writable) actions.releaseInput()

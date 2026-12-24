@@ -67,6 +67,7 @@ private data class MenuEntry(
     val label: String,
     val selected: Boolean? = null,
     val destructive: Boolean = false,
+    val enabled: Boolean = true,
     val action: () -> Unit,
 )
 
@@ -111,16 +112,9 @@ internal fun MoreMenu(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val display = mutableListOf<MenuEntry>()
-            display += MenuEntry(
-                "toggle-full-screen",
-                stringResource(if (ui.fullScreen) R.string.desk_exit_full else R.string.desk_enter_full),
-                selected = ui.fullScreen,
-            ) { ui.fullScreen = !ui.fullScreen }
-            if (slots < (if (readOnly) 3 else 6)) {
-                display += MenuEntry("actual-size", stringResource(R.string.desk_actual_size)) { input.setZoom(Zoom.Actual) }
-            }
-            if (slots < (if (readOnly) 2 else 3)) {
-                display += MenuEntry("scale-to-fit", stringResource(R.string.desk_fit)) { input.setZoom(Zoom.Fit) }
+            display += MenuEntry("actual-size", stringResource(R.string.desk_actual_size)) { input.setZoom(Zoom.Actual) }
+            display += MenuEntry("scale-to-fit", stringResource(R.string.desk_fit), enabled = input.zoom != Zoom.Fit) {
+                input.setZoom(Zoom.Fit)
             }
             if (options.highPerformance && actions.audioEnabled()) {
                 display += MenuEntry("mute-sound", stringResource(R.string.mute_sound), selected = actions.isAudioMuted()) {
@@ -137,7 +131,7 @@ internal fun MoreMenu(
                     actions.quality(!options.adaptive)
                 }
             }
-            Section(stringResource(R.string.menu_section_display)) { Tiles(display, dismiss) }
+            if (display.isNotEmpty()) Section(stringResource(R.string.menu_section_display)) { Tiles(display, dismiss) }
 
             if (!options.highPerformance && (options.displays.size > 1 || options.selected != null)) {
                 Section(stringResource(R.string.menu_section_displays)) {
@@ -324,14 +318,15 @@ private fun Tile(entry: MenuEntry, modifier: Modifier, onDismiss: () -> Unit) {
     val ink = when {
         entry.destructive -> MaterialTheme.colorScheme.onErrorContainer
         entry.selected == true -> OnProminent
+        !entry.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         else -> MaterialTheme.colorScheme.onSurface
     }
     val state = if (entry.selected == true) stringResource(R.string.state_on) else stringResource(R.string.state_off)
     val interaction = if (entry.selected != null) {
-        Modifier.toggleable(value = entry.selected, role = Role.Switch) { onDismiss(); entry.action() }
+        Modifier.toggleable(value = entry.selected, enabled = entry.enabled, role = Role.Switch) { onDismiss(); entry.action() }
             .semantics { stateDescription = state }
     } else {
-        Modifier.clickable(role = Role.Button) { onDismiss(); entry.action() }
+        Modifier.clickable(enabled = entry.enabled, role = Role.Button) { onDismiss(); entry.action() }
     }
     Surface(
         modifier = modifier.heightIn(min = 52.dp).testTag(entry.tag).clip(shape).then(interaction),

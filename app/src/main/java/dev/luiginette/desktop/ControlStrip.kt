@@ -3,6 +3,17 @@
 
 package dev.luiginette.desktop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -74,6 +85,7 @@ internal fun ControlStrip(
     enabled: Boolean,
     pickFolder: () -> Unit = {},
     pickFile: () -> Unit,
+    onFullScreen: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -97,10 +109,10 @@ internal fun ControlStrip(
     ) {
         val vertical = maxWidth > maxHeight && maxHeight >= 260.dp && !ui.keyboard
         val length = if (vertical) maxHeight else maxWidth
-        val slots = ((length - 72.dp) / 48.dp).toInt()
+        val slots = ((length - 72.dp) / 48.dp).toInt() - if (ui.fullScreen) 1 else 0
         val compact = slots < 5
-        val actualInMenu = slots < (if (readOnly) 3 else 6)
-        val fitInMenu = slots < (if (readOnly) 2 else 3)
+        val showFit = input.zoom != Zoom.Fit
+        val hasLeadingTools = !readOnly && slots >= 3
         val strip: @Composable () -> Unit = {
             if (!ui.collapsed) {
                 Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
@@ -132,26 +144,49 @@ internal fun ControlStrip(
                                 context.paste(actions, true)
                             }) { Glyph(Glyph.Paste, enabled) }
                         }
-                        val showZoom = !actualInMenu || !fitInMenu
-                        if (showZoom && (slots >= 3 || readOnly)) StripDivider(vertical)
-                        if (!actualInMenu) {
-                            Tool("actual-size", R.string.desk_actual_size, onClick = { input.setZoom(Zoom.Actual) }) {
-                                Glyph(Glyph.Actual, true)
+                        if (hasLeadingTools) StripDivider(vertical)
+                        if (vertical) {
+                            AnimatedVisibility(
+                                visible = showFit,
+                                enter = expandVertically(expandFrom = Alignment.Bottom) +
+                                    slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
+                                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) +
+                                    slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
+                                        Glyph(Glyph.Fit, true)
+                                    }
+                                    StripDivider(true)
+                                }
+                            }
+                        } else {
+                            AnimatedVisibility(
+                                visible = showFit,
+                                enter = expandHorizontally(expandFrom = Alignment.End) +
+                                    slideInHorizontally(initialOffsetX = { it / 2 }) + fadeIn(),
+                                exit = shrinkHorizontally(shrinkTowards = Alignment.End) +
+                                    slideOutHorizontally(targetOffsetX = { it / 2 }) + fadeOut(),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
+                                        Glyph(Glyph.Fit, true)
+                                    }
+                                    StripDivider(false)
+                                }
                             }
                         }
-                        if (!fitInMenu) {
-                            val canFit = input.zoom != Zoom.Fit
-                            Tool("scale-to-fit", R.string.desk_fit, canFit, onClick = { input.setZoom(Zoom.Fit) }) {
-                                Glyph(Glyph.Fit, canFit)
-                            }
-                        }
-                        if (showZoom) StripDivider(vertical)
                         Box {
                             Tool("more-menu", R.string.desk_more, onClick = {
                                 ui.keyboard = false
                                 ui.panel = Panel.More
                             }) { Icon(Icons.Default.MoreVert, null) }
                             MoreMenu(ui, input, actions, enabled, readOnly, slots, pickFile, pickFolder)
+                        }
+                        if (ui.fullScreen) {
+                            Tool("exit-full-screen", R.string.desk_exit_full, onClick = { onFullScreen(false) }) {
+                                Glyph(Glyph.ExitFullScreen, true)
+                            }
                         }
                     }
                     if (vertical) Column(Modifier.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }
@@ -178,9 +213,31 @@ internal fun ControlStrip(
     }
 }
 
-internal fun DesktopInput.setZoom(mode: Zoom) {
-    pointer?.zoom(mode)
-    publish()
+internal fun DesktopInput.setZoom(mode: Zoom, animate: Boolean = mode == Zoom.Fit) {
+    zoomTo(mode, animate)
+}
+
+/** Non-full-screen session actions: quick disconnect and enter full screen, centered like Android chrome. */
+@Composable
+internal fun SessionToolbar(onClose: () -> Unit, onEnterFullScreen: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().windowInsetsPadding(sessionTopBarInsets())
+            .padding(top = SessionToolbarVerticalPadding),
+    ) {
+        Surface(
+            Modifier.align(Alignment.TopCenter).testTag("session-toolbar"),
+            shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+        ) {
+            Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Tool("close-session", R.string.desk_disconnect, onClick = onClose) {
+                    Glyph(Glyph.Close, true)
+                }
+                Tool("enter-full-screen", R.string.desk_enter_full, onClick = onEnterFullScreen) {
+                    Glyph(Glyph.EnterFullScreen, true)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -273,7 +330,7 @@ private fun Cap(glyph: String, title: String, tag: String, latch: Latch? = null,
     }
 }
 
-private enum class Glyph { Touch, Trackpad, Keyboard, Paste, Actual, Fit }
+private enum class Glyph { Close, Touch, Trackpad, Keyboard, Paste, Actual, Fit, EnterFullScreen, ExitFullScreen }
 
 /** Device-independent 24 unit strokes for the desktop commands absent from material-icons-core. */
 @Composable
@@ -287,6 +344,9 @@ private fun Glyph(glyph: Glyph, enabled: Boolean) {
             fun outline(x: Float, y: Float, w: Float, h: Float) = drawRoundRect(ink,
                 Offset(x, y), Size(w, h), CornerRadius(2f), style = stroke)
             when (glyph) {
+                Glyph.Close -> {
+                    line(5, 5, 19, 19); line(19, 5, 5, 19)
+                }
                 Glyph.Keyboard -> {
                     outline(1f, 5f, 22f, 14f)
                     for (x in 5..19 step 3) for (y in 9..12 step 3) drawCircle(ink, 0.95f, Offset(x.toFloat(), y.toFloat()))
@@ -298,13 +358,24 @@ private fun Glyph(glyph: Glyph, enabled: Boolean) {
                     line(9, 11, 15, 11); line(9, 15, 13, 15)
                 }
                 Glyph.Actual -> {
-                    drawCircle(ink, 7.5f, Offset(10f, 10f), style = stroke)
-                    line(16, 16, 21, 21); line(9, 8, 11, 7); line(11, 7, 11, 13)
+                    drawCircle(ink, 7f, Offset(10f, 10f), style = stroke)
+                    line(16, 16, 21, 21)
+                    line(10, 8, 11, 7); line(11, 7, 11, 13); line(9, 13, 13, 13)
                 }
                 Glyph.Fit -> {
                     for (x in listOf(3, 21)) for (y in listOf(4, 20)) {
                         line(x, y, if (x == 3) 8 else 16, y); line(x, y, x, if (y == 4) 9 else 15)
                     }
+                    drawCircle(ink, 3.6f, Offset(11f, 11f), style = stroke)
+                    line(13, 13, 17, 17)
+                }
+                Glyph.EnterFullScreen -> {
+                    line(9, 9, 4, 4); line(4, 4, 4, 9); line(4, 4, 9, 4)
+                    line(15, 15, 20, 20); line(20, 20, 20, 15); line(20, 20, 15, 20)
+                }
+                Glyph.ExitFullScreen -> {
+                    line(4, 4, 9, 9); line(9, 9, 5, 9); line(9, 9, 9, 5)
+                    line(20, 20, 15, 15); line(15, 15, 19, 15); line(15, 15, 15, 19)
                 }
                 Glyph.Trackpad -> {
                     outline(2f, 4f, 20f, 16f)

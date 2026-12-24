@@ -6,6 +6,7 @@ package dev.luiginette.desktop
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import dev.luiginette.interaction.Layout
+import dev.luiginette.interaction.Point
 import dev.luiginette.interaction.Viewport
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -26,13 +27,14 @@ class DisplaySurfaceTest {
         val surface = Surface(texture)
         val target = SurfaceCanvas(surface)
         val image = DesktopImage().apply { update(2, 2, IntArray(4) { -1 }) }
-        val viewport = Viewport(Layout(100, 100, 100, 2, 2))
+        val layout = Layout(100, 100, 100, 2, 2)
+        val frame = DisplayFrame(DisplayArea(Point(0f, 0f), layout, 0, 0), Viewport(layout))
         surface.release()
         texture.release()
 
         val drew = AtomicBoolean(false)
         target.render { drew.set(true) }
-        target.render(image, viewport)
+        target.render(image, frame)
         assertFalse(drew.get())
     }
 

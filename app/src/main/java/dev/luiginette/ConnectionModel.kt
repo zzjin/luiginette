@@ -559,6 +559,12 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             preferences = updated
             updated.save(app)
         }
+        override fun setFullScreen(fullScreen: Boolean) {
+            if (preferences.fullScreen == fullScreen) return
+            val updated = preferences.copy(fullScreen = fullScreen)
+            preferences = updated
+            updated.save(app)
+        }
         override fun audioEnabled(): Boolean = computer.audioEnabled
         override fun isAudioMuted(): Boolean = mutedState
         private fun curtainNote() = app.getString(R.string.curtain_note)

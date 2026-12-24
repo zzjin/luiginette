@@ -66,12 +66,14 @@ class PointerInput(
     /** When a delayed two-finger tap click is due, in the event clock of the platform. */
     val pendingDeadline: Long? get() = pendingSecondary?.let { it.time + thresholds.doubleTapMs }
 
-    fun configure(layout: Layout, relative: Boolean, allowInput: Boolean) {
-        if (layout == view.layout && trackpad == relative && writable == allowInput) return
+    fun configure(layout: Layout, relative: Boolean, allowInput: Boolean, prepared: Viewport? = null) {
+        if (layout == view.layout && trackpad == relative && writable == allowInput &&
+            (prepared == null || prepared == view)) return
         cancel()
         val keyboardAppeared = layout.availableHeight < view.layout.availableHeight
         val changedFrame = layout.frameWidth != view.layout.frameWidth || layout.frameHeight != view.layout.frameHeight
-        view = view.resized(layout)
+        view = if (prepared != null && prepared.layout == layout) prepared
+        else if (layout != view.layout) view.resized(layout) else view
         if (changedFrame) cursor = view.pixel(layout.centre)
         if (keyboardAppeared || relative) view = view.reveal(cursor, 24 * dp)
         trackpad = relative
@@ -89,6 +91,11 @@ class PointerInput(
         cancel()
         view = view.withZoom(mode)
         if (trackpad) view = view.reveal(cursor, 24 * dp)
+    }
+
+    /** Install an interpolated viewport frame while a local zoom animation is running. */
+    fun adoptViewport(next: Viewport) {
+        if (next.layout == view.layout) view = next
     }
 
     fun cancel() {
@@ -346,6 +353,7 @@ class PointerInput(
     fun end(time: Long) {
         val s = stroke ?: return
         stroke = null
+        if (s.motion == Motion.Zoom) view = view.settled()
         endActiveGestures(cancelled = false)
         if (buttons != 0) point(cursor, 0)
         if (!writable || s.motion != Motion.Pending || (!trackpad && !view.contains(s.start))) return
