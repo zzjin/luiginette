@@ -75,7 +75,7 @@ internal fun ControlStrip(
     pickFile: () -> Unit,
 ) {
     val context = LocalContext.current
-    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemGestures).padding(8.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(overlaySafeInsets()).padding(8.dp)) {
         val vertical = maxWidth > maxHeight && maxHeight >= 260.dp && !ui.keyboard
         val length = if (vertical) maxHeight else maxWidth
         val slots = ((length - 72.dp) / 48.dp).toInt()
@@ -199,7 +199,7 @@ private fun StripDivider(vertical: Boolean) {
 
 @Composable
 internal fun KeyRow(input: DesktopInput, close: () -> Unit) {
-    Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.systemGestures).padding(horizontal = 6.dp, vertical = 4.dp)) {
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(bottomOverlaySafeInsets()).padding(horizontal = 6.dp, vertical = 4.dp)) {
         Surface(shape = RoundedCornerShape(22.dp), color = Chrome, contentColor = Color.White, border = Rim,
             modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {

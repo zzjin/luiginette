@@ -61,6 +61,7 @@ import dev.luiginette.session.Choice
 import dev.luiginette.session.Failure
 import dev.luiginette.session.Login
 import dev.luiginette.session.Stage
+import dev.luiginette.desktop.SafeAlertDialog
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<ConnectionModel>()
@@ -526,7 +527,7 @@ private fun LastCrashDialog() {
     val file = java.io.File(context.filesDir, "last-crash.txt")
     var crash by remember { mutableStateOf(if (file.exists()) file.readText() else null) }
     val text = crash ?: return
-    androidx.compose.material3.AlertDialog(
+    SafeAlertDialog(
         onDismissRequest = {
             file.delete()
             crash = null

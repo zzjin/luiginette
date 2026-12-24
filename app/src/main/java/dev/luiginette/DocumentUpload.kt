@@ -16,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import dev.luiginette.desktop.SafeAlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -169,7 +170,7 @@ internal fun UploadDialog(transfer: DocumentUpload, ready: Boolean, onDrag: () -
     val file = transfer.document ?: return
     val percent by transfer.progress.collectAsStateWithLifecycle()
     val close = { transfer.stop(notify = true) }
-    AlertDialog(
+    SafeAlertDialog(
         onDismissRequest = close,
         title = { Text(if (percent == null) stringResource(R.string.upload_title) else stringResource(R.string.upload_progress, percent ?: 0)) },
         text = {

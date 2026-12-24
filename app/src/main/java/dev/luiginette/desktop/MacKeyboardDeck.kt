@@ -50,7 +50,7 @@ import dev.luiginette.interaction.MacKeyboardLayout
 internal fun MacKeyboardDeck(input: DesktopInput, close: () -> Unit) {
     BoxWithConstraints(
         Modifier.fillMaxWidth().background(DeckSurface)
-            .windowInsetsPadding(WindowInsets.systemGestures)
+            .windowInsetsPadding(bottomOverlaySafeInsets())
             .padding(horizontal = 6.dp, vertical = 6.dp).testTag("mac-keyboard-deck"),
     ) {
         val wide = maxWidth >= 600.dp
