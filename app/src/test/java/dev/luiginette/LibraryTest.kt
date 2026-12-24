@@ -146,8 +146,10 @@ class LibraryTest {
                 shadowOf(Looper.getMainLooper()).idle()
                 model.active?.session?.mediaAnswered() == true
             }
-            // Until the first High Performance picture decodes, the connecting screen stays up
-            // and neither the Standard desktop nor the media surface is shown.
+            // Until the first High Performance picture decodes, the connecting screen stays up.
+            // The desktop surface stays mounted behind it so the decoder can produce that frame,
+            // but its controls and semantics are hidden until the session is live.
+            app.onAllNodesWithTag("starting-high-performance").assertCountEquals(1)
             app.onAllNodes(hasTestTag("remote-display")).assertCountEquals(0)
             app.onAllNodes(hasTestTag("high-performance-surface")).assertCountEquals(0)
             app.runOnIdle {
@@ -164,6 +166,7 @@ class LibraryTest {
                 )
             }
             waitFor("high-performance-surface")
+            app.onAllNodesWithTag("starting-high-performance").assertCountEquals(0)
             app.onNodeWithTag("more-menu").performClick()
             app.onAllNodesWithTag("toggle-high-performance").assertCountEquals(0)
             app.onNodeWithTag("disconnect").performScrollTo().performClick()

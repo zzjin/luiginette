@@ -273,6 +273,7 @@ class ControlStripDisplayModeTest {
                 shadowOf(Looper.getMainLooper()).idle()
                 model.active?.session?.mediaAnswered() == true
             }
+            app.onAllNodesWithTag("starting-high-performance").assertCountEquals(1)
             app.runOnIdle {
                 model.active!!.session.decoded(
                     0,
@@ -287,6 +288,7 @@ class ControlStripDisplayModeTest {
                 )
             }
             waitFor("high-performance-surface")
+            app.onAllNodesWithTag("starting-high-performance").assertCountEquals(0)
 
             // High Performance active on a dual-monitor Mac: there is no in-session mode
             // switch, and the Standard-only physical display items stay hidden.
