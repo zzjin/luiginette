@@ -5,6 +5,7 @@
     <string name="lib_title">电脑</string>
     <string name="lib_saved">已保存</string>
     <string name="lib_empty">尚未保存电脑</string>
+    <string name="lib_empty_hint">添加一台 Mac，或先查看如何开启屏幕共享。</string>
     <string name="lib_add">添加电脑</string>
     <string name="lib_more">更多选项</string>
     <string name="lib_actions">“%1$s”的更多选项</string>
@@ -23,8 +24,8 @@
     <string name="lib_resolving">正在查找电脑…</string>
     <string name="lib_not_found">未发现开启屏幕共享的电脑</string>
     <string name="lib_none_authorised">当前网络中没有可见的已授权电脑</string>
-    <string name="lib_all_saved">已保存当前网络中可见的电脑</string>
-    <string name="lib_authorised_saved">当前网络中已授权的电脑均已保存</string>
+    <string name="lib_all_saved">当前网络中的可见电脑均已保存</string>
+    <string name="lib_authorised_saved">已授权的电脑均已保存</string>
     <string name="lib_offline">未连接到无线局域网或有线网络</string>
     <string name="lib_no_discovery">无法在当前网络中搜索电脑</string>
     <string name="lib_pick">选择一台 Mac</string>
@@ -54,6 +55,13 @@
     <string name="lib_account">账户（可选）</string>
     <string name="lib_read_only">只查看</string>
     <string name="lib_read_only_hint">不向远程电脑发送键盘和指针操作</string>
+    <string name="lib_section_address">地址与账户</string>
+    <string name="lib_section_security">安全与连接</string>
+    <string name="lib_protection_label">保存密码的方式</string>
+    <string name="lib_mode_label">连接方式</string>
+    <string name="lib_quality_label">画质</string>
+    <string name="lib_tunnel_enable">使用 SSH 隧道</string>
+    <string name="lib_tunnel_key_label">SSH 私钥</string>
     <string name="lib_section_signin">登录</string>
     <string name="lib_password">密码（留空则保持不变）</string>
     <string name="lib_password_saved">已保存密码</string>

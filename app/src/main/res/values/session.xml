@@ -84,6 +84,8 @@
     <string name="settings_natural_scrolling">自然滚动</string>
     <string name="settings_pointer_speed">触控板速度</string>
     <string name="settings_clipboard_mode">剪贴板共享</string>
+    <string name="settings_section_input">输入与触控</string>
+    <string name="settings_section_audio">声音</string>
     <string name="clipboard_mode_off">关闭</string>
     <string name="clipboard_mode_explicit">手动</string>
     <string name="clipboard_mode_automatic">自动同步</string>
@@ -151,6 +153,13 @@
     <string name="upload_cancelled">已取消发送，Mac 上可能留有部分文件。</string>
     <string name="upload_drag">拖到桌面放置…</string>
     <string name="files_title">文件</string>
+    <string name="files_fetch_title">从 Mac 获取文件</string>
+    <string name="files_transfers_title">传输队列</string>
+    <string name="transfer_state_waiting">等待中</string>
+    <string name="transfer_state_running">传输中</string>
+    <string name="transfer_state_completed">已完成</string>
+    <string name="transfer_state_failed">失败</string>
+    <string name="transfer_state_cancelled">已取消</string>
     <string name="fetch_path_hint">Mac 上的文件或文件夹路径，例如 ~/Documents/notes.txt</string>
     <string name="fetch_file">获取到本机</string>
     <string name="downloaded_files">已下载到本机（轻点保存到设备）</string>
@@ -173,7 +182,11 @@
     <string name="sftp_title">SSH 文件浏览</string>
     <string name="sftp_parent">返回上级目录</string>
     <string name="sftp_upload_here">上传到此目录…</string>
+    <string name="sftp_open_hint">通过 SSH 隧道浏览 Mac 上的文件夹，并上传或下载文件。</string>
+    <string name="sftp_empty">此目录为空。</string>
     <string name="ssh_keys_title">SSH 密钥</string>
+    <string name="ssh_keys_section">已导入的私钥</string>
+    <string name="ssh_key_passphrase_title">解锁 SSH 私钥</string>
     <string name="ssh_import_key">导入密钥文件…</string>
     <string name="ssh_no_keys">尚未导入 SSH 密钥。</string>
     <string name="ssh_known_hosts">已知主机</string>

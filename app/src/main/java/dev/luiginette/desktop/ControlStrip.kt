@@ -3,8 +3,6 @@
 
 package dev.luiginette.desktop
 
-import androidx.compose.runtime.collectAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,26 +23,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,7 +48,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -72,11 +61,6 @@ import dev.luiginette.interaction.Auxiliary
 import dev.luiginette.interaction.Keys
 import dev.luiginette.interaction.Latch
 import dev.luiginette.interaction.Zoom
-
-internal val Chrome = Color(0xED212228)
-private val Rim = BorderStroke(1.dp, Color.White.copy(alpha = 0.32f))
-private val KeyFace = Color(0xFF42444B)
-private val Highlight = Color(0xFFC5DAFF)
 
 @Composable
 internal fun ControlStrip(
@@ -105,7 +89,8 @@ internal fun ControlStrip(
         }
         val strip: @Composable () -> Unit = {
             if (!ui.collapsed) {
-                Surface(shape = CircleShape, color = Chrome, border = Rim, modifier = Modifier.testTag("control-strip")) {
+                Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+                    modifier = Modifier.testTag("control-strip")) {
                     val buttons: @Composable () -> Unit = {
                         if (!readOnly && slots >= 4) {
                             val mode = stringResource(when {
@@ -133,6 +118,8 @@ internal fun ControlStrip(
                                 context.paste(actions, true)
                             }) { Glyph(Glyph.Paste, enabled) }
                         }
+                        val showZoom = !actualInMenu || !fitInMenu
+                        if (showZoom && (slots >= 3 || readOnly)) StripDivider(vertical)
                         if (!actualInMenu) {
                             Tool("actual-size", R.string.desk_actual_size, onClick = { input.setZoom(Zoom.Actual) }) {
                                 Glyph(Glyph.Actual, true)
@@ -144,6 +131,7 @@ internal fun ControlStrip(
                                 Glyph(Glyph.Fit, canFit)
                             }
                         }
+                        if (showZoom) StripDivider(vertical)
                         Box {
                             Tool("more-menu", R.string.desk_more, onClick = {
                                 ui.keyboard = false
@@ -152,11 +140,11 @@ internal fun ControlStrip(
                             MoreMenu(ui, input, actions, enabled, readOnly, slots, pointsW, pointsH, pickFile, pickFolder)
                         }
                     }
-                    if (vertical) Column(Modifier.padding(vertical = 5.dp)) { buttons() }
-                    else Row(Modifier.padding(horizontal = 5.dp)) { buttons() }
+                    if (vertical) Column(Modifier.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }
+                    else Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
                 }
             }
-            Surface(shape = CircleShape, color = Chrome, border = Rim) {
+            Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim) {
                 Tool(
                     if (ui.collapsed) "expand-controls" else "collapse-controls",
                     if (ui.collapsed) R.string.desk_expand else R.string.desk_collapse,
@@ -176,7 +164,7 @@ internal fun ControlStrip(
     }
 }
 
-private fun DesktopInput.setZoom(mode: Zoom) {
+internal fun DesktopInput.setZoom(mode: Zoom) {
     pointer?.zoom(mode)
     publish()
 }
@@ -185,196 +173,64 @@ private fun DesktopInput.setZoom(mode: Zoom) {
 private fun Tool(tag: String, label: Int, enabled: Boolean = true, state: String? = null,
                  onClick: () -> Unit, icon: @Composable () -> Unit) {
     val title = stringResource(label)
-    IconButton(onClick, Modifier.size(48.dp).testTag(tag).semantics {
-        contentDescription = title
-        if (state != null) stateDescription = state
-    }, enabled = enabled) { icon() }
+    IconButton(
+        onClick,
+        Modifier.size(48.dp).testTag(tag).semantics {
+            contentDescription = title
+            if (state != null) stateDescription = state
+        },
+        enabled = enabled,
+        colors = IconButtonDefaults.iconButtonColors(
+            contentColor = Color.White,
+            disabledContentColor = Color.White.copy(alpha = 0.48f),
+        ),
+    ) { icon() }
 }
 
 @Composable
-private fun MoreMenu(
-    ui: Controls,
-    input: DesktopInput,
-    actions: DesktopActions,
-    enabled: Boolean,
-    readOnly: Boolean,
-    slots: Int,
-    pointsW: Int,
-    pointsH: Int,
-    pickFile: () -> Unit,
-    pickFolder: () -> Unit,
-) {
-    val context = LocalContext.current
-    val dismiss = { ui.panel = Panel.None }
-    val options by actions.options.collectAsState()
-    // The focusable popup owns window focus until its exit transition ends. A reply received
-    // before focus returns would be rejected by the foreground-only clipboard bridge.
-    var fetch by remember { mutableStateOf(false) }
-    val focused = LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(fetch, enabled, focused, ui.panel) {
-        if (!enabled || ui.panel != Panel.None) fetch = false
-        if (fetch && focused) {
-            fetch = false
-            actions.fetchClipboard()
-        }
-    }
-    DropdownMenu(expanded = ui.panel == Panel.More, onDismissRequest = dismiss) {
-        @Composable
-        fun item(label: Int, tag: String, checked: Boolean = false, destructive: Boolean = false, action: () -> Unit) {
-            DropdownMenuItem(
-                text = { Text(stringResource(label), color = if (destructive) MaterialTheme.colorScheme.error else Color.White) },
-                trailingIcon = if (checked) ({ Icon(Icons.Default.Check, null) }) else null,
-                modifier = Modifier.testTag(tag),
-                onClick = { dismiss(); action() },
-            )
-        }
-        if (enabled) {
-            if (slots < 4) item(if (ui.relative) R.string.desk_touch else R.string.desk_relative, "toggle-input-mode") {
-                ui.touchChosen = true
-                ui.nativeTouch = false
-                ui.relative = !ui.relative
-            }
-            if (options.canTouch) item(R.string.native_touch, "native-touch", ui.nativeTouch) {
-                ui.relative = false
-                ui.nativeTouch = !ui.nativeTouch
-            }
-            if (slots < 3) item(R.string.desk_keyboard, "input-panel") {
-                ui.macDeck = false
-                ui.keyboard = true
-                ui.collapsed = true
-            }
-            item(R.string.desk_mac_deck, "mac-deck-toggle", ui.macDeck) {
-                ui.keyboard = false
-                ui.macDeck = !ui.macDeck
-                if (ui.macDeck) ui.collapsed = true
-            }
-            if (slots < 5) item(R.string.desk_type_clipboard, "paste-text") { context.paste(actions, true) }
-            item(R.string.desk_send_clipboard, "send-clipboard") { context.paste(actions, false) }
-            item(R.string.desk_fetch_clipboard, "fetch-clipboard") { fetch = true }
-            if (options.canUpload) {
-                item(R.string.send_file, "send-file", action = pickFile)
-                item(R.string.send_folder, "send-folder", action = pickFolder)
-            }
-            item(R.string.files_title, "open-files") { ui.panel = Panel.Files }
-            HorizontalDivider()
-        }
-        if (slots < (if (readOnly) 3 else 6)) item(R.string.desk_actual_size, "actual-size") { input.setZoom(Zoom.Actual) }
-        if (slots < (if (readOnly) 2 else 3)) item(R.string.desk_fit, "scale-to-fit") { input.setZoom(Zoom.Fit) }
-        if (options.canHighPerformance) {
-            item(
-                if (options.highPerformance) R.string.standard_mode else R.string.high_performance,
-                "toggle-high-performance",
-                options.highPerformance,
-            ) {
-                if (options.highPerformance) actions.stopHighPerformance()
-                else if (pointsW > 0 && pointsH > 0) {
-                    actions.startHighPerformance(pointsW, pointsH, actions.hpScale())
-                } else {
-                    input.viewport.value?.layout?.let { layout ->
-                        actions.startHighPerformance(layout.frameWidth / 2, layout.frameHeight / 2, actions.hpScale())
-                    }
-                }
-            }
-        }
-        if (options.highPerformance && actions.audioEnabled()) {
-            item(R.string.mute_sound, "mute-sound", actions.isAudioMuted()) {
-                actions.setAudioMuted(!actions.isAudioMuted())
-            }
-        }
-        if (options.highPerformance) {
-            item(R.string.lib_hdr, "high-dynamic-range", actions.hdrEnabled()) {
-                actions.setHdrEnabled(!actions.hdrEnabled())
-            }
-        }
-        if (!readOnly) {
-            item(R.string.control_observe, "control-observe",
-                options.controlMode == dev.luiginette.session.ControlMode.OBSERVE) {
-                actions.setControlMode(dev.luiginette.session.ControlMode.OBSERVE)
-            }
-            item(R.string.control_control, "control-control",
-                options.controlMode == dev.luiginette.session.ControlMode.CONTROL) {
-                actions.setControlMode(dev.luiginette.session.ControlMode.CONTROL)
-            }
-            item(R.string.control_exclusive, "control-exclusive",
-                options.controlMode == dev.luiginette.session.ControlMode.EXCLUSIVE) {
-                actions.setControlMode(dev.luiginette.session.ControlMode.EXCLUSIVE)
-            }
-        }
-        if (options.canCurtain) {
-            item(R.string.curtain_mode, "curtain-mode", options.isCurtained) {
-                if (options.isCurtained) actions.setCurtained(false)
-                else ui.panel = Panel.Curtain
-            }
-        } else if (options.curtain != null) {
-            val reasonRes = curtainUnavailableString(options.curtainUnavailable)
-            if (reasonRes != null) {
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(stringResource(R.string.curtain_mode))
-                            Text(stringResource(reasonRes), style = MaterialTheme.typography.bodySmall)
-                        }
-                    },
-                    enabled = false,
-                    modifier = Modifier.testTag("curtain-mode-unavailable"),
-                    onClick = {},
-                )
-            }
-        }
-        if (!readOnly) {
-            item(R.string.shortcuts, "keyboard-shortcuts") { ui.panel = Panel.Shortcuts }
-        }
-        if (!options.highPerformance) {
-            item(R.string.adaptive_quality, "adaptive-quality", options.adaptive) { actions.quality(!options.adaptive) }
-        }
-        if (options.displays.size > 1 || options.selected != null) {
-            item(R.string.all_displays, "all-displays", options.selected == null) { actions.selectDisplay(null) }
-            options.displays.forEachIndexed { index, id ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.display_number, index + 1)) },
-                    trailingIcon = if (options.selected == id) ({ Icon(Icons.Default.Check, null) }) else null,
-                    modifier = Modifier.testTag("display-$index"),
-                    onClick = { dismiss(); actions.selectDisplay(id) },
-                )
-            }
-        }
-        if (!readOnly) item(R.string.desk_read_only, "view-only", ui.viewOnly) { ui.viewOnly = !ui.viewOnly }
-        item(if (ui.fullScreen) R.string.desk_exit_full else R.string.desk_enter_full, "toggle-full-screen") {
-            ui.fullScreen = !ui.fullScreen
-        }
-        item(R.string.desk_details, "session-details") { ui.panel = Panel.Details }
-        HorizontalDivider()
-        item(R.string.desk_disconnect, "disconnect", destructive = true) { ui.panel = Panel.Disconnect }
-    }
+private fun StripDivider(vertical: Boolean) {
+    Box(
+        Modifier.padding(4.dp).then(
+            if (vertical) Modifier.size(22.dp, 1.dp)
+            else Modifier.size(1.dp, 22.dp),
+        ).background(StripDividerInk, CircleShape),
+    )
 }
 
 @Composable
 internal fun KeyRow(input: DesktopInput, close: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(Chrome).windowInsetsPadding(WindowInsets.systemGestures).padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).testTag("modifier-row")) {
-            val names = listOf(R.string.desk_control_key, R.string.desk_option_key, R.string.desk_shift_key,
-                R.string.desk_command_key, R.string.desk_fn_key)
-            val faces = listOf("⌃", "⌥", "⇧", "⌘", stringResource(R.string.desk_fn_key))
-            for (key in Auxiliary.entries) {
-                Cap(faces[key.ordinal], stringResource(names[key.ordinal]), "key-${key.name.lowercase()}",
-                    input.modifiers[key] ?: Latch.Off) { input.modifier(key) }
-            }
-            val special = listOf(
-                Triple(Keys.Escape, R.string.desk_esc, stringResource(R.string.desk_esc)),
-                Triple(Keys.Tab, R.string.desk_tab, "⇥"), Triple(Keys.Backspace, R.string.desk_delete, "⌫"),
-                Triple(Keys.Left, R.string.desk_left, "←"), Triple(Keys.Down, R.string.desk_down, "↓"),
-                Triple(Keys.Up, R.string.desk_up, "↑"), Triple(Keys.Right, R.string.desk_right, "→"),
-            )
-            for ((symbol, title, glyph) in special) {
-                Cap(glyph, stringResource(title), "key-$symbol") { input.keyboard.stroke(symbol); input.publish() }
-            }
-            for (n in 1..12) {
-                val title = stringResource(R.string.desk_function_key, n)
-                Cap(title, title, "key-f$n") { input.keyboard.stroke(Keys.F1 + n - 1); input.publish() }
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.systemGestures).padding(horizontal = 6.dp, vertical = 4.dp)) {
+        Surface(shape = RoundedCornerShape(22.dp), color = Chrome, contentColor = Color.White, border = Rim,
+            modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).testTag("modifier-row"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val names = listOf(R.string.desk_control_key, R.string.desk_option_key, R.string.desk_shift_key,
+                        R.string.desk_command_key, R.string.desk_fn_key)
+                    val faces = listOf("⌃", "⌥", "⇧", "⌘", stringResource(R.string.desk_fn_key))
+                    for (key in Auxiliary.entries) {
+                        Cap(faces[key.ordinal], stringResource(names[key.ordinal]), "key-${key.name.lowercase()}",
+                            input.modifiers[key] ?: Latch.Off) { input.modifier(key) }
+                    }
+                    val special = listOf(
+                        Triple(Keys.Escape, R.string.desk_esc, stringResource(R.string.desk_esc)),
+                        Triple(Keys.Tab, R.string.desk_tab, "⇥"), Triple(Keys.Backspace, R.string.desk_delete, "⌫"),
+                        Triple(Keys.Left, R.string.desk_left, "←"), Triple(Keys.Down, R.string.desk_down, "↓"),
+                        Triple(Keys.Up, R.string.desk_up, "↑"), Triple(Keys.Right, R.string.desk_right, "→"),
+                    )
+                    for ((symbol, title, glyph) in special) {
+                        Cap(glyph, stringResource(title), "key-$symbol") { input.keyboard.stroke(symbol); input.publish() }
+                    }
+                    for (n in 1..12) {
+                        val title = stringResource(R.string.desk_function_key, n)
+                        Cap(title, title, "key-f$n") { input.keyboard.stroke(Keys.F1 + n - 1); input.publish() }
+                    }
+                }
+                Tool("hide-keyboard", R.string.desk_hide_keyboard, onClick = close) {
+                    Icon(Icons.Default.KeyboardArrowDown, null)
+                }
             }
         }
-        Tool("hide-keyboard", R.string.desk_hide_keyboard, onClick = close) { Icon(Icons.Default.KeyboardArrowDown, null) }
     }
 }
 
@@ -390,12 +246,16 @@ private fun Cap(glyph: String, title: String, tag: String, latch: Latch? = null,
     Box(Modifier.size(50.dp).testTag(tag).semantics {
         contentDescription = title
         if (state != null) stateDescription = state
-    }.clickable(role = Role.Button, onClick = press).padding(2.dp).clip(RoundedCornerShape(9.dp))
-        .background(if (active) Highlight else KeyFace), contentAlignment = Alignment.Center) {
-        Text(glyph, color = if (active) Color.Black else Color.White, fontSize = if (glyph.length > 1) 14.sp else 20.sp,
-            maxLines = 1)
-        if (latch == Latch.Locked) Box(Modifier.align(Alignment.BottomCenter).padding(4.dp)
-            .size(14.dp, 3.dp).background(Color.Black, CircleShape))
+    }.clickable(role = Role.Button, onClick = press).padding(2.dp).clip(RoundedCornerShape(6.dp))
+        .background(if (active) KeyActiveFace else KeyControlFace), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text(glyph, color = Color.White, fontSize = if (glyph.length > 1) 14.sp else 20.sp,
+                maxLines = 1)
+            Box(Modifier.size(10.dp, 11.dp), contentAlignment = Alignment.Center) {
+                if (latch == Latch.Locked) Icon(Icons.Default.Lock, null, tint = Color.White,
+                    modifier = Modifier.size(9.dp))
+            }
+        }
     }
 }
 

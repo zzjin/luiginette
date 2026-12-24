@@ -8,15 +8,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -44,7 +50,12 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.luiginette.OnProminent
+import dev.luiginette.ProminentFill
 import dev.luiginette.R
 
 @Composable
@@ -53,9 +64,9 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
     var hostFocused by remember { mutableStateOf(false) }
     var hostTouched by remember { mutableStateOf(false) }
     val badHost = draft.endpoint == null && (hostTouched || draft.host.isNotEmpty())
-    Column(Modifier.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(
-            Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(8.dp),
+            Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = model::closeEditor, modifier = Modifier.testTag("cancel-edit")) {
@@ -63,7 +74,8 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
             }
             Text(
                 stringResource(if (draft.isNew) R.string.lib_add else R.string.lib_edit),
-                Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+                Modifier.weight(1f).semantics { heading() },
+                style = MaterialTheme.typography.titleLarge,
             )
             TextButton(
                 onClick = model::save, modifier = Modifier.testTag("save-computer"),
@@ -71,163 +83,235 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
             ) { Text(stringResource(R.string.lib_save)) }
         }
         Column(
-            Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            OutlinedTextField(
-                value = draft.name,
-                onValueChange = { if (it.length <= 128) model.draft = draft.copy(name = it) },
-                modifier = Modifier.fillMaxWidth().testTag("computer-name"),
-                label = { Text(stringResource(R.string.lib_name)) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                singleLine = true,
-            )
-            OutlinedTextField(
-                value = draft.host,
-                onValueChange = { if (it.length <= Endpoint.MAX_ADDRESS_LENGTH) model.draft = draft.copy(host = it) },
-                modifier = Modifier.fillMaxWidth().testTag("computer-host").onFocusChanged {
-                    if (!it.isFocused && hostFocused) {
-                        hostTouched = true
-                        model.draft = model.draft?.splitAddress()
-                    }
-                    hostFocused = it.isFocused
-                },
-                label = { Text(stringResource(R.string.lib_host)) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next,
-                    autoCorrectEnabled = false),
-                isError = badHost,
-                supportingText = if (badHost) ({ Text(stringResource(R.string.lib_bad_host)) }) else null,
-                singleLine = true,
-            )
-            OutlinedTextField(
-                value = draft.port,
-                onValueChange = { if (it.length <= 10) model.draft = draft.copy(port = it) },
-                modifier = Modifier.fillMaxWidth().testTag("computer-port"),
-                label = { Text(stringResource(R.string.lib_port)) },
-                placeholder = { Text(Endpoint.DEFAULT_PORT.toString()) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                isError = !draft.validPort,
-                supportingText = if (!draft.validPort) ({ Text(stringResource(R.string.lib_bad_port)) }) else null,
-                singleLine = true,
-            )
-            OutlinedTextField(
-                value = draft.account,
-                onValueChange = { if (it.length <= 256) model.draft = draft.copy(account = it) },
-                modifier = Modifier.fillMaxWidth().testTag("computer-account"),
-                label = { Text(stringResource(R.string.lib_account)) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false),
-                singleLine = true,
-            )
-            OutlinedTextField(
-                value = draft.password,
-                onValueChange = { if (it.length <= 256) model.draft = draft.copy(password = it) },
-                modifier = Modifier.fillMaxWidth().testTag("computer-password"),
-                label = {
-                    Text(
-                        stringResource(
+            EditorCard(stringResource(R.string.lib_section_address)) {
+                OutlinedTextField(
+                    draft.name, { if (it.length <= 128) model.draft = draft.copy(name = it) },
+                    Modifier.fillMaxWidth().testTag("computer-name"),
+                    label = { Text(stringResource(R.string.lib_name)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), singleLine = true,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        draft.host,
+                        { if (it.length <= Endpoint.MAX_ADDRESS_LENGTH) model.draft = draft.copy(host = it) },
+                        Modifier.weight(1f).testTag("computer-host").onFocusChanged {
+                            if (!it.isFocused && hostFocused) {
+                                hostTouched = true
+                                model.draft = model.draft?.splitAddress()
+                            }
+                            hostFocused = it.isFocused
+                        },
+                        label = { Text(stringResource(R.string.lib_host)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next,
+                            autoCorrectEnabled = false),
+                        isError = badHost,
+                        supportingText = if (badHost) ({ Text(stringResource(R.string.lib_bad_host)) }) else null,
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        draft.port, { if (it.length <= 10) model.draft = draft.copy(port = it) },
+                        Modifier.width(108.dp).testTag("computer-port"),
+                        label = { Text(stringResource(R.string.lib_port)) },
+                        placeholder = { Text(Endpoint.DEFAULT_PORT.toString()) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        isError = !draft.validPort,
+                        supportingText = if (!draft.validPort) ({ Text(stringResource(R.string.lib_bad_port)) }) else null,
+                        singleLine = true,
+                    )
+                }
+                OutlinedTextField(
+                    draft.account, { if (it.length <= 256) model.draft = draft.copy(account = it) },
+                    Modifier.fillMaxWidth().testTag("computer-account"),
+                    label = { Text(stringResource(R.string.lib_account)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    draft.password, { if (it.length <= 256) model.draft = draft.copy(password = it) },
+                    Modifier.fillMaxWidth().testTag("computer-password"),
+                    label = {
+                        Text(stringResource(
                             if (draft.base.computer.passwordCipher != null) R.string.lib_password_saved
                             else R.string.lib_password,
-                        ),
-                    )
-                },
-                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password, imeAction = ImeAction.Done, autoCorrectEnabled = false,
-                ),
-                singleLine = true,
-            )
-            ChoiceRow(stringResource(R.string.lib_protection_none), draft.protection == SecretProtection.NONE,
-                "protection-none") { model.draft = draft.copy(protection = SecretProtection.NONE) }
-            ChoiceRow(stringResource(R.string.lib_protection_keystore), draft.protection == SecretProtection.KEYSTORE,
-                "protection-keystore") { model.draft = draft.copy(protection = SecretProtection.KEYSTORE) }
-            ChoiceRow(stringResource(R.string.lib_protection_biometric), draft.protection == SecretProtection.BIOMETRIC,
-                "protection-biometric") { model.draft = draft.copy(protection = SecretProtection.BIOMETRIC) }
-            Text(stringResource(R.string.lib_section_connection), style = MaterialTheme.typography.titleSmall)
-            ChoiceRow(stringResource(R.string.lib_mode_auto), draft.effectiveMode == ConnectionMode.AUTOMATIC,
-                "mode-auto", enabled = !draft.tunnelEnabled) { model.draft = draft.copy(mode = ConnectionMode.AUTOMATIC) }
-            ChoiceRow(stringResource(R.string.lib_mode_hp), draft.effectiveMode == ConnectionMode.HIGH_PERFORMANCE,
-                "mode-hp", enabled = !draft.tunnelEnabled) {
-                model.draft = draft.copy(mode = ConnectionMode.HIGH_PERFORMANCE)
-            }
-            ChoiceRow(stringResource(R.string.lib_mode_standard), draft.effectiveMode == ConnectionMode.STANDARD,
-                "mode-standard") { model.draft = draft.copy(mode = ConnectionMode.STANDARD) }
-            ChoiceRow(stringResource(R.string.lib_quality_adaptive), draft.quality == QualityMode.ADAPTIVE,
-                "quality-adaptive") { model.draft = draft.copy(quality = QualityMode.ADAPTIVE) }
-            ChoiceRow(stringResource(R.string.lib_quality_full), draft.quality == QualityMode.FULL,
-                "quality-full") { model.draft = draft.copy(quality = QualityMode.FULL) }
-            Text(stringResource(R.string.lib_section_display), style = MaterialTheme.typography.titleSmall)
-            ChoiceRow(stringResource(R.string.lib_display_remote), draft.displayKind == DisplayKind.REMOTE_DISPLAYS,
-                "display-remote") { model.draft = draft.copy(displayKind = DisplayKind.REMOTE_DISPLAYS) }
-            ChoiceRow(stringResource(R.string.lib_display_fit), draft.displayKind == DisplayKind.FIT_TO_DEVICE,
-                "display-fit") { model.draft = draft.copy(displayKind = DisplayKind.FIT_TO_DEVICE) }
-            if (draft.displayKind == DisplayKind.FIT_TO_DEVICE) {
-                SwitchRow(stringResource(R.string.lib_retina), draft.prefersRetina, "computer-retina") {
-                    model.draft = draft.copy(prefersRetina = it)
-                }
-                SwitchRow(stringResource(R.string.lib_hdr), draft.hdrEnabled, "computer-hdr") {
-                    model.draft = draft.copy(hdrEnabled = it)
-                }
-                SwitchRow(stringResource(R.string.lib_second_display), draft.secondaryDisplay, "computer-second-display") {
-                    model.draft = draft.copy(secondaryDisplay = it)
-                }
-            }
-            Text(stringResource(R.string.lib_section_audio_clipboard), style = MaterialTheme.typography.titleSmall)
-            SwitchRow(stringResource(R.string.lib_audio), draft.audioEnabled, "computer-audio") {
-                model.draft = draft.copy(audioEnabled = it)
-            }
-            SwitchRow(stringResource(R.string.lib_clipboard), draft.clipboardEnabled, "computer-clipboard") {
-                model.draft = draft.copy(clipboardEnabled = it)
-            }
-            Text(stringResource(R.string.lib_section_tunnel), style = MaterialTheme.typography.titleSmall)
-            SwitchRow(stringResource(R.string.lib_section_tunnel), draft.tunnelEnabled, "computer-tunnel") {
-                model.draft = draft.copy(tunnelEnabled = it)
-            }
-            if (draft.tunnelEnabled) {
-                Text(stringResource(R.string.lib_tunnel_hint), style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(draft.tunnelHost, { if (it.length <= 256) model.draft = draft.copy(tunnelHost = it) },
-                    Modifier.fillMaxWidth().testTag("tunnel-host"), label = { Text(stringResource(R.string.lib_tunnel_host)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next,
-                        autoCorrectEnabled = false), singleLine = true)
-                OutlinedTextField(draft.tunnelPort, { if (it.length <= 10) model.draft = draft.copy(tunnelPort = it) },
-                    Modifier.fillMaxWidth().testTag("tunnel-port"), label = { Text(stringResource(R.string.lib_tunnel_port)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                    isError = !draft.validTunnelPort, singleLine = true)
-                OutlinedTextField(draft.tunnelUsername,
-                    { if (it.length <= 256) model.draft = draft.copy(tunnelUsername = it) },
-                    Modifier.fillMaxWidth().testTag("tunnel-account"),
-                    label = { Text(stringResource(R.string.lib_tunnel_account)) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false),
-                    singleLine = true)
-                OutlinedTextField(draft.tunnelPassword,
-                    { if (it.length <= 256) model.draft = draft.copy(tunnelPassword = it) },
-                    Modifier.fillMaxWidth().testTag("tunnel-password"),
-                    label = { Text(stringResource(R.string.lib_password)) },
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        ))
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done,
-                        autoCorrectEnabled = false), singleLine = true)
-                ChoiceRow(stringResource(R.string.lib_protection_none), draft.tunnelKeyName == null,
-                    "tunnel-key-none") { model.draft = draft.copy(tunnelKeyName = null) }
-                for (key in model.sshKeys) {
-                    ChoiceRow(key.name, draft.tunnelKeyName == key.name, "tunnel-key-" + key.name) {
-                        model.draft = draft.copy(tunnelKeyName = key.name)
+                        autoCorrectEnabled = false),
+                    singleLine = true,
+                )
+            }
+            EditorCard(stringResource(R.string.lib_section_security)) {
+                Text(stringResource(R.string.lib_protection_label), style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ChoiceRow(stringResource(R.string.lib_protection_none), draft.protection == SecretProtection.NONE,
+                    "protection-none") { model.draft = draft.copy(protection = SecretProtection.NONE) }
+                ChoiceRow(stringResource(R.string.lib_protection_keystore), draft.protection == SecretProtection.KEYSTORE,
+                    "protection-keystore") { model.draft = draft.copy(protection = SecretProtection.KEYSTORE) }
+                ChoiceRow(stringResource(R.string.lib_protection_biometric), draft.protection == SecretProtection.BIOMETRIC,
+                    "protection-biometric") { model.draft = draft.copy(protection = SecretProtection.BIOMETRIC) }
+                SwitchRow(stringResource(R.string.lib_read_only), draft.readOnly, "computer-read-only",
+                    description = stringResource(R.string.lib_read_only_hint)) {
+                    model.draft = draft.copy(readOnly = it)
+                }
+                Text(stringResource(R.string.lib_section_connection), style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ChoicePills(listOf(
+                    PillOption("mode-auto", stringResource(R.string.lib_mode_auto),
+                        draft.effectiveMode == ConnectionMode.AUTOMATIC, enabled = !draft.tunnelEnabled) {
+                        model.draft = draft.copy(mode = ConnectionMode.AUTOMATIC)
+                    },
+                    PillOption("mode-hp", stringResource(R.string.lib_mode_hp),
+                        draft.effectiveMode == ConnectionMode.HIGH_PERFORMANCE, enabled = !draft.tunnelEnabled) {
+                        model.draft = draft.copy(mode = ConnectionMode.HIGH_PERFORMANCE)
+                    },
+                    PillOption("mode-standard", stringResource(R.string.lib_mode_standard),
+                        draft.effectiveMode == ConnectionMode.STANDARD) {
+                        model.draft = draft.copy(mode = ConnectionMode.STANDARD)
+                    },
+                ))
+                ChoicePills(listOf(
+                    PillOption("quality-adaptive", stringResource(R.string.lib_quality_adaptive),
+                        draft.quality == QualityMode.ADAPTIVE) { model.draft = draft.copy(quality = QualityMode.ADAPTIVE) },
+                    PillOption("quality-full", stringResource(R.string.lib_quality_full),
+                        draft.quality == QualityMode.FULL) { model.draft = draft.copy(quality = QualityMode.FULL) },
+                ))
+            }
+            EditorCard(stringResource(R.string.lib_section_display)) {
+                ChoicePills(listOf(
+                    PillOption("display-remote", stringResource(R.string.lib_display_remote),
+                        draft.displayKind == DisplayKind.REMOTE_DISPLAYS) {
+                        model.draft = draft.copy(displayKind = DisplayKind.REMOTE_DISPLAYS)
+                    },
+                    PillOption("display-fit", stringResource(R.string.lib_display_fit),
+                        draft.displayKind == DisplayKind.FIT_TO_DEVICE) {
+                        model.draft = draft.copy(displayKind = DisplayKind.FIT_TO_DEVICE)
+                    },
+                ))
+                if (draft.displayKind == DisplayKind.FIT_TO_DEVICE) {
+                    SwitchRow(stringResource(R.string.lib_retina), draft.prefersRetina, "computer-retina") {
+                        model.draft = draft.copy(prefersRetina = it)
+                    }
+                    SwitchRow(stringResource(R.string.lib_hdr), draft.hdrEnabled, "computer-hdr") {
+                        model.draft = draft.copy(hdrEnabled = it)
+                    }
+                    SwitchRow(stringResource(R.string.lib_second_display), draft.secondaryDisplay, "computer-second-display") {
+                        model.draft = draft.copy(secondaryDisplay = it)
+                    }
+                }
+                SwitchRow(stringResource(R.string.lib_audio), draft.audioEnabled, "computer-audio") {
+                    model.draft = draft.copy(audioEnabled = it)
+                }
+                SwitchRow(stringResource(R.string.lib_clipboard), draft.clipboardEnabled, "computer-clipboard") {
+                    model.draft = draft.copy(clipboardEnabled = it)
+                }
+            }
+            EditorCard(stringResource(R.string.lib_section_tunnel)) {
+                SwitchRow(stringResource(R.string.lib_tunnel_enable), draft.tunnelEnabled, "computer-tunnel") {
+                    model.draft = draft.copy(tunnelEnabled = it)
+                }
+                if (draft.tunnelEnabled) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(stringResource(R.string.lib_tunnel_hint),
+                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            draft.tunnelHost, { if (it.length <= 256) model.draft = draft.copy(tunnelHost = it) },
+                            Modifier.weight(1f).testTag("tunnel-host"),
+                            label = { Text(stringResource(R.string.lib_tunnel_host)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next,
+                                autoCorrectEnabled = false), singleLine = true,
+                        )
+                        OutlinedTextField(
+                            draft.tunnelPort, { if (it.length <= 10) model.draft = draft.copy(tunnelPort = it) },
+                            Modifier.width(104.dp).testTag("tunnel-port"),
+                            label = { Text(stringResource(R.string.lib_tunnel_port)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                            isError = !draft.validTunnelPort, singleLine = true,
+                        )
+                    }
+                    OutlinedTextField(
+                        draft.tunnelUsername, { if (it.length <= 256) model.draft = draft.copy(tunnelUsername = it) },
+                        Modifier.fillMaxWidth().testTag("tunnel-account"),
+                        label = { Text(stringResource(R.string.lib_tunnel_account)) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false),
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        draft.tunnelPassword, { if (it.length <= 256) model.draft = draft.copy(tunnelPassword = it) },
+                        Modifier.fillMaxWidth().testTag("tunnel-password"),
+                        label = { Text(stringResource(R.string.lib_password)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done,
+                            autoCorrectEnabled = false), singleLine = true,
+                    )
+                    Text(stringResource(R.string.lib_tunnel_key_label), style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ChoiceRow(stringResource(R.string.lib_protection_none), draft.tunnelKeyName == null, "tunnel-key-none") {
+                        model.draft = draft.copy(tunnelKeyName = null)
+                    }
+                    for (key in model.sshKeys) {
+                        ChoiceRow(key.name, draft.tunnelKeyName == key.name, "tunnel-key-" + key.name) {
+                            model.draft = draft.copy(tunnelKeyName = key.name)
+                        }
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("computer-read-only")
-                    .toggleable(draft.readOnly, role = Role.Switch, onValueChange = { model.draft = draft.copy(readOnly = it) })
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        }
+    }
+}
+
+@Composable
+private fun EditorCard(title: String, content: @Composable () -> Unit) {
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            content()
+        }
+    }
+}
+
+private data class PillOption(
+    val tag: String,
+    val label: String,
+    val selected: Boolean,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun ChoicePills(options: List<PillOption>) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (option in options) {
+            val shape = RoundedCornerShape(14.dp)
+            Surface(
+                Modifier.weight(1f).heightIn(min = 48.dp).testTag(option.tag).clip(shape)
+                    .selectable(option.selected, enabled = option.enabled, role = Role.RadioButton, onClick = option.onClick),
+                shape = shape,
+                color = if (option.selected) ProminentFill else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = if (option.selected) OnProminent
+                else if (option.enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.lib_read_only), style = MaterialTheme.typography.bodyLarge)
-                    Text(stringResource(R.string.lib_read_only_hint), style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = draft.readOnly, onCheckedChange = null)
+                Text(
+                    option.label, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -238,25 +322,37 @@ private fun ChoiceRow(label: String, selected: Boolean, tag: String, enabled: Bo
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag)
             .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 4.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected, onClick = null, enabled = enabled)
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
         Text(label, style = MaterialTheme.typography.bodyLarge,
             color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun SwitchRow(title: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(
+    title: String,
+    checked: Boolean,
+    tag: String,
+    description: String? = null,
+    onChange: (Boolean) -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag(tag)
             .toggleable(checked, role = Role.Switch, onValueChange = onChange)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (description != null) {
+                Text(description, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = null)
     }
