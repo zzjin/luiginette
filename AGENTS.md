@@ -12,6 +12,7 @@ Compose as an independent adaptation of Marionette.
 |---|---|
 | Setup, build, and manual testing | [README.md](README.md) |
 | Local APK preview, UI inspection, and interactive debugging (apksim) | [README.md](README.md#本地预览与交互调试apksim) |
+| Local test Mac connection data and conventions | If the git-ignored `.config/apksim-local-mac.md` exists locally, read it before manual Mac testing; never commit or quote its contents |
 | Upstream Swift baseline & local reference sync | [reference/UPSTREAM.md](reference/UPSTREAM.md) |
 | Current feature parity & open Android decisions | [docs/implementation-gap-analysis.md](docs/implementation-gap-analysis.md) |
 | Protocol, session state, and media architecture | [docs/architecture.md](docs/architecture.md) |
@@ -74,6 +75,11 @@ With the instance running, use `ANDROID_CLI_APKSIM=1 android apksim -- <command>
 `apksim` runs Android 17 (API 37) with faked system services and no Google Play Services, so it
 only supports preview/smoke checks (layout, local interaction state, crashes). Mark real Mac
 sessions and hardware behavior as **not tested** until validated on real devices.
+
+Before a local apksim-to-Mac connection test, check for the git-ignored
+`.config/apksim-local-mac.md`. If it exists, read it for this machine's local test Mac connection
+data and testing conventions. That file is local-only: do not commit it, copy its values into
+tracked files, or surface its contents in logs, screenshots, commits, PRs, or chat.
 
 ## Rules
 

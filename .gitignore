@@ -11,6 +11,7 @@ local.properties
 *.iml
 /.env
 /.env.*
+/.config/
 /Artifacts/
 /artifacts/
 /reference/marionette/

@@ -42,6 +42,8 @@ LUIGINETTE_LIVE_SSH=1 ./gradlew :core:test --rerun --tests 'dev.luiginette.ssh.*
 
 它运行 Android 17（API 37）框架但不含 Google Play 服务，也没有真实 Mac 会话与设备硬件；适合做布局、控件交互和崩溃日志的本地冒烟检查，不能替代下节的真实 Mac 与真机回归清单。截图与日志同样不得提交到仓库。
 
+如果本地存在被 Git 忽略的 `.config/apksim-local-mac.md`，做 apksim 连接真实测试 Mac 前先读取它，按其中记录的本机测试 Mac 参数、启动命令和规范执行；不要把这些本地数据和规范内容复制进受版本控制的文档或测试数据。
+
 ## 2. 真实 Mac 与真机回归清单
 
 在重大改动或发布前，建议用专门的测试 Mac 和非敏感测试桌面回归以下项目；不要提交真实账户、地址、密钥或桌面截图。
