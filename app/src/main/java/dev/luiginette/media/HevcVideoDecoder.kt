@@ -18,8 +18,9 @@ class HevcVideoDecoder(
     private val hdr: Boolean = false,
     onDecoded: (MediaPicture) -> Unit = {},
     onFailure: () -> Unit = {},
+    onDelivered: () -> Unit = {},
 ) : AutoCloseable {
-    private val output = VideoOutputDrain(this, onDecoded, ::reset, onFailure)
+    private val output = VideoOutputDrain(this, onDecoded, ::reset, onFailure, onDelivered)
     private var codec: MediaCodec? = null
     private var configuredCsd: ByteArray? = null
     private var awaitingKeyframe = true

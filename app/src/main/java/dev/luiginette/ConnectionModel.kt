@@ -21,6 +21,8 @@ import dev.luiginette.desktop.DesktopActions
 import dev.luiginette.desktop.DesktopImage
 import dev.luiginette.display.DesktopFrame
 import dev.luiginette.library.Computer
+import dev.luiginette.library.ConnectionMode
+import dev.luiginette.library.DisplayKind
 import dev.luiginette.library.QualityMode
 import dev.luiginette.library.SecretProtection
 import dev.luiginette.library.SecretStore
@@ -28,7 +30,9 @@ import dev.luiginette.library.markConnected
 import dev.luiginette.session.Choice
 import dev.luiginette.session.Failure
 import dev.luiginette.session.Finger
+import dev.luiginette.session.HighPerformanceController
 import dev.luiginette.session.Login
+import dev.luiginette.session.ModePreference
 import dev.luiginette.session.SessionException
 import dev.luiginette.session.SessionObserver
 import dev.luiginette.session.Stage
@@ -52,6 +56,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -290,6 +296,44 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         var mutedState by mutableStateOf(preferences.audioMutedByDefault)
 
         private var lastAutoSentClipboard: ClipboardContent? = null
+        private val pane = MutableStateFlow<HighPerformanceSession.Pane?>(null)
+        private var startupJob: Job? = null
+        private var stateWatch: Job? = null
+        private var pendingHpFailure: Failure? = null
+
+        fun reportPane(width: Double, height: Double, deviceScale: Double) {
+            if (width > 0.0 && height > 0.0 && deviceScale > 0.0) {
+                pane.value = HighPerformanceSession.Pane(width, height, deviceScale)
+            }
+        }
+
+        override fun modePreference(): ModePreference = when {
+            standardOnly || computer.tunnelEnabled -> ModePreference.STANDARD
+            computer.effectiveMode == ConnectionMode.HIGH_PERFORMANCE -> ModePreference.HIGH_PERFORMANCE
+            computer.effectiveMode == ConnectionMode.AUTOMATIC -> ModePreference.AUTOMATIC
+            else -> ModePreference.STANDARD
+        }
+
+        private val explicitHighPerformance: Boolean
+            get() = !standardOnly && !computer.tunnelEnabled &&
+                computer.effectiveMode == ConnectionMode.HIGH_PERFORMANCE
+
+        private fun classifyHighPerformanceFailure(current: dev.luiginette.session.SessionState): Failure = when {
+            current.mediaFailure is dev.luiginette.media.MediaFailure.HeldByAnotherViewer ->
+                Failure.HIGH_PERFORMANCE_BUSY
+            current.mediaBindError == HighPerformanceController.BindError.PORT_IN_USE ->
+                Failure.HIGH_PERFORMANCE_PORT_IN_USE
+            current.mediaBindError == HighPerformanceController.BindError.LOCAL_NETWORK_DENIED ->
+                Failure.LOCAL_PERMISSION
+            else -> Failure.HIGH_PERFORMANCE_UNAVAILABLE
+        }
+
+        private fun failConnection(failure: Failure) {
+            if (active !== this@Attempt) return
+            this.failure = failure
+            session.disconnect()
+            image.clear()
+        }
 
         init {
             viewModelScope.launch {
@@ -310,32 +354,80 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                     }
                 }
             }
+            startupJob = viewModelScope.launch {
+                // The session stream starts in PREPARING once the handshake and server
+                // capabilities are known. Automatic/High Performance keeps Standard held
+                // until this attempt starts media, so no Standard picture is shown first.
+                val prepared = session.state.first { it.stage == Stage.PREPARING || it.stage == Stage.LIVE }
+                if (active !== this@Attempt || prepared.stage != Stage.PREPARING) return@launch
+                val mode = modePreference()
+                if (mode == ModePreference.STANDARD || !prepared.canHighPerformance) return@launch
+                val size = withTimeoutOrNull(3_000) { pane.filterNotNull().first() }
+                if (active !== this@Attempt) return@launch
+                if (size == null) {
+                    if (explicitHighPerformance) failConnection(Failure.HIGH_PERFORMANCE_UNAVAILABLE)
+                    else session.showStandard()
+                    return@launch
+                }
+                if (computer.displayKind == DisplayKind.REMOTE_DISPLAYS && !session.hasLayout()) {
+                    // Match Swift's physical layout grace: ask for the Mac's own displays first.
+                    withTimeoutOrNull(2_000) {
+                        while (!session.hasLayout()) delay(20)
+                    }
+                }
+                if (active !== this@Attempt || session.state.value.stage != Stage.PREPARING) return@launch
+                val started = hp.start(
+                    size.width, size.height, size.deviceScale,
+                    matchRemoteDisplays = computer.displayKind == DisplayKind.REMOTE_DISPLAYS,
+                )
+                if (!started) {
+                    if (explicitHighPerformance) failConnection(Failure.HIGH_PERFORMANCE_UNAVAILABLE)
+                    else session.showStandard()
+                }
+            }
+            stateWatch = viewModelScope.launch {
+                var recorded = false
+                session.state.collect { state ->
+                    if (!recorded && state.stage == Stage.LIVE && active === this@Attempt) {
+                        recorded = true
+                        val lastMode = if (state.highPerformance) "HIGH_PERFORMANCE" else "STANDARD"
+                        withContext(Dispatchers.IO) {
+                            markConnected(app, computer.copy(network = null), lastMode)
+                        }
+                    }
+                }
+            }
         }
         val transfer = DocumentUpload(app, session, viewModelScope)
         override val options: kotlinx.coroutines.flow.StateFlow<dev.luiginette.session.SessionState>
             get() = session.state
         override fun quality(adaptive: Boolean) = session.quality(adaptive)
         private val hp = HighPerformanceSession(app, viewModelScope, computer, session) {
-            // Respect explicit High Performance choice like Swift's ConnectionLadder: do not
-            // silently downgrade to Standard when the user explicitly required High Performance.
-            if (active === this && !reconnecting) {
-                if (computer.effectiveMode == dev.luiginette.library.ConnectionMode.HIGH_PERFORMANCE) {
-                    session.disconnect()
-                    failure = Failure.NETWORK
-                    image.clear()
-                    return@HighPerformanceSession
+            if (active !== this@Attempt || reconnecting) return@HighPerformanceSession
+            // Initial negotiation happens on the connecting screen. Automatic mode reveals the
+            // already-buffered Standard stream in place; explicit High Performance reports a failure.
+            if (session.state.value.stage != Stage.LIVE) {
+                if (explicitHighPerformance) {
+                    failConnection(pendingHpFailure ?: Failure.HIGH_PERFORMANCE_UNAVAILABLE)
+                } else {
+                    session.showStandard()
                 }
-                reconnecting = true
-                val previous = running
-                transfer.stop()
-                session.disconnect()
-                retry = viewModelScope.launch {
-                    if (withTimeoutOrNull(timing.closeMs) { previous?.join() } == null) previous?.cancel()
-                    foreground.first { it }
-                    if (active === this@Attempt) {
-                        image.clear()
-                        start(computer, 0, standardOnly = true)
-                    }
+                return@HighPerformanceSession
+            }
+            if (explicitHighPerformance) {
+                failConnection(pendingHpFailure ?: Failure.HIGH_PERFORMANCE_UNAVAILABLE)
+                return@HighPerformanceSession
+            }
+            reconnecting = true
+            val previous = running
+            transfer.stop()
+            session.disconnect()
+            retry = viewModelScope.launch {
+                if (withTimeoutOrNull(timing.closeMs) { previous?.join() } == null) previous?.cancel()
+                foreground.first { it }
+                if (active === this@Attempt) {
+                    image.clear()
+                    start(computer, 0, standardOnly = true)
                 }
             }
         }
@@ -426,18 +518,17 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         }
 
         fun closeMedia() {
+            startupJob?.cancel()
+            startupJob = null
+            stateWatch?.cancel()
+            stateWatch = null
             hp.close()
             audioOutput?.close()
             audioOutput = null
             releaseAudioFocus()
         }
-        override fun startHighPerformance(width: Int, height: Int, scale: Int) =
-            hp.start(width, height, scale, matchRemoteDisplays = computer.displayKind == dev.luiginette.library.DisplayKind.REMOTE_DISPLAYS)
-        override fun resizeHighPerformance(width: Int, height: Int, scale: Int) = hp.resize(width, height, scale)
-        override fun stopHighPerformance() {
-            hp.stop()
-            releaseAudioFocus()
-        }
+        override fun resizeHighPerformance(width: Double, height: Double, deviceScale: Double) =
+            hp.resize(width, height, deviceScale)
         override fun hdrEnabled() = hp.hdr
         override fun setHdrEnabled(enabled: Boolean) { hp.hdr = enabled }
         override fun attachVideoSurface(surface: Surface, width: Int, height: Int) = hp.displays[0].attach(surface)
@@ -445,10 +536,6 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override fun attachSecondVideoSurface(surface: Surface, width: Int, height: Int) = hp.displays[1].attach(surface)
         override fun detachSecondVideoSurface(surface: Surface) = hp.displays[1].detach(surface)
         override fun selectDisplay(id: Int?) = session.selectDisplay(id)
-        // Like the reference ladder, automatic means High Performance first, Standard as the
-        // fallback (supporting both Fit This Device and Remote Displays).
-        override fun shouldAutoHighPerformance(): Boolean =
-            !standardOnly && !computer.tunnelEnabled && computer.effectiveMode != dev.luiginette.library.ConnectionMode.STANDARD
         override fun setControlMode(mode: dev.luiginette.session.ControlMode) = session.setControlMode(mode)
         override fun setCurtained(curtained: Boolean, note: String) =
             session.setCurtained(curtained, note.ifEmpty { curtainNote() })
@@ -469,7 +556,6 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             preferences = updated
             updated.save(app)
         }
-        override fun hpScale(): Int = if (computer.prefersRetina) 2 else 1
         override fun audioEnabled(): Boolean = computer.audioEnabled
         override fun isAudioMuted(): Boolean = mutedState
         private fun curtainNote() = app.getString(R.string.curtain_note)
@@ -498,31 +584,17 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             audioOutput?.start()
             audioOutput?.submit(packet.accessUnit, packet.timestamp)
         }
-        override fun mediaState(state: dev.luiginette.session.HighPerformanceController.State) {
+        override fun mediaState(state: HighPerformanceController.State) {
             viewModelScope.launch(Dispatchers.Main) {
                 if (active !== this@Attempt) return@launch
-                // A failed negotiation must never leave the black media surface up with
-                // no way back: drop back to the Standard picture.
-                if (state == dev.luiginette.session.HighPerformanceController.State.FAILED) {
-                    hp.stop()
-                }
-                if (state == dev.luiginette.session.HighPerformanceController.State.STARTED) hp.ready()
-                val message = when (state) {
-                    dev.luiginette.session.HighPerformanceController.State.WAITING_PORTS -> R.string.hp_negotiating
-                    dev.luiginette.session.HighPerformanceController.State.STARTED -> R.string.hp_live
-                    dev.luiginette.session.HighPerformanceController.State.FAILED -> {
-                        val current = session.state.value
-                        when {
-                            current.mediaFailure is dev.luiginette.media.MediaFailure.HeldByAnotherViewer -> R.string.hp_busy
-                            current.mediaBindError == dev.luiginette.session.HighPerformanceController.BindError.PORT_IN_USE -> R.string.hp_port_in_use
-                            current.mediaBindError == dev.luiginette.session.HighPerformanceController.BindError.LOCAL_NETWORK_DENIED -> R.string.hp_local_network_denied
-                            else -> R.string.hp_failed
-                        }
+                when (state) {
+                    HighPerformanceController.State.STARTED -> hp.ready()
+                    HighPerformanceController.State.FAILED -> {
+                        // Classify before stopHighPerformance clears the structured failure fields.
+                        pendingHpFailure = classifyHighPerformanceFailure(session.state.value)
+                        hp.stop()
                     }
-                    else -> null
-                }
-                if (message != null && foreground.value) {
-                    Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+                    else -> Unit
                 }
             }
         }
@@ -546,7 +618,6 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         var prompt by mutableStateOf<Prompt?>(null)
         var failure by mutableStateOf<Failure?>(null)
         var reconnecting by mutableStateOf(false)
-        private var first = true
         private var audioOutput: AudioOutput? = null
 
         var sshFailure by mutableStateOf<String?>(null)
@@ -1198,14 +1269,6 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
 
         override fun frame(frame: DesktopFrame) {
             image.update(frame.width, frame.height, frame.pixels)
-            if (first) {
-                first = false
-                viewModelScope.launch {
-                    if (active === this@Attempt) withContext(Dispatchers.IO) {
-                        markConnected(app, computer.copy(network = null), "STANDARD")
-                    }
-                }
-            }
         }
 
         override fun clipboardContent(content: ClipboardContent?) {

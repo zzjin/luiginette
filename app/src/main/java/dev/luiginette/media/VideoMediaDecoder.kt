@@ -14,12 +14,13 @@ class VideoMediaDecoder(
     hdr: Boolean = false,
     onDecoded: (MediaPicture) -> Unit = {},
     onFailure: () -> Unit = {},
+    onDelivered: () -> Unit = {},
 ) : AutoCloseable {
     private val h264Decoder = if (codec == MediaVideoCodec.H264) {
-        VideoDecoder(width, height, surface, onDecoded, onFailure)
+        VideoDecoder(width, height, surface, onDecoded, onFailure, onDelivered)
     } else null
     private val hevcDecoder = if (codec == MediaVideoCodec.HEVC) {
-        HevcVideoDecoder(width, height, surface, hdr, onDecoded, onFailure)
+        HevcVideoDecoder(width, height, surface, hdr, onDecoded, onFailure, onDelivered)
     } else null
 
     fun submit(picture: MediaPicture): VideoDecoderResult = when (picture) {

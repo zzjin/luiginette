@@ -17,12 +17,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -57,6 +58,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -178,31 +180,38 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         BackHandler { controls.back() }
         SessionBars(controls.fullScreen)
         MaterialTheme(colorScheme = luiginetteDarkColors(), typography = luiginetteTypography()) {
-            var safe by remember { mutableStateOf(IntSize.Zero) }
-            Box(Modifier.fillMaxSize().background(Color.Black)
-                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
-                .onSizeChanged { safe = it }) {
+            var windowSize by remember { mutableStateOf(IntSize.Zero) }
+            Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { windowSize = it }) {
                 Column(Modifier.fillMaxSize().imePadding()) {
                     var available by remember { mutableStateOf(IntSize.Zero) }
                     Box(Modifier.weight(1f).fillMaxSize().onSizeChanged { available = it }) {
-                        // In High Performance the picture comes from the media surface at the
-                        // negotiated size; input must map against that size, not the frozen
-                        // Standard framebuffer, and must stay mounted over the HP surface.
+                        // The picture always fills the whole window content area, including
+                        // under the system bars and display cutout. The keyboard only reduces
+                        // the pannable area; it never changes the frame size or fit scale.
                         val frameSize = if (media)
                             IntSize(options.mediaWidth, options.mediaHeight) else size
-                        val layout = if (safe.width > 0 && available.width == safe.width &&
-                            available.height in 1..safe.height && frameSize != IntSize.Zero
-                        ) Layout(safe.width, safe.height, available.height, frameSize.width, frameSize.height) else null
+                        val layout = if (windowSize.width > 0 && available.width == windowSize.width &&
+                            available.height in 1..windowSize.height && frameSize != IntSize.Zero
+                        ) Layout(windowSize.width, windowSize.height, available.height, frameSize.width, frameSize.height) else null
                         if (active) {
                             val density = LocalDensity.current
                             val main = if (media && layout != null) DisplayArea(Point(0f, 0f), layout, options.mediaLeft, options.mediaTop) else null
                             val second = if (main != null && options.secondMediaWidth > 0 && options.secondMediaHeight > 0) {
-                                val pad = with(density) { 8.dp.roundToPx() }
-                                val scale = minOf((available.width - pad * 2) * 0.38f / options.secondMediaWidth,
-                                    (available.height - pad * 2f) / options.secondMediaHeight)
+                                val barInsets = overlayBarInsets()
+                                val direction = LocalLayoutDirection.current
+                                val safeLeft = barInsets.getLeft(density, direction)
+                                val safeTop = barInsets.getTop(density)
+                                val safeRight = barInsets.getRight(density, direction)
+                                val safeBottom = barInsets.getBottom(density)
+                                val pad = with(density) { 8.dp.toPx() }
+                                val usableWidth = (available.width - safeLeft - safeRight).coerceAtLeast(1)
+                                val usableHeight = (available.height - safeTop - safeBottom).coerceAtLeast(1)
+                                val scale = minOf((usableWidth - pad * 2) * 0.38f / options.secondMediaWidth,
+                                    (usableHeight - pad * 2f) / options.secondMediaHeight).coerceAtLeast(0f)
                                 val w = (options.secondMediaWidth * scale).roundToInt().coerceAtLeast(1)
                                 val h = (options.secondMediaHeight * scale).roundToInt().coerceAtLeast(1)
-                                DisplayArea(Point((available.width - pad - w).toFloat(), pad.toFloat()),
+                                DisplayArea(Point((available.width - safeRight - pad - w).toFloat(),
+                                    (safeTop + pad).toFloat()),
                                     Layout(w, h, h, options.secondMediaWidth, options.secondMediaHeight),
                                     options.secondMediaLeft, options.secondMediaTop)
                             } else null
@@ -222,29 +231,18 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 DisplaySurface(image, input.viewport, Modifier.fillMaxSize())
                             }
                             RemoteDisplay(name, image, input, layout, controls, enabled, main, second)
-                            // Automatic High Performance (saved mode/display choices), once
-                            // per layout generation. The virtual display is sized to this
-                            // device's pane in points, and a negotiation that never reaches
-                            // live media is abandoned after a timeout, back in Standard.
-                            val autoAttempted = remember { mutableStateOf(false) }
-                            // The keyboard covers part of the pane but doesn't resize the virtual desktop.
-                            val pointsW = (safe.width / density.density).toInt()
-                            val pointsH = (safe.height / density.density).toInt()
-                            LaunchedEffect(media, pointsW, pointsH) {
-                                if (media && pointsW > 0 && pointsH > 0) {
-                                    delay(350)
-                                    actions.resizeHighPerformance(pointsW, pointsH, actions.hpScale())
-                                }
+                            val statusTop = WindowInsets.statusBars.getTop(density)
+                            if (!controls.fullScreen && statusTop > 0) {
+                                StatusBarScrim(statusTop)
                             }
-                            LaunchedEffect(options.generation, options.canHighPerformance, options.highPerformance, layout) {
-                                if (!autoAttempted.value && layout != null && options.canHighPerformance &&
-                                    !options.highPerformance && actions.shouldAutoHighPerformance()
-                                ) {
-                                    autoAttempted.value = true
-                                    // The connection layer owns the timeout and fallback.
-                                    runCatching {
-                                        actions.startHighPerformance(pointsW, pointsH, actions.hpScale())
-                                    }
+                            // The keyboard covers part of the pane but doesn't resize the virtual desktop.
+                            val deviceScale = density.density.toDouble().takeIf { it > 0.0 } ?: 1.0
+                            val pointsW = windowSize.width.toDouble() / deviceScale
+                            val pointsH = windowSize.height.toDouble() / deviceScale
+                            LaunchedEffect(media, pointsW, pointsH, controls.keyboard, imeVisible) {
+                                if (media && !controls.keyboard && !imeVisible && pointsW > 0 && pointsH > 0) {
+                                    delay(350)
+                                    actions.resizeHighPerformance(pointsW, pointsH, deviceScale)
                                 }
                             }
                             LaunchedEffect(actions.dragPendingNames, enabled) {
@@ -267,9 +265,11 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 else -> null
                             }
                             if (status != null) {
-                                Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).testTag("session-status")
-                                    .semantics { liveRegion = LiveRegionMode.Polite }, shape = CircleShape, color = Chrome) {
-                                    Text(stringResource(status), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                                Box(Modifier.fillMaxSize().windowInsetsPadding(overlaySafeInsets())) {
+                                    Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).testTag("session-status")
+                                        .semantics { liveRegion = LiveRegionMode.Polite }, shape = CircleShape, color = Chrome) {
+                                        Text(stringResource(status), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                                    }
                                 }
                             }
                             ControlStrip(
@@ -278,8 +278,6 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 actions,
                                 readOnly,
                                 enabled,
-                                pointsW = pointsW,
-                                pointsH = pointsH,
                                 pickFolder = { folderPicker.launch(null) },
                                 pickFile = { picker.launch(arrayOf("*/*")) },
                             )
@@ -295,6 +293,21 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
             }
         }
     }
+}
+
+@Composable
+private fun StatusBarScrim(heightPx: Int) {
+    val density = LocalDensity.current
+    val extent = with(density) { (heightPx + 16.dp.toPx()).toDp() }
+    Box(
+        Modifier.fillMaxWidth().height(extent).background(
+            Brush.verticalGradient(
+                0f to Color.Black.copy(alpha = 0.58f),
+                0.55f to Color.Black.copy(alpha = 0.45f),
+                1f to Color.Transparent,
+            ),
+        ),
+    )
 }
 
 @Composable
@@ -385,7 +398,7 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
         val bitmap = remember(preview) {
             preview?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
         }
-        AlertDialog(
+        SafeAlertDialog(
             onDismissRequest = { actions.dismissRemoteDrag() },
             title = { Text(stringResource(R.string.drag_offer_title)) },
             text = {
@@ -410,7 +423,7 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
         )
     }
     when (controls.panel) {
-        Panel.Disconnect -> AlertDialog(
+        Panel.Disconnect -> SafeAlertDialog(
             onDismissRequest = close,
             title = { Text(stringResource(R.string.desk_confirm, name)) },
             confirmButton = {
@@ -422,7 +435,7 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                 TextButton(onClick = close, modifier = Modifier.testTag("cancel-disconnect")) { Text(stringResource(R.string.desk_cancel)) }
             },
         )
-        Panel.Details -> AlertDialog(
+        Panel.Details -> SafeAlertDialog(
             onDismissRequest = close,
             title = { Text(stringResource(R.string.desk_details)) },
             text = {
@@ -482,7 +495,7 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                 TextButton(onClick = close, modifier = Modifier.testTag("close-session-details")) { Text(stringResource(R.string.desk_done)) }
             },
         )
-        Panel.Shortcuts -> AlertDialog(
+        Panel.Shortcuts -> SafeAlertDialog(
             onDismissRequest = close,
             title = { Text(stringResource(R.string.shortcuts)) },
             text = {
@@ -519,7 +532,7 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
         Panel.Curtain -> {
             val defaultNote = stringResource(R.string.curtain_note)
             var note by remember { mutableStateOf(defaultNote) }
-            AlertDialog(
+            SafeAlertDialog(
                 onDismissRequest = close,
                 title = { Text(stringResource(R.string.curtain_raise_title)) },
                 text = {

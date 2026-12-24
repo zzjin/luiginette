@@ -13,4 +13,13 @@ data class MediaStatistics(
     /** Fraction of packets lost in the last second, 0..1. */
     val packetLoss: Double = 0.0,
     val videoCodec: String? = null,
+    /** Packets the Mac sent on this stream so far, going by their numbering. */
+    val totalExpectedPackets: Long = 0,
+    val totalReceivedPackets: Long = 0,
+    /** Whole keyframes assembled on this stream so far. */
+    val keyframes: Int = 0,
+    /** Monotonic clock values for Swift's media-start, media-silence and media-repair checks. */
+    val streamStartedAtNanos: Long? = null,
+    val lastAuthenticPacketNanos: Long? = null,
+    val waitingForRestartSinceNanos: Long? = null,
 )

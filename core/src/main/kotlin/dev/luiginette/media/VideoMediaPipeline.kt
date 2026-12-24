@@ -30,6 +30,10 @@ class VideoMediaPipeline(
     private var restartPoint = 0L
     private var lastRequest: Long? = null
     private var lastAuthenticMedia: Long? = null
+    private var lastAuthenticPacketNanos: Long? = null
+    private var streamStartedAtNanos: Long? = null
+    private var waitingForRestartSinceNanos: Long? = null
+    private var keyframes = 0
     private var rejectedSinceAuthentic = 0
     private var lastJumpRecovery: Long? = null
     private val pending = ArrayDeque<WeakReference<MediaPicture>>()
@@ -106,6 +110,10 @@ class VideoMediaPipeline(
             retired.clear()
             pending.clear()
             lastAuthenticMedia = null
+            lastAuthenticPacketNanos = null
+            streamStartedAtNanos = null
+            waitingForRestartSinceNanos = null
+            keyframes = 0
             rejectedSinceAuthentic = 0
             lastJumpRecovery = null
             bytesSinceStats = 0
@@ -143,7 +151,9 @@ class VideoMediaPipeline(
             pending.clear()
             h264.requireKeyframe()
             hevc.requireKeyframe()
-            requestIfWaiting(System.nanoTime())
+            val now = System.nanoTime()
+            if (waitingForRestartSinceNanos == null) waitingForRestartSinceNanos = now
+            requestIfWaiting(now)
         }
     }
 
@@ -164,6 +174,9 @@ class VideoMediaPipeline(
             hevc = HevcDepacketizer()
             pending.clear()
             restartPoint = arrival
+            streamStartedAtNanos = arrival
+            waitingForRestartSinceNanos = arrival
+            keyframes = 0
             lastRequest = null
             lastOrderedSequence = null
             rate = RateFeedback(arrival)
@@ -182,6 +195,7 @@ class VideoMediaPipeline(
             pending.clear()
         }
         lastAuthenticMedia = arrival
+        lastAuthenticPacketNanos = arrival
         rejectedSinceAuthentic = 0
         receivedCount++
         bytesSinceStats += size
@@ -218,14 +232,19 @@ class VideoMediaPipeline(
                 }
             }
             if (assembled == null) {
+                if (waitingForRestartSinceNanos == null) waitingForRestartSinceNanos = System.nanoTime()
                 requestIfWaiting(System.nanoTime())
             } else {
                 picturesSinceStats++
+                waitingForRestartSinceNanos = null
                 lastRequest = null
                 if (assembled.isKeyframe || assembled.isRefresh) {
                     restartPoint = System.nanoTime()
                     pending.clear()
-                    if (assembled.isKeyframe) hevc.acceptsRefresh = false
+                    if (assembled.isKeyframe) {
+                        keyframes++
+                        hevc.acceptsRefresh = false
+                    }
                 }
                 // Register before the callback: output may arrive synchronously. Don't retain
                 // encoded video if the consumer discards it without reporting an output.
@@ -251,6 +270,7 @@ class VideoMediaPipeline(
 
     private fun receiveRtcp(packet: ByteArray) {
         if (packet.size < 16 || packet[1].toInt() and 0xff != 200) return
+        lastAuthenticPacketNanos = System.nanoTime()
         val report = ByteBuffer.wrap(packet)
         if (report.getInt(4).toUInt().toLong() != source) return
         lastSenderReportMiddle = report.getInt(10)
@@ -292,7 +312,8 @@ class VideoMediaPipeline(
     private fun reportInterval(now: Long): MediaStatistics {
         val expected = tracker.expected.toLong()
         val interval = expected - expectedAtLastReport
-        val lost = (interval - (receivedCount - receivedAtLastReport)).coerceAtLeast(0)
+        val receivedInterval = receivedCount - receivedAtLastReport
+        val lost = (interval - receivedInterval).coerceAtLeast(0)
         val loss = if (interval > 0) lost.toDouble() / interval else 0.0
         expectedAtLastReport = expected
         receivedAtLastReport = receivedCount
@@ -318,6 +339,12 @@ class VideoMediaPipeline(
             bitrateBitsPerSecond = bytesSinceStats * 8.0,
             packetLoss = loss.coerceIn(0.0, 1.0),
             videoCodec = if (activeCodec == MediaVideoCodec.HEVC) "hevc" else "h264",
+            totalExpectedPackets = expected,
+            totalReceivedPackets = receivedCount,
+            keyframes = keyframes,
+            streamStartedAtNanos = streamStartedAtNanos,
+            lastAuthenticPacketNanos = lastAuthenticPacketNanos,
+            waitingForRestartSinceNanos = waitingForRestartSinceNanos,
         )
         bytesSinceStats = 0
         picturesSinceStats = 0

@@ -3,15 +3,20 @@
 
 package dev.luiginette
 
+import android.os.Looper
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.lifecycle.ViewModelProvider
 import dev.luiginette.library.ComputerStore
+import dev.luiginette.media.HevcPicture
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -26,6 +31,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -43,7 +49,17 @@ class LibraryTest {
     }
 
     private fun waitFor(tag: String) {
-        app.waitUntil(10_000) { app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty() }
+        app.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun waitForText(text: String) {
+        app.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            app.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     @Config(sdk = [36, 37])
@@ -65,7 +81,7 @@ class LibraryTest {
             app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
             app.onNodeWithTag("save-computer").performClick()
             waitFor("computer-library")
-            app.waitUntil(5000) { app.onAllNodes(hasText("Test desktop")).fetchSemanticsNodes().isNotEmpty() }
+            waitForText("Test desktop")
             app.onNodeWithText("Test desktop").performClick()
             waitFor("login-account")
             app.onNodeWithTag("login-account").performTextInput("dev")
@@ -117,7 +133,7 @@ class LibraryTest {
             app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
             app.onNodeWithTag("save-computer").performClick()
             waitFor("computer-library")
-            app.waitUntil(5000) { app.onAllNodes(hasText("HP desktop")).fetchSemanticsNodes().isNotEmpty() }
+            waitForText("HP desktop")
             app.onNodeWithText("HP desktop").performClick()
             waitFor("login-account")
             app.onNodeWithTag("login-account").performTextInput("dev")
@@ -125,10 +141,34 @@ class LibraryTest {
             app.onNodeWithTag("login-submit").performClick()
             waitFor("session-ask")
             app.onNodeWithTag("session-ask").performClick()
-            waitFor("remote-display")
-            // High Performance is attempted automatically; the media surface appears once live.
+            val model = ViewModelProvider(app.activity)[ConnectionModel::class.java]
+            app.waitUntil(10_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                model.active?.session?.mediaAnswered() == true
+            }
+            // Until the first High Performance picture decodes, the connecting screen stays up.
+            // The desktop surface stays mounted behind it so the decoder can produce that frame,
+            // but its controls and semantics are hidden until the session is live.
+            app.onAllNodesWithTag("starting-high-performance").assertCountEquals(1)
+            app.onAllNodes(hasTestTag("remote-display")).assertCountEquals(0)
+            app.onAllNodes(hasTestTag("high-performance-surface")).assertCountEquals(0)
+            app.runOnIdle {
+                model.active!!.session.decoded(
+                    0,
+                    HevcPicture(
+                        nalUnits = emptyList(),
+                        timestamp = 1L,
+                        ssrc = 1L,
+                        isKeyframe = true,
+                        isRefresh = false,
+                        wantsAcknowledgement = false,
+                    ),
+                )
+            }
             waitFor("high-performance-surface")
+            app.onAllNodesWithTag("starting-high-performance").assertCountEquals(0)
             app.onNodeWithTag("more-menu").performClick()
+            app.onAllNodesWithTag("toggle-high-performance").assertCountEquals(0)
             app.onNodeWithTag("disconnect").performScrollTo().performClick()
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
@@ -148,7 +188,7 @@ class LibraryTest {
         app.onNodeWithTag("save-computer").assertIsEnabled()
         app.onNodeWithTag("save-computer").performClick()
         waitFor("computer-library")
-        app.waitUntil(5000) { app.onAllNodes(hasText("Tunnel test")).fetchSemanticsNodes().isNotEmpty() }
+        waitForText("Tunnel test")
         app.onNodeWithText("Tunnel test").performClick()
         waitFor("login-account")
         app.onNodeWithTag("login-account").performTextInput("dev")

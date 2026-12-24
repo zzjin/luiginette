@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.luiginette.desktop.overlaySafeInsets
 
 /** Wide, height-bounded dialog for settings and the session files panel. */
 @Composable
@@ -48,7 +49,7 @@ internal fun AppDialog(
                     .pointerInput(Unit) { detectTapGestures { onDismiss() } },
             )
             BoxWithConstraints(
-                Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),
+                Modifier.fillMaxSize().windowInsetsPadding(overlaySafeInsets()).padding(12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(

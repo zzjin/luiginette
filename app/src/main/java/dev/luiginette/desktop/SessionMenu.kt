@@ -79,8 +79,6 @@ internal fun MoreMenu(
     enabled: Boolean,
     readOnly: Boolean,
     slots: Int,
-    pointsW: Int,
-    pointsH: Int,
     pickFile: () -> Unit,
     pickFolder: () -> Unit,
 ) {
@@ -105,6 +103,7 @@ internal fun MoreMenu(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)) },
+        contentWindowInsets = { overlaySafeInsets() },
     ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -122,22 +121,6 @@ internal fun MoreMenu(
             }
             if (slots < (if (readOnly) 2 else 3)) {
                 display += MenuEntry("scale-to-fit", stringResource(R.string.desk_fit)) { input.setZoom(Zoom.Fit) }
-            }
-            if (options.canHighPerformance) {
-                display += MenuEntry(
-                    "toggle-high-performance",
-                    stringResource(if (options.highPerformance) R.string.standard_mode else R.string.high_performance),
-                    selected = options.highPerformance,
-                ) {
-                    if (options.highPerformance) actions.stopHighPerformance()
-                    else if (pointsW > 0 && pointsH > 0) {
-                        actions.startHighPerformance(pointsW, pointsH, actions.hpScale())
-                    } else {
-                        input.viewport.value?.layout?.let { layout ->
-                            actions.startHighPerformance(layout.frameWidth / 2, layout.frameHeight / 2, actions.hpScale())
-                        }
-                    }
-                }
             }
             if (options.highPerformance && actions.audioEnabled()) {
                 display += MenuEntry("mute-sound", stringResource(R.string.mute_sound), selected = actions.isAudioMuted()) {

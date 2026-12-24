@@ -6,8 +6,10 @@ package dev.luiginette
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import dev.luiginette.interaction.VirtualDisplaySizer
 import dev.luiginette.library.Computer
 import dev.luiginette.media.HevcCapability
+import dev.luiginette.media.MediaNegotiation
 import dev.luiginette.media.MediaVideoCodec
 import dev.luiginette.session.HighPerformanceController.State
 import dev.luiginette.session.StandardSession
@@ -24,14 +26,17 @@ internal class HighPerformanceSession(
     private val session: StandardSession,
     private val fallback: () -> Unit,
 ) {
-    private data class Size(val width: Int, val height: Int, val scale: Int)
+    internal data class Pane(val width: Double, val height: Double, val deviceScale: Double)
+
     val displays = List(2) {
         MediaPlayback(scope, session, it) { hdrFailure ->
             recover(codecFailure = true, hdrFailure = hdrFailure)
         }
     }
-    private var current: Size? = null
-    private var pending: Size? = null
+    private var current: Pane? = null
+    private var pending: Pane? = null
+    private var appliedRequest: MediaNegotiation.DisplayRequest? = null
+    private var activeLegs = 1
     private var watch: Job? = null
     private var codec = MediaVideoCodec.H264
     private var profile = 7
@@ -48,22 +53,76 @@ internal class HighPerformanceSession(
             current?.let { reconfigure(pending ?: it) }
         }
 
-    fun start(width: Int, height: Int, scale: Int, matchRemoteDisplays: Boolean = false): Boolean {
+    private fun wantsHdr(): Boolean =
+        hdr && profile == 7 && codec == MediaVideoCodec.HEVC && HevcCapability.decodesHevc444TenBit()
+
+    private fun fittedRequest(pane: Pane): MediaNegotiation.DisplayRequest? {
+        val proposal = VirtualDisplaySizer.proposal(
+            paneWidth = pane.width,
+            paneHeight = pane.height,
+            deviceScale = pane.deviceScale,
+            limits = session.displayLimits(),
+            prefersRetina = computer.prefersRetina,
+        ) ?: return null
+        return MediaNegotiation.fitRequest(proposal.request.copy(hdr = wantsHdr()), profile)
+    }
+
+    fun start(
+        paneWidth: Double,
+        paneHeight: Double,
+        deviceScale: Double,
+        matchRemoteDisplays: Boolean = false,
+    ): Boolean {
         if (computer.tunnelEnabled || current != null || !session.state.value.canHighPerformance) return false
+        val pane = Pane(paneWidth, paneHeight, deviceScale)
+        if (!matchRemoteDisplays && VirtualDisplaySizer.proposal(
+                paneWidth = pane.width,
+                paneHeight = pane.height,
+                deviceScale = pane.deviceScale,
+                limits = session.displayLimits(),
+                prefersRetina = computer.prefersRetina,
+            ) == null
+        ) return false
         usePhysicalDisplays = matchRemoteDisplays
         triedOpening = false
+        activeLegs = 1
         val connectivity = app.getSystemService(ConnectivityManager::class.java)
         val caps = connectivity?.getNetworkCapabilities(computer.network ?: connectivity.activeNetwork)
         profile = if (caps != null && (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))) 5 else 7
         codec = if (HevcCapability.decodesHevc444()) MediaVideoCodec.HEVC else MediaVideoCodec.H264
-        return offer(Size(width, height, scale), useOpening = false)
+        return offer(pane, useOpening = false)
     }
 
-    fun resize(width: Int, height: Int, scale: Int) {
-        if (usePhysicalDisplays) return
-        val size = Size(width, height, scale)
-        if (current != null && size != (pending ?: current)) reconfigure(size)
+    fun resize(paneWidth: Double, paneHeight: Double, deviceScale: Double) {
+        if (usePhysicalDisplays || current == null) return
+        val pane = Pane(paneWidth, paneHeight, deviceScale)
+        val nextFit = fittedRequest(pane) ?: return
+        val currentApplied = appliedRequest
+        val state = session.state.value
+        val closeToApplied = currentApplied != null && VirtualDisplaySizer.isCloseEnough(
+            wanted = nextFit,
+            currentPixelWidth = currentApplied.width * currentApplied.scale,
+            currentPixelHeight = currentApplied.height * currentApplied.scale,
+            currentScale = currentApplied.scale,
+            currentHdr = currentApplied.hdr,
+        )
+        val closeToActive = currentApplied != null &&
+            state.mediaState == State.STARTED &&
+            state.mediaWidth > 0 && state.mediaHeight > 0 &&
+            VirtualDisplaySizer.isCloseEnough(
+                wanted = nextFit,
+                currentPixelWidth = state.mediaWidth,
+                currentPixelHeight = state.mediaHeight,
+                currentScale = currentApplied.scale,
+                currentHdr = currentApplied.hdr,
+            )
+        if (closeToApplied || closeToActive) {
+            // Returning to the in-flight or active display's size cancels any queued follow-up.
+            pending = null
+            return
+        }
+        reconfigure(pane)
     }
 
     fun setVisible(visible: Boolean) {
@@ -81,42 +140,57 @@ internal class HighPerformanceSession(
 
     /** Asks for the session's virtual displays again (e.g. after user switch or >1 s in background). */
     fun reassert() {
-        val size = current ?: return
+        val pane = current ?: return
         val state = session.state.value
         if (!state.highPerformance || state.mediaState != State.STARTED) return
-        offer(pending ?: size, useOpening = false)
+        offer(pending ?: pane, useOpening = false)
     }
 
-    private fun reconfigure(size: Size) {
-        if (session.state.value.mediaState == State.STARTED) offer(size, useOpening = false) else pending = size
+    private fun reconfigure(pane: Pane) {
+        if (session.state.value.mediaState == State.STARTED) offer(pane, useOpening = false) else pending = pane
     }
 
     fun ready() {
         if (session.state.value.mediaState == State.STARTED) pending?.let { offer(it, useOpening = false) }
     }
 
-    private fun offer(size: Size, useOpening: Boolean): Boolean {
+    private fun offer(pane: Pane, useOpening: Boolean): Boolean {
         watch?.cancel()
-        if (current != null) session.stopHighPerformance(restoreStandard = false)
-        pending = null
-        current = size
-        val wantsHdr = hdr && profile == 7 && codec == MediaVideoCodec.HEVC && HevcCapability.decodesHevc444TenBit()
-        displays.forEach { it.begin(wantsHdr) }
-        val legLimit = if (computer.secondaryDisplay) 2 else 1
-        val explicit = when {
-            useOpening -> listOf(
-                dev.luiginette.media.MediaNegotiation.DisplayRequest(1920, 1080, 2, hdr = false),
-            )
-            usePhysicalDisplays -> session.physicalDisplayRequests(legLimit, hdr = wantsHdr).ifEmpty { null }
-            else -> null
+        val isRestart = current != null
+        val maxDisplays = session.displayLimits().maximumVirtualDisplays.coerceAtLeast(1)
+        val legLimit = minOf(if (computer.secondaryDisplay) 2 else 1, maxDisplays)
+        val wantsHdr = wantsHdr()
+        val explicit: List<MediaNegotiation.DisplayRequest> = when {
+            useOpening -> List(activeLegs.coerceIn(1, legLimit)) {
+                MediaNegotiation.DisplayRequest(1920, 1080, scale = 2, hdr = false)
+            }
+            usePhysicalDisplays -> session.physicalDisplayRequests(legLimit, hdr = wantsHdr).ifEmpty {
+                // Match Marionette ARDEngine.physicalLayoutArrived(nil): 1440 × 900 pt @2x fallback.
+                listOf(MediaNegotiation.DisplayRequest(1440, 900, scale = 2, hdr = wantsHdr))
+            }
+            else -> {
+                val fitted = fittedRequest(pane) ?: run {
+                    close()
+                    return false
+                }
+                List(legLimit) { fitted }
+            }
         }
+        if (isRestart) session.stopHighPerformance(restoreStandard = false)
+        pending = null
+        current = pane
+        activeLegs = explicit.size
+        val primary = MediaNegotiation.fitRequest(explicit.first(), profile)
+        appliedRequest = primary
+        val effectiveHdr = wantsHdr && !useOpening
+        displays.forEach { it.begin(effectiveHdr) }
         val started = session.startHighPerformance(
-            windowWidth = size.width,
-            windowHeight = size.height,
-            scale = size.scale,
+            windowWidth = primary.width,
+            windowHeight = primary.height,
+            scale = primary.scale,
             codec = codec,
-            hdr = wantsHdr,
-            legs = legLimit,
+            hdr = effectiveHdr,
+            legs = explicit.size,
             audio = computer.audioEnabled,
             bandwidthProfile = profile,
             dynamic = !useOpening,
@@ -126,31 +200,101 @@ internal class HighPerformanceSession(
             close()
             return false
         }
+        val watchStarted = System.nanoTime()
         watch = scope.launch {
-            var badSeconds = 0
-            var waiting = 0
-            val waitLimit = if (useOpening) 12 else 8
+            var answeredAt = 0L
+            var lossWindowStart = 0L
+            var lossWindowExpected = 0L
+            var lossWindowReceived = 0L
+            var lossyWindows = 0
             while (true) {
-                delay(1_000)
+                delay(250)
                 val state = session.state.value
                 if (!state.highPerformance) break
+                val now = System.nanoTime()
                 if (state.mediaState != State.STARTED) {
-                    if (++waiting >= waitLimit) {
-                        if (!triedOpening && !useOpening && !session.mediaAnswered()) {
-                            triedOpening = true
-                            offer(size, useOpening = true)
-                        } else {
-                            recover(codecFailure = false, hdrFailure = false)
+                    if (session.mediaAnswered() && answeredAt == 0L) answeredAt = now
+                    val stats = state.statistics
+                    if (answeredAt != 0L && now - answeredAt >= MEDIA_ARRIVAL_LIMIT_NANOS) {
+                        val lastHeard = stats?.lastAuthenticPacketNanos
+                        if (lastHeard == null || lastHeard <= answeredAt) {
+                            // Swift startupFailure: nothing arrived after the answer; media is blocked.
+                            stop()
+                            return@launch
                         }
-                        break
+                    }
+                    val streamStarted = stats?.streamStartedAtNanos
+                    if (streamStarted != null) {
+                        val expected = stats.totalExpectedPackets
+                        val received = stats.totalReceivedPackets
+                        val lost = (expected - received).coerceAtLeast(0)
+                        val starved = stats.keyframes == 0 && expected > 0 && lost * 10 >= expected
+                        if (now - streamStarted >= MEDIA_START_TIMEOUT_NANOS && starved) {
+                            if (stepDown()) {
+                                if (!offer(pane, useOpening = false)) fallback()
+                            } else {
+                                stop()
+                            }
+                            return@launch
+                        }
+                    }
+                    if (!session.mediaAnswered()) {
+                        val waitLimit = if (useOpening) 12_000_000_000L else 8_000_000_000L
+                        if (now - watchStarted >= waitLimit) {
+                            if (!triedOpening && !useOpening) {
+                                triedOpening = true
+                                if (!offer(pane, useOpening = true)) fallback()
+                            } else {
+                                stop()
+                            }
+                            return@launch
+                        }
                     }
                 } else {
                     val stats = state.statistics
-                    badSeconds = if (stats != null && stats.packetLoss > 0.05 && stats.framesPerSecond < 1 &&
-                        stats.bitrateBitsPerSecond > 0) badSeconds + 1 else 0
-                    if (badSeconds >= 4) {
-                        recover(codecFailure = false, hdrFailure = false)
-                        break
+                    if (stats == null) continue
+                    val lastHeard = maxOf(stats.lastAuthenticPacketNanos ?: watchStarted, watchStarted)
+                    val waiting = stats.waitingForRestartSinceNanos
+                    val silent = now - lastHeard >= MEDIA_SILENCE_NANOS
+                    val unrepaired = waiting != null &&
+                        now - maxOf(waiting, watchStarted) >= MEDIA_REPAIR_NANOS
+                    if (silent || unrepaired) {
+                        // Swift checkMediaHealth: the first stall restarts the stream on the same
+                        // connection; another within the memory window ends this attempt.
+                        if (lastStallRestartNanos == 0L || now - lastStallRestartNanos >= STALL_MEMORY_NANOS) {
+                            lastStallRestartNanos = now
+                            session.markStreamRestartedForStall()
+                            if (!offer(pane, useOpening = false)) fallback()
+                        } else {
+                            stop()
+                        }
+                        return@launch
+                    }
+                    if (lossWindowStart == 0L) {
+                        lossWindowStart = now
+                        lossWindowExpected = stats.totalExpectedPackets
+                        lossWindowReceived = stats.totalReceivedPackets
+                    } else if (now - lossWindowStart >= LOSS_WINDOW_NANOS) {
+                        val expected = stats.totalExpectedPackets - lossWindowExpected
+                        val received = stats.totalReceivedPackets - lossWindowReceived
+                        lossWindowStart = now
+                        lossWindowExpected = stats.totalExpectedPackets
+                        lossWindowReceived = stats.totalReceivedPackets
+                        val lost = (expected - received).coerceAtLeast(0)
+                        lossyWindows = if (expected >= LOSS_WINDOW_PACKETS && lost * 5 >= expected) {
+                            lossyWindows + 1
+                        } else {
+                            0
+                        }
+                        if (lossyWindows >= 2) {
+                            lossyWindows = 0
+                            if (stepDown()) {
+                                if (!offer(pane, useOpening = false)) fallback()
+                            } else {
+                                stop()
+                            }
+                            return@launch
+                        }
                     }
                 }
             }
@@ -158,8 +302,16 @@ internal class HighPerformanceSession(
         return true
     }
 
+    /** Swift ARDEngine.stepDown(): full profile to constrained, giving up HDR with it. */
+    private fun stepDown(): Boolean {
+        if (profile != 7) return false
+        profile = 5
+        hdrValue = false
+        return true
+    }
+
     private fun recover(codecFailure: Boolean, hdrFailure: Boolean) {
-        val size = current ?: return
+        val pane = current ?: return
         if (!session.mediaAnswered()) {
             stop()
             return
@@ -169,7 +321,7 @@ internal class HighPerformanceSession(
             // Match Swift: restart the stream once on the same connection before stepping down.
             lastStallRestartNanos = now
             session.markStreamRestartedForStall()
-            if (!offer(pending ?: size, useOpening = false)) fallback()
+            if (!offer(pending ?: pane, useOpening = false)) fallback()
             return
         }
         when {
@@ -180,7 +332,7 @@ internal class HighPerformanceSession(
             codec == MediaVideoCodec.HEVC -> codec = MediaVideoCodec.H264
             else -> { stop(); return }
         }
-        if (!offer(pending ?: size, useOpening = false)) fallback()
+        if (!offer(pending ?: pane, useOpening = false)) fallback()
     }
 
     fun stop() {
@@ -194,12 +346,20 @@ internal class HighPerformanceSession(
         watch?.cancel()
         current = null
         pending = null
+        appliedRequest = null
+        activeLegs = 1
         backgroundedAtNanos = null
         displays.forEach { it.stop() }
     }
 
     private companion object {
         const val RESUME_RESTART_NANOS = 1_000_000_000L
+        const val MEDIA_ARRIVAL_LIMIT_NANOS = 3_000_000_000L
+        const val MEDIA_START_TIMEOUT_NANOS = 6_000_000_000L
+        const val MEDIA_SILENCE_NANOS = 8_000_000_000L
+        const val MEDIA_REPAIR_NANOS = 15_000_000_000L
+        const val LOSS_WINDOW_NANOS = 5_000_000_000L
+        const val LOSS_WINDOW_PACKETS = 200L
         const val STALL_MEMORY_NANOS = 60_000_000_000L
     }
 }

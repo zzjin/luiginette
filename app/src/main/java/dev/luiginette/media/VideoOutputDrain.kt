@@ -13,6 +13,7 @@ internal class VideoOutputDrain(
     private val onDecoded: (MediaPicture) -> Unit,
     private val recover: () -> Unit,
     private val onFailure: () -> Unit,
+    private val onDelivered: () -> Unit = {},
 ) {
     private var worker: Thread? = null
     private val pending = LinkedHashMap<Long, MediaPicture>()
@@ -41,10 +42,12 @@ internal class VideoOutputDrain(
             while (true) {
                 var delay = 0L
                 var failed = false
+                var sawOutput = false
                 val picture = synchronized(owner) {
                     if (worker !== Thread.currentThread()) return@thread
                     try {
                         val output = poll()
+                        sawOutput = output != null
                         if (output == null) delay = if (pending.isEmpty()) 50_000_000L else 2_000_000L
                         output?.timestampUs?.let(pending::remove)
                     } catch (_: RuntimeException) {
@@ -59,6 +62,7 @@ internal class VideoOutputDrain(
                     onFailure()
                     return@thread
                 }
+                if (sawOutput) onDelivered()
                 if (picture != null) onDecoded(picture)
                 if (delay != 0L) LockSupport.parkNanos(delay)
             }

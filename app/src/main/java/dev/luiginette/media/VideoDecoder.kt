@@ -76,8 +76,9 @@ class VideoDecoder(
     private val surface: Surface,
     onDecoded: (MediaPicture) -> Unit = {},
     onFailure: () -> Unit = {},
+    onDelivered: () -> Unit = {},
 ) : AutoCloseable {
-    private val output = VideoOutputDrain(this, onDecoded, ::reset, onFailure)
+    private val output = VideoOutputDrain(this, onDecoded, ::reset, onFailure, onDelivered)
     private var codec: MediaCodec? = null
     private var configuredSps: ByteArray? = null
     private var configuredPps: ByteArray? = null

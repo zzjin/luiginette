@@ -4,6 +4,7 @@
 package dev.luiginette.session
 
 import dev.luiginette.display.DesktopFrame
+import dev.luiginette.media.HevcPicture
 import java.io.DataInputStream
 import java.io.EOFException
 import java.net.InetAddress
@@ -16,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -46,10 +48,11 @@ class SessionTest {
         }
     }
 
-    private fun loopback(
-        viewer: Viewer = Viewer(),
+    private fun runLoopback(
+        observer: SessionObserver,
         server: suspend (Socket) -> Unit,
-        client: suspend (StandardSession, Viewer, CompletableDeferred<Failure?>) -> Unit,
+        timing: Timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0),
+        client: suspend (StandardSession, CompletableDeferred<Failure?>) -> Unit,
     ) = runBlocking {
         withTimeout(10_000) {
             ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
@@ -61,7 +64,7 @@ class SessionTest {
                             server(socket)
                         }
                     }
-                    val session = StandardSession(viewer, timing = Timing(inputGraceMs = 0))
+                    val session = StandardSession(observer, timing = timing)
                     val end = CompletableDeferred<Failure?>()
                     val job = async {
                         try {
@@ -72,7 +75,7 @@ class SessionTest {
                         }
                     }
                     try {
-                        client(session, viewer, end)
+                        client(session, end)
                         peer.await()
                     } finally {
                         job.cancelAndJoin()
@@ -82,10 +85,16 @@ class SessionTest {
         }
     }
 
+    private fun loopback(
+        viewer: Viewer = Viewer(),
+        server: suspend (Socket) -> Unit,
+        client: suspend (StandardSession, Viewer, CompletableDeferred<Failure?>) -> Unit,
+    ) = runLoopback(viewer, server) { session, end -> client(session, viewer, end) }
+
     @Test fun highPerformanceOfferWaitsForTheLayoutAndUsesItsSize() {
         val offerSeen = CompletableDeferred<Unit>()
         loopback(server = { socket ->
-            val peer = ScriptedMac()
+            val peer = ScriptedMac(highPerformance = true)
             peer.handshake(socket)
             peer.sendFrame()
             // Wait for the viewer's display configuration before announcing ports.
@@ -107,6 +116,169 @@ class SessionTest {
             assertEquals(HighPerformanceController.State.OFFER_SENT, session.state.value.mediaState)
             session.disconnect()
             assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun automaticHighPerformanceHoldsStandardFramesUntilMediaIsReady() {
+        var frames = 0
+        val viewer = object : SessionObserver {
+            override suspend fun login() = Login("dev", "test-only".toCharArray())
+            override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+            override fun modePreference() = ModePreference.AUTOMATIC
+            override fun frame(frame: DesktopFrame) { frames++ }
+        }
+        val offerSeen = CompletableDeferred<Unit>()
+        runLoopback(viewer, server = { socket ->
+            val peer = ScriptedMac(highPerformance = true)
+            peer.handshake(socket)
+            peer.sendFrame()
+            peer.nextMessage(0x1d)
+            peer.sendMediaPorts(audio = 61_020, video = 61_021)
+            peer.sendLayout(400, 300)
+            peer.sendRawPixel()
+            peer.readMediaOffer()
+            peer.sendMediaAnswer(videoLegs = 1)
+            offerSeen.complete(Unit)
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }) { session, end ->
+            withTimeout(5_000) {
+                while (frames == 0 || !session.state.value.canHighPerformance) delay(10)
+            }
+            // The Standard frame arrived but stays hidden behind the connecting screen.
+            assertEquals(Stage.PREPARING, session.state.value.stage)
+            assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
+            assertEquals(Stage.STARTING_MEDIA, session.state.value.stage)
+            withTimeout(5_000) { offerSeen.await() }
+            assertEquals(Stage.STARTING_MEDIA, session.state.value.stage)
+            session.decoded(
+                0,
+                HevcPicture(
+                    nalUnits = emptyList(),
+                    timestamp = 1L,
+                    ssrc = 1L,
+                    isKeyframe = true,
+                    isRefresh = false,
+                    wantsAcknowledgement = false,
+                ),
+            )
+            withTimeout(5_000) {
+                session.state.first { it.stage == Stage.LIVE && it.mediaState == HighPerformanceController.State.STARTED }
+            }
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun highPerformanceFirstPictureSatisfiesTheInitialDeadline() {
+        val viewer = object : SessionObserver {
+            override suspend fun login() = Login("dev", "test-only".toCharArray())
+            override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+            override fun modePreference() = ModePreference.AUTOMATIC
+            override fun frame(frame: DesktopFrame) {}
+        }
+        val offerSeen = CompletableDeferred<Unit>()
+        runLoopback(viewer, server = { socket ->
+            val peer = ScriptedMac(highPerformance = true)
+            peer.handshake(socket)
+            peer.nextMessage(0x1d)
+            peer.sendMediaPorts(audio = 61_040, video = 61_041)
+            peer.sendLayout(400, 300)
+            peer.readMediaOffer()
+            peer.sendMediaAnswer(videoLegs = 1)
+            offerSeen.complete(Unit)
+            // Keep the control connection alive while media stays active, as a Mac does, but send
+            // no Standard frame; the High Performance picture alone must satisfy the deadline.
+            repeat(4) {
+                Thread.sleep(100)
+                peer.sendHeartbeat()
+            }
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }, timing = Timing(
+            inputGraceMs = 0,
+            displayChangeHoldMs = 0,
+            firstFrameMs = 200,
+            silenceMs = 5_000,
+        )) { session, end ->
+            withTimeout(5_000) {
+                while (!session.state.value.canHighPerformance) delay(10)
+            }
+            assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
+            withTimeout(5_000) { offerSeen.await() }
+            withTimeout(5_000) { while (!session.mediaAnswered()) delay(10) }
+            session.decoded(
+                0,
+                HevcPicture(
+                    nalUnits = emptyList(),
+                    timestamp = 1L,
+                    ssrc = 1L,
+                    isKeyframe = true,
+                    isRefresh = false,
+                    wantsAcknowledgement = false,
+                ),
+            )
+            withTimeout(5_000) {
+                session.state.first { it.mediaState == HighPerformanceController.State.STARTED }
+            }
+            delay(350)
+            assertFalse(end.isCompleted)
+            assertEquals(Stage.LIVE, session.state.value.stage)
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun automaticHighPerformanceFailureRevealsBufferedStandard() {
+        var frames = 0
+        val viewer = object : SessionObserver {
+            override suspend fun login() = Login("dev", "test-only".toCharArray())
+            override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+            override fun modePreference() = ModePreference.AUTOMATIC
+            override fun frame(frame: DesktopFrame) { frames++ }
+        }
+        runLoopback(viewer, server = { socket ->
+            val peer = ScriptedMac(highPerformance = true)
+            peer.handshake(socket)
+            peer.sendFrame()
+            peer.nextMessage(0x1d)
+            peer.sendMediaPorts(audio = 61_030, video = 61_031)
+            peer.sendLayout(400, 300)
+            peer.sendRawPixel()
+            peer.readMediaOffer()
+            peer.sendMediaFailure(kind = 1, subCode = 1)
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }) { session, end ->
+            withTimeout(5_000) {
+                while (frames == 0 || !session.state.value.canHighPerformance) delay(10)
+            }
+            assertEquals(Stage.PREPARING, session.state.value.stage)
+            assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
+            withTimeout(5_000) {
+                session.state.first { it.mediaState == HighPerformanceController.State.FAILED }
+            }
+            assertTrue(session.state.value.mediaFailure is dev.luiginette.media.MediaFailure.HeldByAnotherViewer)
+            // The app's fallback path: drop media, then reveal the buffered Standard frame.
+            session.stopHighPerformance()
+            session.showStandard()
+            assertEquals(Stage.LIVE, session.state.value.stage)
+            assertFalse(session.state.value.highPerformance)
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun explicitHighPerformanceFailsWhenTheServerDoesNotOfferIt() {
+        val viewer = object : SessionObserver {
+            override suspend fun login() = Login("dev", "test-only".toCharArray())
+            override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+            override fun modePreference() = ModePreference.HIGH_PERFORMANCE
+            override fun frame(frame: DesktopFrame) {}
+        }
+        runLoopback(viewer, server = { socket ->
+            val peer = ScriptedMac()
+            peer.handshake(socket)
+            while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+        }) { _, end ->
+            assertEquals(Failure.HIGH_PERFORMANCE_UNAVAILABLE, end.await())
         }
     }
 

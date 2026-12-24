@@ -1,0 +1,146 @@
+// Copyright © 2026 Luiginette contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.luiginette.desktop
+
+import android.app.Activity
+import android.net.Uri
+import android.text.InputType
+import android.view.Surface
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.FrameLayout
+import dev.luiginette.interaction.Auxiliary
+import dev.luiginette.interaction.Latch
+import dev.luiginette.interaction.Layout
+import dev.luiginette.interaction.Point
+import dev.luiginette.interaction.Thresholds
+import dev.luiginette.interaction.Viewport
+import dev.luiginette.interaction.Zoom
+import dev.luiginette.session.Finger
+import dev.luiginette.session.SessionState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36, 37])
+class DesktopInputTest {
+    private class RecordingActions : DesktopActions {
+        override val options: StateFlow<SessionState> = MutableStateFlow(SessionState())
+        val keys = mutableListOf<Pair<Int, Boolean>>()
+        val texts = mutableListOf<String>()
+        var releases = 0
+
+        override fun touch(fingers: List<Finger>) = Unit
+        override fun quality(adaptive: Boolean) = Unit
+        override fun attachVideoSurface(surface: Surface, width: Int, height: Int) = Unit
+        override fun detachVideoSurface(surface: Surface) = Unit
+        override fun selectDisplay(id: Int?) = Unit
+        override fun selectedDocument(uri: Uri) = Unit
+        override fun key(keysym: Int, down: Boolean) { keys += keysym to down }
+        override fun pointer(x: Int, y: Int, mask: Int) = Unit
+        override fun text(text: String) { texts += text }
+        override fun sendClipboard(text: String) = Unit
+        override fun fetchClipboard() = Unit
+        override fun disconnect() = Unit
+        override fun releaseInput() { releases++ }
+    }
+
+    @Test fun imePaneResizeInHighPerformancePreservesModifiersZoomAndInFlightInput() {
+        val actions = RecordingActions()
+        val viewport = MutableStateFlow<Viewport?>(null)
+        val input = DesktopInput(actions, viewport)
+        val thresholds = Thresholds(2f, 8f, 450L, 300L)
+
+        val fullLayout = Layout(width = 1080, height = 2200, availableHeight = 2200, frameWidth = 1920, frameHeight = 1080)
+        input.configure(
+            layout = fullLayout,
+            thresholds = thresholds,
+            relative = false,
+            enabled = true,
+            main = DisplayArea(Point(0f, 0f), fullLayout, left = 0, top = 0),
+            second = null,
+        )
+        assertEquals(0, actions.releases)
+
+        input.pointer?.zoom(Zoom.Actual)
+        input.publish()
+        input.modifier(Auxiliary.Command)
+        assertEquals(Latch.Once, input.modifiers[Auxiliary.Command])
+        assertEquals(Zoom.Actual, input.zoom)
+
+        // Simulate IME opening and then the IME candidate bar expanding when typing begins.
+        for (available in listOf(1200, 1080)) {
+            val imeLayout = fullLayout.copy(availableHeight = available)
+            input.configure(
+                layout = imeLayout,
+                thresholds = thresholds,
+                relative = false,
+                enabled = true,
+                main = DisplayArea(Point(0f, 0f), imeLayout, left = 0, top = 0),
+                second = null,
+            )
+        }
+
+        assertEquals(0, actions.releases)
+        assertEquals(Latch.Once, input.modifiers[Auxiliary.Command])
+        assertEquals(Zoom.Actual, input.zoom)
+    }
+
+    @Test fun remoteEditorRemainsActiveWhenSiblingViewTakesFocusInSameWindow() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val inputView = InputView(activity, input)
+        val sibling = View(activity).apply { isFocusable = true; isFocusableInTouchMode = true }
+        val root = FrameLayout(activity).apply {
+            addView(inputView, FrameLayout.LayoutParams(400, 400))
+            addView(sibling, FrameLayout.LayoutParams(100, 50))
+        }
+        activity.setContentView(root)
+        controller.windowFocusChanged(true)
+        shadowOf(activity.mainLooper).idle()
+
+        val layout = Layout(width = 400, height = 400, availableHeight = 220, frameWidth = 1280, frameHeight = 800)
+        inputView.update(
+            layout = layout,
+            relative = false,
+            enabled = true,
+            keyboard = true,
+            native = false,
+            main = DisplayArea(Point(0f, 0f), layout, 0, 0),
+            second = null,
+        )
+        shadowOf(activity.mainLooper).idle()
+
+        val attrs = EditorInfo()
+        val connection = inputView.onCreateInputConnection(attrs) as? RemoteEditor
+        assertNotNull(connection)
+        assertTrue(attrs.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0)
+        assertTrue(inputView.hasWindowFocus())
+
+        // Simulate a sibling Compose control (such as KeyRow) briefly claiming View focus.
+        sibling.requestFocus()
+        assertTrue(connection!!.isValid)
+        assertEquals(0, actions.releases)
+
+        // Pre-edit stays local; committing while or after reclaiming focus delivers text once.
+        assertTrue(connection.setComposingText("ni", 1))
+        assertTrue(actions.texts.isEmpty())
+        assertTrue(connection.commitText("你好", 1))
+        assertEquals(listOf("你好"), actions.texts)
+        shadowOf(activity.mainLooper).idle()
+        assertTrue(connection.isValid)
+        assertTrue(inputView.hasFocus())
+    }
+}
