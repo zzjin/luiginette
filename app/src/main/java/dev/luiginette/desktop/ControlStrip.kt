@@ -48,12 +48,15 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.luiginette.R
@@ -75,18 +78,31 @@ internal fun ControlStrip(
     pickFile: () -> Unit,
 ) {
     val context = LocalContext.current
-    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemGestures).padding(8.dp)) {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val safeInsets = overlaySafeInsets()
+    val endInset = if (layoutDirection == LayoutDirection.Ltr) {
+        safeInsets.getRight(density, layoutDirection)
+    } else {
+        safeInsets.getLeft(density, layoutDirection)
+    }
+    val bottomInset = safeInsets.getBottom(density)
+    // Keep the same visual corner gap on the end and bottom edges. The system bar,
+    // cutout and gesture insets differ per edge; padding only the smaller side up to
+    // the larger inset keeps the toggle button clear of both without drifting.
+    val extraEnd = with(density) { (bottomInset - endInset).coerceAtLeast(0).toDp() }
+    val extraBottom = with(density) { (endInset - bottomInset).coerceAtLeast(0).toDp() }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().windowInsetsPadding(safeInsets)
+            .padding(end = extraEnd, bottom = extraBottom)
+            .padding(8.dp),
+    ) {
         val vertical = maxWidth > maxHeight && maxHeight >= 260.dp && !ui.keyboard
         val length = if (vertical) maxHeight else maxWidth
         val slots = ((length - 72.dp) / 48.dp).toInt()
         val compact = slots < 5
         val actualInMenu = slots < (if (readOnly) 3 else 6)
         val fitInMenu = slots < (if (readOnly) 2 else 3)
-        val alignment = when {
-            ui.collapsed -> Alignment.BottomEnd
-            vertical -> Alignment.CenterEnd
-            else -> Alignment.BottomCenter
-        }
         val strip: @Composable () -> Unit = {
             if (!ui.collapsed) {
                 Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
@@ -159,8 +175,8 @@ internal fun ControlStrip(
                 }
             }
         }
-        if (vertical) Column(Modifier.align(alignment), verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
-        else Row(Modifier.align(alignment), horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+        if (vertical) Column(Modifier.align(Alignment.BottomEnd), verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+        else Row(Modifier.align(Alignment.BottomEnd), horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
     }
 }
 
@@ -199,7 +215,7 @@ private fun StripDivider(vertical: Boolean) {
 
 @Composable
 internal fun KeyRow(input: DesktopInput, close: () -> Unit) {
-    Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.systemGestures).padding(horizontal = 6.dp, vertical = 4.dp)) {
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(bottomOverlaySafeInsets()).padding(horizontal = 6.dp, vertical = 4.dp)) {
         Surface(shape = RoundedCornerShape(22.dp), color = Chrome, contentColor = Color.White, border = Rim,
             modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {

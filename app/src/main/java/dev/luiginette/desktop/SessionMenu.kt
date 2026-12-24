@@ -105,6 +105,7 @@ internal fun MoreMenu(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)) },
+        contentWindowInsets = { overlaySafeInsets() },
     ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
