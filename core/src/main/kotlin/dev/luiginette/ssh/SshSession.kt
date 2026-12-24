@@ -18,6 +18,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -182,8 +183,9 @@ class SshSession private constructor(
                     hostKeyVerifier = verifier
                     clientVersion = "SSH-2.0-Luiginette_1.0"
                     autoDisconnectOnLastChannelClose = false
+                    // The outer exchange watchdog covers the handshake and pauses for host-key prompts.
                     handshakeTimeoutMs = 0
-                    sftpRequestTimeoutMs = 0
+                    sftpRequestTimeoutMs = operationTimeoutMs
                     preferPasswordAuth = true
                     enableCompression = false
                 }
@@ -235,37 +237,110 @@ class SshSession private constructor(
     }
 
     private suspend fun authenticateNew(connection: SshClient) {
-        val methods = when (val probe = probeMethods(connection)) {
-            ProbeOutcome.NoneAccepted -> {
-                replay = Replay.None
-                return
-            }
-            is ProbeOutcome.Methods -> probe.names
-        }
+        var passwordAttempts = 0
+        var lastPassword: String? = null
+        var passwordUsed = false
+        var interactiveUsed = false
+        var signatureRequests = 0
+        var lastSignedKey: SshPrivateKey? = null
+        var offeredKeys: List<SshPrivateKey> = emptyList()
 
-        if ("publickey" in methods) {
-            val keys = loadPrivateKeys()
-            for (key in keys) {
-                if (tryPrivateKey(connection, key) == KeyOutcome.Accepted) {
-                    replay = Replay.PrivateKey(key)
+        while (true) {
+            var passwordAttemptedThisCall = false
+            val result = exchange(abortOnInterrupt = true) { watchdog ->
+                val handler = object : AuthHandler {
+                    override suspend fun onPublicKeysNeeded(): List<AuthPublicKey> {
+                        watchdog.pause()
+                        val keys = try {
+                            loadPrivateKeys()
+                        } finally {
+                            watchdog.resume()
+                        }
+                        offeredKeys = keys
+                        return keys.map { it.authKey() }
+                    }
+
+                    override suspend fun onSignatureRequest(
+                        key: AuthPublicKey,
+                        dataToSign: ByteArray,
+                    ): ByteArray? {
+                        val signingKey = offeredKeys.firstOrNull { it.publicBlob.contentEquals(key.publicKeyBlob) }
+                            ?: return null
+                        signatureRequests++
+                        lastSignedKey = signingKey
+                        return signingKey.sign(key.algorithmName, dataToSign)
+                    }
+
+                    override suspend fun onKeyboardInteractivePrompt(
+                        name: String,
+                        instruction: String,
+                        prompts: List<KeyboardInteractiveCallback.Prompt>,
+                    ): List<String>? {
+                        interactiveUsed = true
+                        val mapped = prompts.map { SshPrompt(it.text, it.echo) }
+                        if (mapped.isEmpty()) return emptyList()
+                        watchdog.pause()
+                        val answers = try {
+                            val provider = interactiveProvider
+                            if (provider != null) {
+                                provider(name, instruction, mapped)
+                            } else {
+                                keyboardInteractive(mapped)
+                            }
+                        } finally {
+                            watchdog.resume()
+                        }
+                        return List(mapped.size) { index -> answers.getOrElse(index) { "" } }
+                    }
+
+                    override suspend fun onPasswordNeeded(): String? {
+                        if (passwordAttempts >= MAX_PASSWORD_ATTEMPTS) return null
+                        watchdog.pause()
+                        val raw = try {
+                            passwordProvider()
+                        } finally {
+                            watchdog.resume()
+                        }
+                        if (raw == null) throw SshAuthenticationException("Password authentication cancelled")
+                        val password = try {
+                            String(raw)
+                        } finally {
+                            raw.fill('\u0000')
+                        }
+                        passwordAttempts++
+                        passwordAttemptedThisCall = true
+                        passwordUsed = true
+                        lastPassword = password
+                        return password
+                    }
+                }
+                connection.authenticate(username, handler)
+            }
+
+            when (result) {
+                is AuthResult.Success -> {
+                    replay = when {
+                        interactiveUsed -> null
+                        signatureRequests > 1 -> null
+                        signatureRequests == 1 && passwordUsed -> null
+                        signatureRequests == 1 -> lastSignedKey?.let { Replay.PrivateKey(it) }
+                        passwordUsed -> lastPassword?.let { Replay.Password(it) }
+                        else -> Replay.None
+                    }
                     return
                 }
+                is AuthResult.Failure -> {
+                    if (passwordAttemptedThisCall &&
+                        passwordAttempts < MAX_PASSWORD_ATTEMPTS &&
+                        "password" in result.allowedMethods
+                    ) {
+                        continue
+                    }
+                    throw SshAuthenticationException("Authentication failed")
+                }
+                is AuthResult.Error -> throw authResultError(result)
             }
         }
-
-        if ("password" in methods) {
-            val secret = authenticatePasswordLoop(connection)
-            replay = Replay.Password(secret)
-            return
-        }
-
-        if ("keyboard-interactive" in methods) {
-            authenticateKeyboardInteractive(connection)
-            replay = null
-            return
-        }
-
-        throw SshAuthenticationException("Authentication failed")
     }
 
     private suspend fun replaySession(connection: SshClient, seed: Replay) {
@@ -305,10 +380,10 @@ class SshSession private constructor(
     private class ExchangeTimeoutException : CancellationException("SSH exchange timed out")
 
     private suspend fun probeMethods(connection: SshClient): ProbeOutcome {
-        var methods: Set<String> = emptySet()
+        var availableMethods: Set<String> = emptySet()
         val handler = object : AuthHandler {
-            override suspend fun onAuthMethodsAvailable(methodsAvailable: Set<String>) {
-                methods = methodsAvailable.toSet()
+            override suspend fun onAuthMethodsAvailable(methods: Set<String>) {
+                availableMethods = methods.toSet()
                 throw ProbeDone()
             }
 
@@ -336,7 +411,7 @@ class SshSession private constructor(
             is AuthResult.Error -> {
                 val cause = result.cause
                 if (cause?.findCause(ProbeDone::class.java) != null) {
-                    ProbeOutcome.Methods(methods)
+                    ProbeOutcome.Methods(availableMethods)
                 } else {
                     throw authResultError(result)
                 }
@@ -346,19 +421,19 @@ class SshSession private constructor(
 
     private enum class KeyOutcome { Accepted, Rejected }
 
-    private suspend fun tryPrivateKey(connection: SshClient, key: SshPrivateKey): KeyOutcome {
+    private suspend fun tryPrivateKey(connection: SshClient, privateKey: SshPrivateKey): KeyOutcome {
         var methodRounds = 0
         val handler = object : AuthHandler {
-            override suspend fun onAuthMethodsAvailable(methodsAvailable: Set<String>) {
+            override suspend fun onAuthMethodsAvailable(methods: Set<String>) {
                 methodRounds++
                 if (methodRounds > 1) throw StopFallback()
             }
 
-            override suspend fun onPublicKeysNeeded(): List<AuthPublicKey> = listOf(key.authKey())
+            override suspend fun onPublicKeysNeeded(): List<AuthPublicKey> = listOf(privateKey.authKey())
 
-            override suspend fun onSignatureRequest(publicKey: AuthPublicKey, dataToSign: ByteArray): ByteArray? {
-                if (!publicKey.publicKeyBlob.contentEquals(key.publicBlob)) return null
-                return key.sign(publicKey.algorithmName, dataToSign)
+            override suspend fun onSignatureRequest(key: AuthPublicKey, dataToSign: ByteArray): ByteArray? {
+                if (!key.publicKeyBlob.contentEquals(privateKey.publicBlob)) return null
+                return privateKey.sign(key.algorithmName, dataToSign)
             }
 
             override suspend fun onKeyboardInteractivePrompt(
@@ -386,72 +461,16 @@ class SshSession private constructor(
         }
     }
 
-    private suspend fun authenticatePasswordLoop(connection: SshClient): String {
-        for (attempt in 1..MAX_PASSWORD_ATTEMPTS) {
-            val raw = passwordProvider() ?: throw SshAuthenticationException("Password authentication cancelled")
-            val password = try {
-                String(raw)
-            } finally {
-                raw.fill('\u0000')
-            }
-            currentCoroutineContext().ensureActive()
-            val result = exchange(abortOnInterrupt = true) {
-                connection.authenticatePassword(username, password)
-            }
-            when (result) {
-                is AuthResult.Success -> return password
-                is AuthResult.Failure -> Unit
-                is AuthResult.Error -> throw authResultError(result)
-            }
-        }
-        throw SshAuthenticationException("Authentication failed")
-    }
-
-    private suspend fun authenticateKeyboardInteractive(connection: SshClient) {
-        val result = exchange(abortOnInterrupt = true) { watchdog ->
-            val callback = object : KeyboardInteractiveCallback {
-                override suspend fun onInfoRequest(
-                    name: String,
-                    instruction: String,
-                    prompts: List<KeyboardInteractiveCallback.Prompt>,
-                    respond: suspend (List<String>) -> Unit,
-                ) {
-                    val mapped = prompts.map { SshPrompt(it.text, it.echo) }
-                    if (mapped.isEmpty()) {
-                        respond(emptyList())
-                        return
-                    }
-                    watchdog.pause()
-                    val answers = try {
-                        val provider = interactiveProvider
-                        if (provider != null) {
-                            provider(name, instruction, mapped)
-                        } else {
-                            keyboardInteractive(mapped)
-                        }
-                    } finally {
-                        watchdog.resume()
-                    }
-                    val normalized = List(mapped.size) { index -> answers.getOrElse(index) { "" } }
-                    respond(normalized)
-                }
-            }
-            connection.authenticateKeyboardInteractive(username, callback)
-        }
-        when (result) {
-            is AuthResult.Success -> Unit
-            is AuthResult.Failure -> throw SshAuthenticationException("Authentication failed")
-            is AuthResult.Error -> throw authResultError(result)
-        }
-    }
-
     private fun authResultError(result: AuthResult.Error): Throwable {
         val cause = result.cause
         if (cause != null) {
+            cause.findCause(SshAuthenticationException::class.java)?.let { return it }
+            cause.findCause(SshTimeoutException::class.java)?.let { return it }
             cause.findCause(ExchangeTimeoutException::class.java)?.let {
                 return SshTimeoutException("SSH authentication timed out", it)
             }
             cause.findCause(CancellationException::class.java)?.let { return it }
+            cause.findCause(IOException::class.java)?.let { return it }
         }
         val message = result.message.takeIf { it.isNotBlank() } ?: "SSH authentication error"
         return SshException(message, cause)
@@ -498,7 +517,7 @@ class SshSession private constructor(
 
     suspend fun openSftp(): SftpClient {
         val connection = client ?: throw SshException("SSH session is not connected")
-        return when (val result = connection.openSftp()) {
+        return when (val result = exchange(abortOnInterrupt = true) { connection.openSftp() }) {
             is SftpResult.Success -> SftpClient(result.value)
             is SftpResult.ServerError -> throw SftpException(result.statusCode.code, result.message)
             is SftpResult.ProtocolError -> throw SftpException(SftpException.FAILURE, result.message)
@@ -725,41 +744,85 @@ class SshChannel internal constructor(
     private val inbound: ByteChannel,
     private val forwarder: StreamForwarder,
 ) : AutoCloseable {
-    private val incoming = LinkedBlockingQueue<ByteArray>()
-    private val outgoing = ArrayBlockingQueue<ByteArray>(64)
-    private val eof = ByteArray(0)
+    private val incoming = ArrayBlockingQueue<ByteArray>(INCOMING_CHUNKS)
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private val outputLock = java.lang.Object()
+    private val outgoing = java.util.ArrayDeque<ByteArray>()
+    private var outgoingBytes = 0
+    private var writerStopped = false
+    private var writerFailure: Throwable? = null
     private val closed = AtomicBoolean(false)
+    @Volatile private var inputClosed = false
+    @Volatile private var outputClosed = false
 
     private val readerJob: Job = scope.launch {
-        val buffer = ByteArray(32 * 1024)
+        val buffer = ByteArray(READ_CHUNK_BYTES)
         try {
-            while (true) {
+            while (!closed.get()) {
                 val count = inbound.readAvailable(buffer, 0, buffer.size)
                 if (count == -1) break
-                if (count > 0) incoming.put(buffer.copyOf(count))
+                if (count <= 0) continue
+                val chunk = buffer.copyOf(count)
+                var enqueued = false
+                while (!closed.get() && !enqueued) {
+                    enqueued = incoming.offer(chunk, QUEUE_WAIT_MS, TimeUnit.MILLISECONDS)
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // Connection closed or transport failed; delivered as EOF below.
         } finally {
-            incoming.offer(eof)
+            inputClosed = true
         }
     }
 
     private val writerJob: Job = scope.launch {
         try {
             while (true) {
-                val chunk = outgoing.take()
-                if (chunk.isEmpty()) break
+                val chunk = nextOutputChunk() ?: break
                 outbound.writeFully(chunk)
                 outbound.flush()
             }
-            outbound.flushAndClose()
+            if (!closed.get()) outbound.flushAndClose()
         } catch (cancelled: CancellationException) {
+            recordWriterFailure(cancelled)
             throw cancelled
-        } catch (_: Exception) {
-            // The channel/session closed while writing.
+        } catch (error: Exception) {
+            recordWriterFailure(error)
+        } finally {
+            synchronized(outputLock) {
+                writerStopped = true
+                outputLock.notifyAll()
+            }
+        }
+    }
+
+    private fun nextOutputChunk(): ByteArray? {
+        synchronized(outputLock) {
+            if (closed.get()) return null
+            while (outgoing.isEmpty()) {
+                if (outputClosed || writerStopped) return null
+                try {
+                    outputLock.wait()
+                } catch (error: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("Interrupted while writing to SSH channel", error)
+                }
+            }
+            val chunk = outgoing.removeFirst()
+            outgoingBytes -= chunk.size
+            outputLock.notifyAll()
+            return chunk
+        }
+    }
+
+    private fun recordWriterFailure(error: Throwable) {
+        synchronized(outputLock) {
+            if (writerFailure == null) writerFailure = error
+            outgoing.clear()
+            outgoingBytes = 0
+            outputLock.notifyAll()
         }
     }
 
@@ -774,6 +837,7 @@ class SshChannel internal constructor(
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             if (length == 0) return 0
+            if (offset < 0 || length < 0 || offset > buffer.size - length) throw IndexOutOfBoundsException()
             while (true) {
                 val chunk = current
                 if (chunk != null && position < chunk.size) {
@@ -784,43 +848,75 @@ class SshChannel internal constructor(
                 }
                 current = null
                 position = 0
-                val next = try {
-                    incoming.take()
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return -1
+                var next: ByteArray? = null
+                while (next == null) {
+                    val polled = try {
+                        incoming.poll(QUEUE_WAIT_MS, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return -1
+                    }
+                    if (polled != null) {
+                        next = polled
+                    } else if (inputClosed && incoming.isEmpty()) {
+                        return -1
+                    }
                 }
-                if (next.isEmpty()) return -1
                 current = next
             }
         }
     }
 
     fun outputStream(): OutputStream = object : OutputStream() {
-        private val outputClosed = AtomicBoolean(false)
-
         override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
 
         override fun write(buffer: ByteArray, offset: Int, length: Int) {
             if (length == 0) return
-            if (closed.get() || outputClosed.get()) throw IOException("SSH channel is closed")
-            try {
-                outgoing.put(buffer.copyOfRange(offset, offset + length))
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw IOException("Interrupted while writing to SSH channel")
+            if (offset < 0 || length < 0 || offset > buffer.size - length) throw IndexOutOfBoundsException()
+            val chunk = buffer.copyOfRange(offset, offset + length)
+            synchronized(outputLock) {
+                while (true) {
+                    if (closed.get() || outputClosed) throw IOException("SSH channel is closed")
+                    writerFailure?.let {
+                        throw IOException("SSH channel write failed: ${it.message ?: it.javaClass.simpleName}", it)
+                    }
+                    if (writerStopped) throw IOException("SSH channel writer is closed")
+                    if (outgoing.isEmpty() ||
+                        (outgoingBytes + length <= MAX_OUTGOING_BYTES && outgoing.size < MAX_OUTGOING_CHUNKS)
+                    ) {
+                        outgoing.addLast(chunk)
+                        outgoingBytes += length
+                        outputLock.notifyAll()
+                        return
+                    }
+                    try {
+                        outputLock.wait()
+                    } catch (error: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("Interrupted while writing to SSH channel", error)
+                    }
+                }
             }
         }
 
         override fun close() {
-            if (outputClosed.compareAndSet(false, true)) outgoing.offer(eof)
+            synchronized(outputLock) {
+                if (outputClosed) return
+                outputClosed = true
+                outputLock.notifyAll()
+            }
         }
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        incoming.offer(eof)
-        outgoing.offer(eof)
+        inputClosed = true
+        synchronized(outputLock) {
+            outputClosed = true
+            outgoing.clear()
+            outgoingBytes = 0
+            outputLock.notifyAll()
+        }
         scope.launch {
             try {
                 forwarder.stop()
@@ -830,6 +926,14 @@ class SshChannel internal constructor(
             readerJob.cancel()
             writerJob.cancel()
         }
+    }
+
+    private companion object {
+        const val READ_CHUNK_BYTES = 32 * 1024
+        const val INCOMING_CHUNKS = 16
+        const val MAX_OUTGOING_BYTES = 1024 * 1024
+        const val MAX_OUTGOING_CHUNKS = 256
+        const val QUEUE_WAIT_MS = 50L
     }
 }
 

@@ -28,15 +28,18 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class SshSessionTest {
-    private class LocalSshd : AutoCloseable {
+    private class LocalSshd(private val twoStepPublicKey: Boolean = false) : AutoCloseable {
         private val dir: File
         private val sshd: String = listOf("/usr/sbin/sshd", "/usr/lib/openssh/sshd")
             .firstOrNull { File(it).canExecute() } ?: ""
         private var process: Process? = null
+        private var frozen = false
+        private val frozenPids = mutableListOf<Long>()
         private val log: File get() = File(dir, "sshd.log")
         val port: Int
         val user: String
         val keyText: String
+        val secondKeyText: String?
 
         init {
             assumeTrue(System.getenv("LUIGINETTE_LIVE_SSH") == "1")
@@ -46,9 +49,19 @@ class SshSessionTest {
             run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", File(dir, "hostkey").absolutePath)
             run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", File(dir, "id").absolutePath)
             keyText = File(dir, "id").readText()
+            if (twoStepPublicKey) {
+                run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", File(dir, "id2").absolutePath)
+                secondKeyText = File(dir, "id2").readText()
+            } else {
+                secondKeyText = null
+            }
             user = System.getProperty("user.name")
             val authorized = File(dir, "authorized_keys")
-            File(dir, "id.pub").copyTo(authorized)
+            val authorizedKeys = buildString {
+                append(File(dir, "id.pub").readText())
+                if (twoStepPublicKey) append(File(dir, "id2.pub").readText())
+            }
+            authorized.writeText(authorizedKeys)
 
             val listener = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
             port = listener.localPort
@@ -61,6 +74,7 @@ class SshSessionTest {
                 HostKey ${File(dir, "hostkey").absolutePath}
                 AuthorizedKeysFile ${authorized.absolutePath}
                 PubkeyAuthentication yes
+                ${if (twoStepPublicKey) "AuthenticationMethods publickey,publickey" else ""}
                 PasswordAuthentication no
                 KbdInteractiveAuthentication no
                 ChallengeResponseAuthentication no
@@ -114,6 +128,18 @@ class SshSessionTest {
             hostKeyVerifier: suspend (SshHostKey) -> Boolean = { true },
             privateKeyProvider: (suspend () -> SshPrivateKey?)? = null,
             operationTimeoutMs: Long = SshSession.DEFAULT_OPERATION_TIMEOUT_MS,
+        ): SshSession = session(
+            keys = listOf(key),
+            hostKeyVerifier = hostKeyVerifier,
+            privateKeyProvider = privateKeyProvider,
+            operationTimeoutMs = operationTimeoutMs,
+        )
+
+        fun session(
+            keys: List<SshPrivateKey>,
+            hostKeyVerifier: suspend (SshHostKey) -> Boolean = { true },
+            privateKeyProvider: (suspend () -> SshPrivateKey?)? = null,
+            operationTimeoutMs: Long = SshSession.DEFAULT_OPERATION_TIMEOUT_MS,
         ): SshSession {
             val socket = connectSocket()
             return SshSession(
@@ -123,16 +149,40 @@ class SshSessionTest {
                 hostKeyVerifier = hostKeyVerifier,
                 passwordProvider = { null },
                 keyboardInteractive = { emptyList() },
-                privateKeys = if (privateKeyProvider == null) listOf(key) else emptyList(),
+                privateKeys = if (privateKeyProvider == null) keys else emptyList(),
                 privateKeyProvider = privateKeyProvider,
                 operationTimeoutMs = operationTimeoutMs,
             )
         }
 
+        fun freeze() {
+            val root = process?.takeIf { it.isAlive } ?: error("sshd is not running")
+            val pids = buildList {
+                add(root.pid())
+                root.toHandle().descendants().forEach { add(it.pid()) }
+            }
+            val kill = listOf("/bin/kill", "/usr/bin/kill").firstOrNull { File(it).canExecute() }
+                ?: error("kill not found")
+            for (pid in pids) {
+                val status = ProcessBuilder(kill, "-STOP", pid.toString()).inheritIO().start().waitFor()
+                check(status == 0) { "failed to stop sshd process $pid" }
+                frozenPids.add(pid)
+            }
+            frozen = true
+        }
+
         override fun close() {
             process?.let {
-                it.destroy()
-                if (!it.waitFor(2, TimeUnit.SECONDS)) it.destroyForcibly()
+                if (frozen) {
+                    for (pid in frozenPids) {
+                        ProcessHandle.of(pid).ifPresent { handle -> handle.destroyForcibly() }
+                    }
+                    it.destroyForcibly()
+                    it.waitFor(2, TimeUnit.SECONDS)
+                } else {
+                    it.destroy()
+                    if (!it.waitFor(2, TimeUnit.SECONDS)) it.destroyForcibly()
+                }
             }
             dir.deleteRecursively()
         }
@@ -294,6 +344,60 @@ class SshSessionTest {
             listener.close()
             accepted.forEach { runCatching { it.close() } }
             acceptThread.join(1_000)
+        }
+    }
+
+    @Test fun partialPublicKeySuccessContinuesToSecondPublicKeyFactor() = runBlocking {
+        LocalSshd(twoStepPublicKey = true).use { server ->
+            val keys = listOf(SshKeys.parse(server.keyText), SshKeys.parse(requireNotNull(server.secondKeyText)))
+            val session = server.session(keys)
+            try {
+                session.connect()
+                val sftp = session.openSftp()
+                assertTrue(sftp.realpath(".").isNotBlank())
+            } finally {
+                session.close()
+            }
+        }
+    }
+
+    @Test fun sftpRequestTimesOutWhenServerStopsResponding() = runBlocking {
+        LocalSshd().use { server ->
+            val session = server.session(SshKeys.parse(server.keyText), operationTimeoutMs = 1_000)
+            try {
+                session.connect()
+                val sftp = session.openSftp()
+                assertTrue(sftp.realpath(".").isNotBlank())
+                server.freeze()
+                val started = System.nanoTime()
+                val error = runCatching {
+                    withTimeout(5_000) { sftp.stat(".") }
+                }.exceptionOrNull()
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                assertTrue("expected SFTP timeout, got $error", error is SftpException || error is SshTimeoutException)
+                assertTrue("SFTP timeout took ${elapsedMs}ms", elapsedMs < 3_500)
+            } finally {
+                session.close()
+            }
+        }
+    }
+
+    @Test fun sftpOpenTimesOutWhenServerStopsResponding() = runBlocking {
+        LocalSshd().use { server ->
+            val session = server.session(SshKeys.parse(server.keyText), operationTimeoutMs = 1_000)
+            try {
+                session.connect()
+                server.freeze()
+                val started = System.nanoTime()
+                val error = runCatching {
+                    withTimeout(5_000) { session.openSftp() }
+                }.exceptionOrNull()
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                assertTrue("expected SSH timeout, got $error", error is SshTimeoutException)
+                assertTrue("SFTP open timeout took ${elapsedMs}ms", elapsedMs < 3_500)
+            } finally {
+                session.close()
+            }
         }
     }
 
