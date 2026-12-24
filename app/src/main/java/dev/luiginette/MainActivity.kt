@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -58,6 +59,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.luiginette.desktop.Desktop
+import dev.luiginette.desktop.deviceDisplaySize
 import dev.luiginette.library.Library
 import dev.luiginette.session.Choice
 import dev.luiginette.session.Failure
@@ -181,13 +183,17 @@ private fun ConnectionScreen(
     }
     BackHandler(onBack = cancelConnection)
     val density = LocalDensity.current
+    val context = LocalContext.current
     Surface(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize().onSizeChanged { size ->
                 if (size.width > 0 && size.height > 0 && density.density > 0f) {
+                    val display = deviceDisplaySize(context)
+                    val width = if (display.width > 0) display.width else size.width
+                    val height = if (display.height > 0) display.height else size.height
                     attempt.reportPane(
-                        size.width / density.density.toDouble(),
-                        size.height / density.density.toDouble(),
+                        width / density.density.toDouble(),
+                        height / density.density.toDouble(),
                         density.density.toDouble(),
                     )
                 }

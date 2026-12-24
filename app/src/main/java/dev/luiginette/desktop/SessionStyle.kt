@@ -52,6 +52,15 @@ internal fun overlaySafeInsets(): WindowInsets =
 internal fun bottomOverlaySafeInsets(): WindowInsets =
     overlaySafeInsets().only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
 
+/**
+ * Keeps the remote picture out of system bars and display cutouts in windowed mode. Full screen
+ * hides the bars, so only the cutout (if any) remains reserved and the picture fills the display.
+ */
+@Composable
+internal fun desktopBarInsets(): WindowInsets =
+    WindowInsets.systemBars
+        .union(WindowInsets.displayCutout)
+
 /** Insets that keep floating geometry clear of bars, cutouts and gesture edges; IME is handled by layout height. */
 @Composable
 internal fun overlayBarInsets(): WindowInsets =

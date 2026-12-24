@@ -19,7 +19,10 @@ data class Pixel(val x: Float, val y: Float)
 
 enum class Zoom { Fit, Actual, Manual }
 
-/** The keyboard changes the available height but never the fit scale. All sizes are pixels. */
+/**
+ * The canvas used for fitting/panning and the height currently not covered by the IME. They are
+ * equal when the picture should scale to the visible pane and differ only when panning is desired.
+ */
 data class Layout(
     val width: Int,
     val height: Int,

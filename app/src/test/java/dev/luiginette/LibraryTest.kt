@@ -4,6 +4,7 @@
 package dev.luiginette
 
 import android.os.Looper
+import android.view.WindowManager
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -36,6 +37,7 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
+@Suppress("DEPRECATION")
 class LibraryTest {
     @get:Rule val app = createAndroidComposeRule<MainActivity>()
 
@@ -102,6 +104,73 @@ class LibraryTest {
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
             peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun fullScreenToggleDrivesTheWindowAndSurvivesOtherDialogs() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 15_000
+                    val mac = ScriptedMac(offerSelect = true)
+                    mac.handshake(socket)
+                    mac.sendFrame()
+                    while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("Full screen desktop")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            waitForText("Full screen desktop")
+            app.onNodeWithText("Full screen desktop").performClick()
+            waitFor("login-account")
+            app.onNodeWithTag("login-account").performTextInput("dev")
+            app.onNodeWithTag("login-password").performTextInput("test-only")
+            app.onNodeWithTag("login-submit").performClick()
+            waitFor("session-ask")
+            app.onNodeWithTag("session-ask").performClick()
+            waitFor("remote-display")
+            // A new session starts in full screen by default.
+            waitForFullScreen(true)
+
+            // Opening and closing a dialog window must not drop the default full screen.
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("session-details").performScrollTo().performClick()
+            app.onNodeWithTag("close-session-details").performClick()
+            waitForFullScreen(true)
+
+            // Leaving full screen stays off across dialogs until toggled back on.
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("toggle-full-screen").performScrollTo().performClick()
+            waitForFullScreen(false)
+
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("session-details").performScrollTo().performClick()
+            app.onNodeWithTag("close-session-details").performClick()
+            waitForFullScreen(false)
+
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("toggle-full-screen").performScrollTo().performClick()
+            waitForFullScreen(true)
+
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun waitForFullScreen(enabled: Boolean) {
+        app.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            val flags = app.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN
+            (flags != 0) == enabled
         }
     }
 

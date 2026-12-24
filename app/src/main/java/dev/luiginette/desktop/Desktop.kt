@@ -3,9 +3,13 @@
 
 package dev.luiginette.desktop
 
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.view.ViewTreeObserver
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,13 +21,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -47,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -73,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import dev.luiginette.R
@@ -105,7 +107,8 @@ internal class Controls {
     /** Set once the user picks an input mode (or one is restored), so the default stops applying. */
     var touchChosen by mutableStateOf(false)
     var nativeTouch by mutableStateOf(false)
-    var fullScreen by mutableStateOf(false)
+    /** Sessions start full screen; the user can exit from the More sheet or with Back. */
+    var fullScreen by mutableStateOf(true)
     var viewOnly by mutableStateOf(false)
 
     companion object {
@@ -136,6 +139,32 @@ private fun Modifier.project(area: DisplayArea, view: Viewport) = layout { measu
     val picture = measurable.measure(Constraints.fixed(view.width.roundToInt().coerceAtLeast(1), view.height.roundToInt().coerceAtLeast(1)))
     val origin = area.origin + view.origin
     layout(constraints.maxWidth, constraints.maxHeight) { picture.place(origin.x.roundToInt(), origin.y.roundToInt()) }
+}
+
+/** Covers the desktop's visible rectangle while leaving the viewport transform local to its canvas. */
+private fun Modifier.area(area: DisplayArea) = layout { measurable, constraints ->
+    val picture = measurable.measure(Constraints.fixed(area.layout.width, area.layout.height))
+    layout(constraints.maxWidth, constraints.maxHeight) {
+        picture.place(area.origin.x.roundToInt(), area.origin.y.roundToInt())
+    }
+}
+
+internal data class DesktopArea(val left: Int, val top: Int, val width: Int, val height: Int)
+
+/** Windowed content keeps bars/cutouts out of the picture; full screen lets hidden bars drop to zero insets. */
+internal fun desktopBounds(
+    availableWidth: Int,
+    availableHeight: Int,
+    left: Int,
+    top: Int,
+    right: Int,
+    bottom: Int,
+): DesktopArea? {
+    if (availableWidth <= 0 || availableHeight <= 0) return null
+    val width = availableWidth - left - right
+    val height = availableHeight - top - bottom
+    if (width <= 0 || height <= 0) return null
+    return DesktopArea(left, top, width, height)
 }
 
 /** The connection and frame mailbox outlive window changes. */
@@ -185,33 +214,44 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                 Column(Modifier.fillMaxSize().imePadding()) {
                     var available by remember { mutableStateOf(IntSize.Zero) }
                     Box(Modifier.weight(1f).fillMaxSize().onSizeChanged { available = it }) {
-                        // The picture always fills the whole window content area, including
-                        // under the system bars and display cutout. The keyboard only reduces
-                        // the pannable area; it never changes the frame size or fit scale.
+                        val density = LocalDensity.current
+                        val direction = LocalLayoutDirection.current
+                        val barInsets = desktopBarInsets()
+                        val safeLeft = barInsets.getLeft(density, direction)
+                        val safeTop = barInsets.getTop(density)
+                        val safeRight = barInsets.getRight(density, direction)
+                        val safeBottom = barInsets.getBottom(density)
+                        val area = desktopBounds(available.width, available.height, safeLeft, safeTop, safeRight, safeBottom)
                         val frameSize = if (media)
                             IntSize(options.mediaWidth, options.mediaHeight) else size
-                        val layout = if (windowSize.width > 0 && available.width == windowSize.width &&
-                            available.height in 1..windowSize.height && frameSize != IntSize.Zero
-                        ) Layout(windowSize.width, windowSize.height, available.height, frameSize.width, frameSize.height) else null
+                        // The remote picture scales and maps inside the Android-visible area.
+                        // Windowed mode stops at bars/cutout, full screen uses the hidden-bar
+                        // window, and the IME shrinks `available` so it scales instead of
+                        // creating a second local scroll. The Mac display size is untouched.
+                        val layout = if (area != null && frameSize != IntSize.Zero)
+                            Layout(area.width, area.height, area.height, frameSize.width, frameSize.height) else null
                         if (active) {
-                            val density = LocalDensity.current
-                            val main = if (media && layout != null) DisplayArea(Point(0f, 0f), layout, options.mediaLeft, options.mediaTop) else null
-                            val second = if (main != null && options.secondMediaWidth > 0 && options.secondMediaHeight > 0) {
-                                val barInsets = overlayBarInsets()
-                                val direction = LocalLayoutDirection.current
-                                val safeLeft = barInsets.getLeft(density, direction)
-                                val safeTop = barInsets.getTop(density)
-                                val safeRight = barInsets.getRight(density, direction)
-                                val safeBottom = barInsets.getBottom(density)
+                            val main = if (layout != null && area != null) DisplayArea(
+                                Point(area.left.toFloat(), area.top.toFloat()), layout,
+                                if (media) options.mediaLeft else 0, if (media) options.mediaTop else 0,
+                            ) else null
+                            val second = if (media && main != null && options.secondMediaWidth > 0 && options.secondMediaHeight > 0) {
+                                val secondInsets = overlayBarInsets()
+                                val secondLeft = secondInsets.getLeft(density, direction)
+                                val secondTop = secondInsets.getTop(density)
+                                val secondRight = secondInsets.getRight(density, direction)
+                                val secondBottom = secondInsets.getBottom(density)
                                 val pad = with(density) { 8.dp.toPx() }
-                                val usableWidth = (available.width - safeLeft - safeRight).coerceAtLeast(1)
-                                val usableHeight = (available.height - safeTop - safeBottom).coerceAtLeast(1)
+                                val usableWidth = (available.width - secondLeft - secondRight).coerceAtLeast(1)
+                                val usableHeight = (available.height - secondTop - secondBottom).coerceAtLeast(1)
                                 val scale = minOf((usableWidth - pad * 2) * 0.38f / options.secondMediaWidth,
                                     (usableHeight - pad * 2f) / options.secondMediaHeight).coerceAtLeast(0f)
                                 val w = (options.secondMediaWidth * scale).roundToInt().coerceAtLeast(1)
                                 val h = (options.secondMediaHeight * scale).roundToInt().coerceAtLeast(1)
-                                DisplayArea(Point((available.width - safeRight - pad - w).toFloat(),
-                                    (safeTop + pad).toFloat()),
+                                DisplayArea(Point(
+                                    available.width - secondRight - pad - w,
+                                    secondTop + pad,
+                                ),
                                     Layout(w, h, h, options.secondMediaWidth, options.secondMediaHeight),
                                     options.secondMediaLeft, options.secondMediaTop)
                             } else null
@@ -228,19 +268,21 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                     IntSize(options.secondMediaWidth, options.secondMediaHeight),
                                     Modifier.project(second, Viewport(second.layout)), second = true)
                             } else {
-                                DisplaySurface(image, input.viewport, Modifier.fillMaxSize())
+                                DisplaySurface(image, input.viewport,
+                                    main?.let { Modifier.area(it) } ?: Modifier.fillMaxSize())
                             }
                             RemoteDisplay(name, image, input, layout, controls, enabled, main, second)
-                            val statusTop = WindowInsets.statusBars.getTop(density)
-                            if (!controls.fullScreen && statusTop > 0) {
-                                StatusBarScrim(statusTop)
-                            }
-                            // The keyboard covers part of the pane but doesn't resize the virtual desktop.
+                            // High Performance always negotiates the device's real display
+                            // resolution. Full screen, window mode and the IME only change the
+                            // local scale/mapping, never the Mac display request.
                             val deviceScale = density.density.toDouble().takeIf { it > 0.0 } ?: 1.0
-                            val pointsW = windowSize.width.toDouble() / deviceScale
-                            val pointsH = windowSize.height.toDouble() / deviceScale
-                            LaunchedEffect(media, pointsW, pointsH, controls.keyboard, imeVisible) {
-                                if (media && !controls.keyboard && !imeVisible && pointsW > 0 && pointsH > 0) {
+                            val displaySize = deviceDisplaySize(LocalContext.current)
+                            val negotiated = displaySize.takeIf { it.width > 0 && it.height > 0 } ?: windowSize
+                            val pointsW = negotiated.width.toDouble() / deviceScale
+                            val pointsH = negotiated.height.toDouble() / deviceScale
+                            val configuration = LocalConfiguration.current
+                            LaunchedEffect(media, configuration.orientation, pointsW, pointsH) {
+                                if (media && pointsW > 0 && pointsH > 0) {
                                     delay(350)
                                     actions.resizeHighPerformance(pointsW, pointsH, deviceScale)
                                 }
@@ -267,7 +309,8 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                             if (status != null) {
                                 Box(Modifier.fillMaxSize().windowInsetsPadding(overlaySafeInsets())) {
                                     Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).testTag("session-status")
-                                        .semantics { liveRegion = LiveRegionMode.Polite }, shape = CircleShape, color = Chrome) {
+                                        .semantics { liveRegion = LiveRegionMode.Polite }, shape = CircleShape, color = Chrome,
+                                        contentColor = Color.White, border = Rim) {
                                         Text(stringResource(status), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                                     }
                                 }
@@ -295,40 +338,56 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
     }
 }
 
-@Composable
-private fun StatusBarScrim(heightPx: Int) {
-    val density = LocalDensity.current
-    val extent = with(density) { (heightPx + 16.dp.toPx()).toDp() }
-    Box(
-        Modifier.fillMaxWidth().height(extent).background(
-            Brush.verticalGradient(
-                0f to Color.Black.copy(alpha = 0.58f),
-                0.55f to Color.Black.copy(alpha = 0.45f),
-                1f to Color.Transparent,
-            ),
-        ),
-    )
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
+@Suppress("DEPRECATION")
 @Composable
 private fun SessionBars(fullScreen: Boolean) {
     val view = LocalView.current
-    DisposableEffect(view, fullScreen) {
-        val controller = view.windowInsetsController
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(view, lifecycle, fullScreen) {
+        val window = view.context.findActivity()?.window
+        val controller: WindowInsetsController? = window?.insetsController ?: view.windowInsetsController
         val previous = controller?.systemBarsBehavior
         val appearance = controller?.systemBarsAppearance ?: 0
         val flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        controller?.setSystemBarsAppearance(0, flags)
-        if (fullScreen) {
-            controller?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(PlatformInsets.Type.systemBars())
+        fun hide() {
+            // FLAG_FULLSCREEN is a no-op on stock Android 15+ edge-to-edge, but some
+            // vendor tablets still require it alongside WindowInsetsController.hide().
+            window?.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            if (controller == null) return
+            controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(PlatformInsets.Type.systemBars())
         }
+        fun show() {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            if (controller == null) return
+            controller.show(PlatformInsets.Type.systemBars())
+            if (previous != null) controller.systemBarsBehavior = previous
+        }
+        controller?.setSystemBarsAppearance(0, flags)
+        if (fullScreen) hide()
+        // The More sheet and file-login dialog are separate windows. Dismissing them,
+        // returning from a system picker or resuming from the background can hand the
+        // system bars back even though full screen is still selected, so re-assert
+        // immersion whenever this window regains focus or resumes.
+        val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            if (focused && fullScreen) hide()
+        }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && fullScreen) hide()
+        }
+        lifecycle.addObserver(observer)
         onDispose {
+            view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+            lifecycle.removeObserver(observer)
             controller?.setSystemBarsAppearance(appearance, flags)
-            if (fullScreen) {
-                controller?.show(PlatformInsets.Type.systemBars())
-                if (previous != null) controller.systemBarsBehavior = previous
-            }
+            if (fullScreen) show() else window?.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         }
     }
 }
