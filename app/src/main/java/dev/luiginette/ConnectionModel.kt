@@ -38,6 +38,13 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
+import dev.luiginette.ssh.SshSession
+import dev.luiginette.ssh.SshAuthenticationException
+import dev.luiginette.ssh.SshHostKeyRejectedException
+import dev.luiginette.ssh.SshTimeoutException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +60,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 
 internal sealed interface Prompt {
+    /** True when asked by the independent SSH file login while the desktop stays live. */
+    val fileLogin: Boolean get() = false
+
     class Credentials(
         val answer: Channel<Login>,
         /** Stored cipher when the password must be unlocked with biometrics before use. */
@@ -61,6 +71,14 @@ internal sealed interface Prompt {
         /** Account prefill override (SSH tunnel account); empty means the computer's account. */
         val account: String = "",
         val ssh: Boolean = false,
+        override val fileLogin: Boolean = false,
+        /** SSH asks for the user name and password together when no user name is configured. */
+        val needsUsername: Boolean = false,
+        /** 1 for the first request; greater than 1 means the previous password was rejected. */
+        val attempt: Int = 1,
+        val previousFailure: String? = null,
+        /** SSH server host, for the credential heading. */
+        val host: String = "",
     ) : Prompt
     class Select(val choices: Set<Choice>, val answer: CompletableDeferred<Choice>, val consoleUser: String = "") : Prompt
     class HostKey(
@@ -68,13 +86,28 @@ internal sealed interface Prompt {
         val fingerprint: String,
         val algorithm: String,
         val changed: Boolean,
-        val answer: CompletableDeferred<Boolean>,
+        val answer: CompletableDeferred<HostKeyReply>,
+        val previousFingerprint: String? = null,
+        val host: String = "",
+        val port: Int = 0,
+        override val fileLogin: Boolean = false,
+    ) : Prompt
+    class KeyPassphrase(
+        val keyName: String,
+        val attempt: Int,
+        val answer: CompletableDeferred<String?>,
+        override val fileLogin: Boolean = false,
     ) : Prompt
     class KeyboardInteractive(
         val prompts: List<dev.luiginette.ssh.SshPrompt>,
         val answer: CompletableDeferred<List<String>>,
+        val title: String = "",
+        val instruction: String = "",
+        override val fileLogin: Boolean = false,
     ) : Prompt
 }
+
+internal data class HostKeyReply(val accepted: Boolean, val remember: Boolean = false)
 
 /** Retained across configuration changes. No session data goes through SavedStateHandle. */
 internal class ConnectionModel(private val app: Application) : AndroidViewModel(app) {
@@ -83,6 +116,13 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
     private var focused = true
     private var running: Job? = null
     private var retry: Job? = null
+    // A separate file login belongs to the computer, not to one desktop connection attempt.
+    private var ownFiles by mutableStateOf<SshFileAccess?>(null)
+    private val fileQueue = dev.luiginette.transfer.TransferQueue()
+    private val fileJobs = mutableMapOf<String, Job>()
+    private val sftpWork = LinkedHashMap<String, SftpWork>()
+    private val sftpPreparations = java.util.concurrent.CopyOnWriteArraySet<Job>()
+    private var sftpRunner: Job? = null
     var active by mutableStateOf<Attempt?>(null)
         private set
 
@@ -95,13 +135,16 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         active = attempt
         running = viewModelScope.launch {
             // Apple Screen Sharing only: a server that is not a Mac fails with its reason.
-            val reason = try { runOnce(attempt, computer) } finally { attempt.closeMedia() }
+            val reason = try { runOnce(attempt, computer) } finally {
+                attempt.closeMedia()
+                attempt.endDesktopLogin()
+            }
             if (reason == null) return@launch
             if (active !== attempt) return@launch
             attempt.transfer.stop()
             attempt.prompt = null
             val wasLive = attempt.session.state.value.stage == Stage.LIVE
-            val transient = reason == Failure.NETWORK || reason == Failure.TIMEOUT
+            val transient = attempt.sshFailure == null && (reason == Failure.NETWORK || reason == Failure.TIMEOUT)
             // A DNS-SD grant must be re-resolved via the library, never retried against a stale IP.
             if (transient && computer.network == null && (wasLive || retries > 0) && retries < 4) {
                 attempt.reconnecting = true
@@ -148,10 +191,23 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
     }
 
     private suspend fun runViaTunnel(attempt: Attempt, computer: Computer) {
-        val ssh = attempt.establishTunnel(computer)
+        var ssh: SshSession? = null
         try {
-            val targetHost = if (computer.tunnelServerHost == computer.host) "127.0.0.1" else computer.host
-            val channel = ssh.openDirectTcpip(targetHost, computer.port)
+            val channel = try {
+                val connection = attempt.openSsh(computer)
+                ssh = connection
+                attempt.tunnelSession = connection
+                connection.openDirectTcpip(computer.hostFromServer, computer.port).also {
+                    attempt.tunnelFiles = SshFileAccess(computer, connection, independent = false)
+                }
+            } catch (error: IOException) {
+                attempt.sshFailure = sshError(error)
+                throw SessionException(when (error) {
+                    is SshAuthenticationException -> Failure.AUTHENTICATION
+                    is SocketTimeoutException, is SshTimeoutException -> Failure.TIMEOUT
+                    else -> Failure.NETWORK
+                })
+            }
             val remoteAddress = try {
                 computer.network?.getByName(computer.host) ?: InetAddress.getByName(computer.host)
             } catch (_: Exception) {
@@ -162,11 +218,20 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                 attempt.session.run(it) { InetSocketAddress(remoteAddress, computer.port) }
             }
         } finally {
-            ssh.close()
+            ssh?.close()
             attempt.tunnelSession = null
-            attempt.sftpClient = null
+            val files = attempt.tunnelFiles
+            attempt.tunnelFiles = null
+            withContext(NonCancellable) { files?.close() }
         }
     }
+
+    private fun sshError(error: Exception) = app.getString(when (error) {
+        is SshHostKeyRejectedException -> R.string.ssh_error_identity
+        is SshAuthenticationException -> R.string.ssh_error_credentials
+        is SocketTimeoutException, is SshTimeoutException -> R.string.ssh_error_timeout
+        else -> R.string.ssh_error_connection
+    })
 
     fun visible(value: Boolean) {
         foreground.value = value
@@ -180,17 +245,26 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         if (!value) active?.releaseInput()
     }
 
+    override fun onCleared() {
+        // viewModelScope is already cancelled here; closing a file login must not depend on it.
+        stop()
+        super.onCleared()
+    }
+
     fun stop() {
         val old = active ?: return
         active = null
         retry?.cancel()
         old.transfer.stop()
+        old.abortSshLogin()
+        old.signOutFiles()
+        fileQueue.clearCompleted()
         val job = running ?: return
         running = null
         old.session.disconnect()
-        old.tunnelSession?.close()
-        old.tunnelSession = null
-        old.sftpClient = null
+        old.tunnelSession?.let { ssh ->
+            viewModelScope.launch(NonCancellable + Dispatchers.IO) { ssh.close() }
+        }
         if (old.session.state.value.stage != Stage.LIVE) job.cancel()
         viewModelScope.launch {
             if (withTimeoutOrNull(timing.closeMs) { job.join() } == null) job.cancel()
@@ -475,7 +549,20 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         private var first = true
         private var audioOutput: AudioOutput? = null
 
-        override suspend fun login(): Login {
+        var sshFailure by mutableStateOf<String?>(null)
+        fun retryWithoutTunnel() {
+            if (active !== this || sshFailure == null || !computer.tunnelEnabled) return
+            stop()
+            // Don't carry a saved desktop password to an unverified direct route.
+            connect(computer.copy(tunnelEnabled = false, passwordCipher = null))
+        }
+
+        private var desktopLogin: Login? = null
+        override suspend fun login(): Login = requestDesktopLogin().also {
+            if (!computer.tunnelEnabled) desktopLogin = Login(it.account, it.password.copyOf())
+        }
+
+        private suspend fun requestDesktopLogin(): Login {
             // A Keystore-saved password signs in without a prompt. A biometric-locked one is
             // offered on the credentials screen, where the system prompt can unlock it.
             val stored = computer.passwordCipher
@@ -509,126 +596,375 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         }
 
         /** The live SSH session for the tunnel (and SFTP browsing), or null when not tunnelled. */
-        var tunnelSession: dev.luiginette.ssh.SshSession? = null
-        var sftpClient: dev.luiginette.ssh.SftpClient? = null
+        @Volatile var tunnelSession: SshSession? = null
+        var tunnelFiles by mutableStateOf<SshFileAccess?>(null)
+        override var fileLoginBusy by mutableStateOf(false)
+        override var fileLoginError by mutableStateOf<String?>(null)
+        override val canSignOutFiles: Boolean get() = ownFiles != null
+        private var fileLogin: Job? = null
         override var sftpPath by mutableStateOf<String?>(null)
         override var sftpEntries by mutableStateOf<List<dev.luiginette.ssh.SftpEntry>>(emptyList())
         override var sftpBusy by mutableStateOf(false)
 
-        suspend fun establishTunnel(computer: Computer): dev.luiginette.ssh.SshSession {
+        /**
+         * Opens an authenticated SSH connection for [computer]. The caller owns closing the
+         * returned session; this does not publish it as [tunnelSession]. [presetPassword] is a
+         * password already in hand for the same account and is offered before prompting.
+         */
+        suspend fun openSsh(computer: Computer, presetPassword: CharArray? = null): dev.luiginette.ssh.SshSession {
             val endpoint = "${computer.tunnelServerHost}:${computer.tunnelPort}"
-            val store = dev.luiginette.library.SshStore(app)
-            val keys = listOfNotNull(computer.tunnelKeyName?.let { name ->
-                val cipher = withContext(Dispatchers.IO) { store.keyCipher(name) } ?: return@let null
-                val text = withContext(Dispatchers.IO) { dev.luiginette.library.SecretStore.decrypt(cipher) }
-                    ?: throw IOException("Saved SSH key cannot be unlocked")
+            val host = computer.tunnelServerHost
+            val fileLogin = session.state.value.stage == Stage.LIVE
+            val keyName = computer.tunnelKeyName?.trim()?.takeIf { it.isNotEmpty() }
+            val wrongPassword = app.getString(R.string.ssh_login_wrong_password)
+
+            suspend fun askSshCredentials(
+                needsUsername: Boolean,
+                username: String,
+                attempt: Int,
+                previousFailure: String?,
+                biometricCipher: String? = null,
+                hasSavedPassword: Boolean = false,
+            ): Pair<String, CharArray> {
+                val channel = Channel<Login>(1, onUndeliveredElement = Login::close)
+                val request = Prompt.Credentials(
+                    answer = channel,
+                    biometricCipher = biometricCipher,
+                    hasSavedPassword = hasSavedPassword,
+                    account = if (needsUsername) "" else username,
+                    ssh = true,
+                    fileLogin = fileLogin,
+                    needsUsername = needsUsername,
+                    attempt = attempt,
+                    previousFailure = previousFailure,
+                    host = host,
+                )
                 try {
-                    dev.luiginette.ssh.SshKeys.parse(String(text))
-                } catch (error: Exception) {
-                    throw IOException("Saved SSH key is unusable: ${error.message}")
+                    present(request)
+                    val login = channel.receive()
+                    try {
+                        val account = if (needsUsername) login.account.trim() else username
+                        return account to login.password.copyOf()
+                    } finally {
+                        login.close()
+                    }
                 } finally {
-                    text.fill('\u0000')
+                    channel.cancel()
                 }
-            })
-            var savedPasswordUsed = false
-            val rawSocket = Socket().apply {
-                val address = computer.network?.getByName(computer.tunnelServerHost)
-                    ?: InetAddress.getByName(computer.tunnelServerHost)
-                connect(InetSocketAddress(address, computer.tunnelPort), 30_000)
-                tcpNoDelay = true
             }
+
+            suspend fun askInteractive(
+                title: String,
+                instruction: String,
+                prompts: List<dev.luiginette.ssh.SshPrompt>,
+            ): List<String> {
+                val request = Prompt.KeyboardInteractive(
+                    prompts = prompts,
+                    answer = CompletableDeferred(),
+                    title = title,
+                    instruction = instruction,
+                    fileLogin = fileLogin,
+                )
+                present(request)
+                return request.answer.await()
+            }
+
+            var username = computer.tunnelAccount.trim()
+            var presetChars: CharArray? = presetPassword?.takeIf { it.isNotEmpty() }?.copyOf()
+            var presetFromUser = false
+            if (username.isEmpty()) {
+                val (enteredName, enteredPassword) = askSshCredentials(
+                    needsUsername = true,
+                    username = "",
+                    attempt = 1,
+                    previousFailure = null,
+                )
+                username = enteredName
+                if (username.isEmpty()) {
+                    enteredPassword.fill('\u0000')
+                    presetChars?.fill('\u0000')
+                    throw SshAuthenticationException("SSH user name is required")
+                }
+                presetChars?.fill('\u0000')
+                presetChars = enteredPassword
+                presetFromUser = true
+            }
+            if (username.isEmpty()) {
+                presetChars?.fill('\u0000')
+                throw SshAuthenticationException("SSH user name is required")
+            }
+
+            var usedPreset = false
+            var usedSaved = false
+            var autoRejected = false
+            var autoWasBorrowed = false
+            var autoWasUserTyped = false
+            var userAttempts = 0
+            var biometricOffered = false
+
+            val passwordProvider: suspend () -> CharArray? = provider@{
+                if (!usedPreset) {
+                    usedPreset = true
+                    val current = presetChars
+                    presetChars = null
+                    if (current != null) {
+                        autoRejected = true
+                        autoWasUserTyped = presetFromUser
+                        autoWasBorrowed = !presetFromUser
+                        if (presetFromUser) userAttempts = 1
+                        val copy = current.copyOf()
+                        current.fill('\u0000')
+                        return@provider copy
+                    }
+                }
+                if (!usedSaved) {
+                    usedSaved = true
+                    val saved = computer.tunnelPasswordCipher
+                    if (!presetFromUser && computer.protection == SecretProtection.KEYSTORE && saved != null) {
+                        val chars = withContext(Dispatchers.IO) { SecretStore.decrypt(saved) }
+                        if (chars != null && chars.isNotEmpty()) {
+                            autoRejected = true
+                            autoWasBorrowed = false
+                            autoWasUserTyped = false
+                            return@provider chars
+                        }
+                        chars?.fill('\u0000')
+                    }
+                }
+                if (autoRejected) {
+                    autoRejected = false
+                    userAttempts = when {
+                        autoWasBorrowed -> 0
+                        autoWasUserTyped -> 1
+                        else -> 1 // a saved password counts as the first attempt
+                    }
+                    autoWasBorrowed = false
+                    autoWasUserTyped = false
+                }
+                userAttempts++
+                val attempt = userAttempts
+                val failure = if (attempt > 1) wrongPassword else null
+                val saved = computer.tunnelPasswordCipher
+                val biometric = saved?.takeIf {
+                    computer.protection == SecretProtection.BIOMETRIC && !biometricOffered
+                }
+                biometricOffered = true
+                val (_, password) = askSshCredentials(
+                    needsUsername = false,
+                    username = username,
+                    attempt = attempt,
+                    previousFailure = failure,
+                    biometricCipher = biometric,
+                    hasSavedPassword = saved != null,
+                )
+                password
+            }
+
+            val privateKeyProvider: suspend () -> dev.luiginette.ssh.SshPrivateKey? = provider@{
+                val name = keyName ?: return@provider null
+                val cipher = withContext(Dispatchers.IO) {
+                    dev.luiginette.library.SshStore(app).use { it.keyCipher(name) }
+                } ?: return@provider null
+                val secret = withContext(Dispatchers.IO) { SecretStore.decrypt(cipher) } ?: return@provider null
+                val text = String(secret)
+                secret.fill('\u0000')
+                var passphrase: CharArray? = null
+                var attempt = 1
+                try {
+                    while (true) {
+                        try {
+                            val parsed = withContext(Dispatchers.IO) {
+                                dev.luiginette.ssh.SshKeys.parse(text, passphrase)
+                            }
+                            return@provider parsed
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: dev.luiginette.ssh.SshKeys.EncryptedKey) {
+                            // Ask for the passphrase; the first ask is attempt 1.
+                        } catch (_: dev.luiginette.ssh.SshKeys.WrongPassphrase) {
+                            if (attempt >= 3) return@provider null
+                            attempt++
+                        } catch (_: Exception) {
+                            // A deleted or unusable key is simply not offered; password remains.
+                            return@provider null
+                        } finally {
+                            passphrase?.fill('\u0000')
+                            passphrase = null
+                        }
+                        if (attempt > 3) return@provider null
+                        val request = Prompt.KeyPassphrase(
+                            keyName = name,
+                            attempt = attempt,
+                            answer = CompletableDeferred(),
+                            fileLogin = fileLogin,
+                        )
+                        present(request)
+                        val entered = request.answer.await() ?: return@provider null
+                        passphrase = entered.toCharArray()
+                    }
+                    @Suppress("UNREACHABLE_CODE")
+                    null
+                } finally {
+                    passphrase?.fill('\u0000')
+                }
+            }
+
+            val hostKeyVerifier: suspend (dev.luiginette.ssh.SshHostKey) -> Boolean = { hostKey ->
+                val stored = withContext(Dispatchers.IO) {
+                    dev.luiginette.library.SshStore(app).use { it.hostKey(endpoint) }
+                }
+                if (stored != null && stored.algorithm == hostKey.algorithm &&
+                    stored.blob.contentEquals(hostKey.blob)
+                ) {
+                    true
+                } else {
+                    val request = Prompt.HostKey(
+                        endpoint = endpoint,
+                        fingerprint = hostKey.fingerprint,
+                        algorithm = hostKey.algorithm,
+                        changed = stored != null,
+                        answer = CompletableDeferred(),
+                        previousFingerprint = stored?.fingerprint,
+                        host = host,
+                        port = computer.tunnelPort,
+                        fileLogin = fileLogin,
+                    )
+                    present(request)
+                    val reply = request.answer.await()
+                    if (reply.accepted) {
+                        if (reply.remember) {
+                            withContext(Dispatchers.IO) {
+                                dev.luiginette.library.SshStore(app).use { it.saveHostKey(endpoint, hostKey) }
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+
+            val rawSocket = openSshSocket(computer)
             tunnelSocketRef = rawSocket
             val session = dev.luiginette.ssh.SshSession(
                 input = rawSocket.getInputStream(),
                 output = rawSocket.getOutputStream(),
-                username = computer.tunnelAccount,
-                hostKeyVerifier = { hostKey ->
-                    val stored = withContext(Dispatchers.IO) { store.hostKey(endpoint) }
-                    when {
-                        stored != null && stored.algorithm == hostKey.algorithm &&
-                            stored.blob.contentEquals(hostKey.blob) -> true
-                        else -> {
-                            val request = Prompt.HostKey(
-                                endpoint, hostKey.fingerprint, hostKey.algorithm,
-                                changed = stored != null,
-                                answer = CompletableDeferred(),
-                            )
-                            present(request)
-                            val accepted = request.answer.await()
-                            if (accepted) {
-                                withContext(Dispatchers.IO) { store.saveHostKey(endpoint, hostKey) }
-                            }
-                            accepted
-                        }
-                    }
+                username = username,
+                hostKeyVerifier = hostKeyVerifier,
+                passwordProvider = passwordProvider,
+                keyboardInteractive = { prompts -> askInteractive("", "", prompts) },
+                privateKeyProvider = privateKeyProvider,
+                interactiveProvider = { title, instruction, prompts ->
+                    askInteractive(title, instruction, prompts)
                 },
-                passwordProvider = {
-                    val stored = computer.tunnelPasswordCipher
-                    if (!savedPasswordUsed && computer.protection == SecretProtection.KEYSTORE && stored != null) {
-                        savedPasswordUsed = true
-                        withContext(Dispatchers.IO) { dev.luiginette.library.SecretStore.decrypt(stored) }
-                    } else {
-                        val channel = Channel<Login>(1, onUndeliveredElement = Login::close)
-                        val request = Prompt.Credentials(
-                            channel,
-                            biometricCipher = stored?.takeIf {
-                                computer.protection == SecretProtection.BIOMETRIC && !savedPasswordUsed
-                            },
-                            hasSavedPassword = stored != null,
-                            account = computer.tunnelAccount,
-                            ssh = true,
-                        )
-                        savedPasswordUsed = true
-                        present(request)
-                        try {
-                            channel.receive().let { login ->
-                                val password = login.password.copyOf()
-                                login.close()
-                                password
-                            }
-                        } finally {
-                            channel.cancel()
-                        }
-                    }
-                },
-                keyboardInteractive = { prompts ->
-                    val request = Prompt.KeyboardInteractive(prompts, CompletableDeferred())
-                    present(request)
-                    request.answer.await()
-                },
-                privateKeys = keys,
             )
-            tunnelSession = session
-            session.connect()
+            try {
+                session.connect()
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            } catch (error: Throwable) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { session.close() }
+                    runCatching { rawSocket.close() }
+                }
+                throw error
+            } finally {
+                if (tunnelSocketRef === rawSocket) tunnelSocketRef = null
+                presetChars?.fill('\u0000')
+                presetChars = null
+            }
             return session
         }
 
-        private var tunnelSocketRef: Socket? = null
+        @Volatile private var tunnelSocketRef: Socket? = null
 
-        override fun sshAvailable(): Boolean = tunnelSession != null
-
-        private suspend fun sftp(): dev.luiginette.ssh.SftpClient {
-            val ssh = tunnelSession ?: throw IOException("SSH tunnel is not available")
-            sftpClient?.let { return it }
-            val channel = ssh.openSessionSubsystem("sftp")
-            val client = dev.luiginette.ssh.SftpClient(channel)
-            sftpClient = client
-            return client
+        fun abortSshLogin() {
+            tunnelSocketRef?.let { socket -> runCatching { socket.close() } }
         }
 
+        suspend fun openSshSocket(computer: Computer): Socket = connectSshSocket(computer)
+
+        override fun sshAvailable(): Boolean = ownFiles != null || tunnelFiles != null
+
+        override fun signInFiles() {
+            if (active !== this || session.state.value.stage != Stage.LIVE || sshAvailable() || fileLoginBusy) return
+            val login = desktopLogin
+            val target = computer.fileTarget(login?.account.orEmpty())
+            val preset = login?.takeIf { it.account == target.tunnelAccount }?.password?.copyOf()
+            fileLoginError = null
+            fileLoginBusy = true
+            fileLogin = viewModelScope.launch {
+                var opened: SshSession? = null
+                try {
+                    withContext(Dispatchers.IO) { opened = openSsh(target, preset) }
+                    ensureActive()
+                    if (active !== this@Attempt || session.state.value.stage != Stage.LIVE) return@launch
+                    ownFiles = SshFileAccess(target, checkNotNull(opened), independent = true)
+                    opened = null
+                    sftpOpen(".")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (fileLogin === coroutineContext[Job]) fileLoginError = sshError(error)
+                } finally {
+                    preset?.fill('\u0000')
+                    if (fileLogin === coroutineContext[Job]) {
+                        fileLoginBusy = false
+                        prompt = null
+                        fileLogin = null
+                    }
+                    withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
+                }
+            }
+        }
+
+        fun cancelFileLogin() {
+            fileLogin?.cancel()
+            if (fileLoginBusy) abortSshLogin()
+            fileLogin = null
+            if (fileLoginBusy) prompt = null
+            fileLoginBusy = false
+            fileLoginError = null
+        }
+
+        override fun signOutFiles() {
+            cancelFileLogin()
+            stopSftpTransfers()
+            sftpPath = null
+            sftpEntries = emptyList()
+            val previous = ownFiles
+            ownFiles = null
+            if (previous != null) viewModelScope.launch(NonCancellable + Dispatchers.IO) { previous.close() }
+        }
+
+        fun endDesktopLogin() {
+            listing?.cancel()
+            desktopLogin?.close()
+            desktopLogin = null
+            cancelFileLogin()
+            if (active === this && computer.tunnelEnabled) stopSftpTransfers()
+        }
+
+        private suspend fun sftp() = (ownFiles ?: tunnelFiles)?.sftp() ?: throw IOException("SSH file access is unavailable")
+
+        private var listing: Job? = null
+
         override fun sftpOpen(path: String) {
-            viewModelScope.launch {
+            if (active !== this || !sshAvailable()) return
+            listing?.cancel()
+            listing = viewModelScope.launch {
                 sftpBusy = true
                 try {
                     val client = withContext(Dispatchers.IO) { sftp() }
                     val resolved = withContext(Dispatchers.IO) { client.realpath(path) }
                     val entries = withContext(Dispatchers.IO) { client.list(resolved) }
                     sftpPath = resolved
-                    sftpEntries = entries
+                    sftpEntries = entries.sortedByDescending { it.isDirectory }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: Exception) {
                     Toast.makeText(app, R.string.sftp_failed, Toast.LENGTH_LONG).show()
                 } finally {
-                    sftpBusy = false
+                    if (listing === coroutineContext[Job]) sftpBusy = false
                 }
             }
         }
@@ -641,54 +977,177 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         }
 
         override fun sftpDownload(remotePath: String) {
-            viewModelScope.launch {
-                sftpBusy = true
-                try {
-                    val client = withContext(Dispatchers.IO) { sftp() }
-                    val staging = java.io.File(downloadsDir, "sftp-${System.nanoTime()}").apply { mkdirs() }
-                    val saved = withContext(Dispatchers.IO) {
-                        val file = java.io.File(staging, remotePath.substringAfterLast('/').ifBlank { "download" })
-                        file.outputStream().use { out -> client.download(remotePath, out) }
-                        val destination = uniqueDownloadFile(file.name)
-                        if (!file.renameTo(destination)) {
-                            file.copyTo(destination, overwrite = true)
-                            file.delete()
-                        }
-                        destination
+            if (remotePath.isBlank()) return
+            val item = transferQueue.enqueue(
+                remotePath.substringAfterLast('/').ifBlank { "download" },
+                dev.luiginette.transfer.TransferQueue.Direction.DOWNLOAD,
+            )
+            sftpWork[item.id] = SftpWork.Download(remotePath)
+            pumpSftp()
+        }
+
+        override fun sftpUpload(uri: Uri, remoteDirectory: String) = sftpUpload(listOf(uri), remoteDirectory)
+
+        override fun sftpUpload(uris: List<Uri>, remoteDirectory: String) {
+            if (uris.isEmpty()) return
+            val preparation = viewModelScope.launch {
+                for (uri in uris) {
+                    val directory = java.io.File(
+                        java.io.File(app.cacheDir, "sftp-staging"),
+                        "upload-" + java.util.UUID.randomUUID(),
+                    )
+                    val prepared = try {
+                        withContext(Dispatchers.IO) { prepareSftpUpload(uri, directory) }
+                    } catch (cancelled: CancellationException) {
+                        deleteSftpStaging(directory)
+                        throw cancelled
+                    } catch (_: Exception) {
+                        deleteSftpStaging(directory)
+                        Toast.makeText(app, R.string.upload_failed, Toast.LENGTH_LONG).show()
+                        continue
                     }
-                    completedDownloads = downloadsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
-                    Toast.makeText(app, R.string.download_success, Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {
-                    Toast.makeText(app, R.string.download_failed, Toast.LENGTH_LONG).show()
+                    val item = transferQueue.enqueue(
+                        prepared.name,
+                        dev.luiginette.transfer.TransferQueue.Direction.UPLOAD,
+                    )
+                    sftpWork[item.id] = SftpWork.Upload(prepared.staged, prepared.size, remoteDirectory)
+                    pumpSftp()
+                }
+            }
+            sftpPreparations.add(preparation)
+            preparation.invokeOnCompletion { sftpPreparations.remove(preparation) }
+        }
+
+        private fun prepareSftpUpload(uri: Uri, directory: java.io.File): PreparedSftpUpload {
+            val (reportedName, _) = queryDocument(uri)
+            val safeName = reportedName.substringAfterLast('/').substringAfterLast('\\')
+                .ifBlank { "upload" }
+                .let { if (it == "." || it == "..") "upload" else it }
+            if (!directory.exists() && !directory.mkdirs()) throw IOException("Cannot create staging folder")
+            try {
+                val staged = java.io.File(directory, safeName)
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    staged.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IOException("Cannot open document")
+                return PreparedSftpUpload(reportedName.ifBlank { safeName }, staged, staged.length())
+            } catch (error: Throwable) {
+                deleteSftpStaging(directory)
+                throw error
+            }
+        }
+
+        private fun pumpSftp() {
+            if (sftpRunner?.isActive == true) return
+            sftpRunner = viewModelScope.launch {
+                try {
+                    while (true) {
+                        val next = sftpWork.entries.firstOrNull { (id, _) ->
+                            transferQueue.items.value.any {
+                                it.id == id && it.state == dev.luiginette.transfer.TransferQueue.State.WAITING
+                            }
+                        } ?: break
+                        val id = next.key
+                        val work = next.value
+                        val job = viewModelScope.launch {
+                            try {
+                                when (work) {
+                                    is SftpWork.Upload -> runSftpUpload(id, work)
+                                    is SftpWork.Download -> runSftpDownload(id, work)
+                                }
+                            } finally {
+                                sftpWork.remove(id)
+                                transferJobs.remove(id)
+                            }
+                        }
+                        transferJobs[id] = job
+                        job.join()
+                    }
                 } finally {
-                    sftpBusy = false
+                    if (sftpRunner === coroutineContext[kotlinx.coroutines.Job]) sftpRunner = null
                 }
             }
         }
 
-        override fun sftpUpload(uri: Uri, remoteDirectory: String) {
-            viewModelScope.launch {
-                sftpBusy = true
-                try {
-                    val client = withContext(Dispatchers.IO) { sftp() }
-                    withContext(Dispatchers.IO) {
-                        val nameAndSize = queryDocument(uri)
-                        app.contentResolver.openInputStream(uri)?.use { input ->
-                            client.upload(
-                                remoteDirectory.trimEnd('/') + "/" + nameAndSize.first,
-                                input,
-                                nameAndSize.second,
-                            )
-                        } ?: throw IOException("Cannot open document")
+        private suspend fun runSftpUpload(id: String, work: SftpWork.Upload) {
+            transferQueue.start(id)
+            try {
+                withContext(Dispatchers.IO) {
+                    val client = sftp()
+                    val remotePath = work.remoteDirectory.trimEnd('/') + "/" + work.staged.name
+                    work.staged.inputStream().use { input ->
+                        client.upload(remotePath, input, work.size) { written ->
+                            if (work.size > 0) transferQueue.progress(id, written.toDouble() / work.size)
+                        }
                     }
-                    sftpOpen(remoteDirectory)
-                    Toast.makeText(app, R.string.upload_success, Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {
-                    Toast.makeText(app, R.string.upload_failed, Toast.LENGTH_LONG).show()
-                } finally {
-                    sftpBusy = false
                 }
+                transferQueue.complete(id)
+                active?.takeIf { it.sftpPath == work.remoteDirectory }?.sftpOpen(work.remoteDirectory)
+                Toast.makeText(app, R.string.upload_success, Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) {
+                transferQueue.cancel(id)
+                throw cancelled
+            } catch (error: Exception) {
+                transferQueue.fail(id, error.message)
+                Toast.makeText(app, R.string.upload_failed, Toast.LENGTH_LONG).show()
+            } finally {
+                deleteSftpStaging(work.staged.parentFile)
             }
+        }
+
+        private suspend fun runSftpDownload(id: String, work: SftpWork.Download) {
+            transferQueue.start(id)
+            val staging = java.io.File(
+                java.io.File(app.cacheDir, "sftp-staging"),
+                "download-" + java.util.UUID.randomUUID(),
+            )
+            try {
+                if (!staging.exists() && !staging.mkdirs()) throw IOException("Cannot create staging folder")
+                val saved = withContext(Dispatchers.IO) {
+                    val client = sftp()
+                    val total = try {
+                        client.stat(work.remotePath).size
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val name = work.remotePath.substringAfterLast('/').ifBlank { "download" }
+                    val file = java.io.File(staging, name)
+                    file.outputStream().use { out ->
+                        client.download(work.remotePath, out) { written ->
+                            if (total != null && total > 0) {
+                                transferQueue.progress(id, written.toDouble() / total)
+                            }
+                        }
+                    }
+                    coroutineContext.ensureActive()
+                    val destination = uniqueDownloadFile(file.name)
+                    // Staging and downloads are both in the app cache. Never expose a partial copy.
+                    java.nio.file.Files.move(file.toPath(), destination.toPath())
+                    destination
+                }
+                active?.refreshDownloads()
+                transferQueue.complete(id, saved)
+                Toast.makeText(app, R.string.download_success, Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) {
+                transferQueue.cancel(id)
+                throw cancelled
+            } catch (error: Exception) {
+                transferQueue.fail(id, error.message)
+                Toast.makeText(app, R.string.download_failed, Toast.LENGTH_LONG).show()
+            } finally {
+                deleteSftpStaging(staging)
+            }
+        }
+
+        private fun deleteSftpStaging(directory: java.io.File?) {
+            if (directory == null) return
+            directory.deleteRecursively()
+        }
+
+        private fun discardSftpWork(id: String) {
+            val work = sftpWork.remove(id) ?: return
+            if (work is SftpWork.Upload) deleteSftpStaging(work.staged.parentFile)
         }
 
         private fun queryDocument(uri: Uri): Pair<String, Long> {
@@ -713,10 +1172,16 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             if (prompt === request) prompt = null
         }
 
-        fun acceptHostKey(request: Prompt.HostKey, accepted: Boolean) {
+        fun acceptHostKey(request: Prompt.HostKey, accepted: Boolean, remember: Boolean = false) {
             if (active !== this || prompt !== request) return
             prompt = null
-            request.answer.complete(accepted)
+            request.answer.complete(HostKeyReply(accepted, accepted && remember))
+        }
+
+        fun submitKeyPassphrase(request: Prompt.KeyPassphrase, passphrase: String?) {
+            if (active !== this || prompt !== request) return
+            prompt = null
+            request.answer.complete(passphrase)
         }
 
         fun submitKeyboardInteractive(request: Prompt.KeyboardInteractive, answers: List<String>) {
@@ -779,8 +1244,8 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override var dragPendingNames by mutableStateOf<List<String>?>(null)
         override var completedDownloads by mutableStateOf<List<java.io.File>>(emptyList())
         override var downloadProgress by mutableStateOf<Double?>(null)
-        override val transferQueue = dev.luiginette.transfer.TransferQueue()
-        private val transferJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
+        override val transferQueue get() = fileQueue
+        private val transferJobs get() = fileJobs
         private var downloadJob: kotlinx.coroutines.Job? = null
         private var currentDownloadItemId: String? = null
 
@@ -865,12 +1330,30 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
 
         override fun cancelTransfer(id: String) {
             transferQueue.cancel(id)
-            transferJobs.remove(id)?.cancel()
+            val job = transferJobs.remove(id)
+            if (job != null) job.cancel() else discardSftpWork(id)
             if (currentDownloadItemId == id) {
                 currentDownloadItemId = null
                 downloadJob = null
                 downloadProgress = null
             }
+        }
+
+        /** Stops queued and running SFTP work, removing each staged copy; native transfers are untouched. */
+        fun stopSftpTransfers() {
+            listing?.cancel()
+            listing = null
+            sftpBusy = false
+            val preparations = sftpPreparations.toList()
+            sftpPreparations.clear()
+            preparations.forEach { it.cancel() }
+            for (id in sftpWork.keys.toList()) {
+                transferQueue.cancel(id)
+                val job = transferJobs.remove(id)
+                if (job != null) job.cancel() else discardSftpWork(id)
+            }
+            sftpRunner?.cancel()
+            sftpRunner = null
         }
 
         override fun clearCompletedTransfers() {

@@ -55,11 +55,26 @@ data class Computer(
 ) {
     val displayName: String get() = name.ifBlank { host }
     /** SSH tunnel host: its own address, or this computer's. */
-    val tunnelServerHost: String get() = tunnelHost.ifBlank { host }
+    val tunnelServerHost: String get() = tunnelHost.trim().ifBlank { host }
+    val tunnelServerIsComputer: Boolean get() = tunnelServerHost.trim().equals(host.trim(), ignoreCase = true)
+    /** How the server on this machine reaches the computer itself through an SSH tunnel. */
+    val hostFromServer: String get() = if (tunnelServerIsComputer) "localhost" else host
     val tunnelAccount: String get() = tunnelUsername.ifBlank { account }
     val allowsHighPerformance: Boolean get() = !tunnelEnabled
     val effectiveMode: ConnectionMode get() = if (allowsHighPerformance) mode else ConnectionMode.STANDARD
+
+    /** Where the saved desktop password may be sent: address and port, plus its SSH route. */
+    internal val remoteDesktopRoute: String
+        get() {
+            val direct = credentialRoute(host, port)
+            return if (tunnelEnabled) "$direct via ${credentialRoute(tunnelServerHost, tunnelPort)}" else direct
+        }
+
+    /** Where the saved SSH password may be sent: the tunnel server's address and port. */
+    internal val sshPasswordRoute: String get() = credentialRoute(tunnelServerHost, tunnelPort)
 }
+
+private fun credentialRoute(host: String, port: Int): String = "${host.trim().lowercase()}:$port"
 
 /** A DNS-SD instance follows address changes, but a manual address must never be silently replaced. */
 internal data class SavedComputer(

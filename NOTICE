@@ -25,6 +25,13 @@ remotex — https://github.com/andrewtheguy/remotex
   hand-built Adaptive tile decoder test streams inherited via Marionette; files that follow them
   say so in their header comments.
 
+ConnectBot SSH Library (cbssh) — https://github.com/connectbot/cbssh
+  Copyright 2019–2026 Kenny Root and contributors. Apache License 2.0.
+  Used as the Maven dependency org.connectbot.sshlib:sshlib 0.6.16 for SSH/SFTP protocol,
+  key parsing and transport. Its transitive runtime dependencies (kotlinx-coroutines, Ktor,
+  KStateMachine, SLF4J, Tink, Kyber, Keccak and jBCrypt) are used under their respective
+  licenses.
+
 rootshell-vnc — https://github.com/kitknox/rootshell-vnc
   Copyright © 2026 Rootshell LLC, Kit Knox. MIT License.
   Algorithms and timing behaviour inherited via Marionette, marked in the files that use them:

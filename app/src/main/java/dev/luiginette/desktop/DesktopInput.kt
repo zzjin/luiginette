@@ -76,11 +76,19 @@ interface DesktopActions {
     val sftpPath: String? get() = null
     val sftpEntries: List<dev.luiginette.ssh.SftpEntry> get() = emptyList()
     val sftpBusy: Boolean get() = false
+    val fileLoginBusy: Boolean get() = false
+    val fileLoginError: String? get() = null
+    val canSignOutFiles: Boolean get() = false
     fun sshAvailable(): Boolean = false
+    fun signInFiles() {}
+    fun signOutFiles() {}
     fun sftpOpen(path: String) {}
     fun sftpParent() {}
     fun sftpDownload(remotePath: String) {}
     fun sftpUpload(uri: Uri, remoteDirectory: String) {}
+    fun sftpUpload(uris: List<Uri>, remoteDirectory: String) {
+        uris.forEach { sftpUpload(it, remoteDirectory) }
+    }
     fun attachVideoSurface(surface: Surface, width: Int, height: Int)
     fun detachVideoSurface(surface: Surface)
     fun attachSecondVideoSurface(surface: Surface, width: Int, height: Int) {}

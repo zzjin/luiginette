@@ -1,20 +1,99 @@
 // Copyright © 2026 Luiginette contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Parsing of unencrypted OpenSSH-format private keys and PEM keys (PKCS#8 and PKCS#1).
-// Encrypted OpenSSH keys (bcrypt_pbkdf) are reported as unsupported rather than silently
-// misparsed; the caller surfaces that to the user.
+// OpenSSH and PEM private-key parsing, generation, and public-key formatting backed by
+// ConnectBot sshlib (cbssh) and the platform JCA providers.
 
 package dev.luiginette.ssh
 
 import java.math.BigInteger
-import java.security.KeyFactory
-import java.security.interfaces.ECPublicKey
-import java.security.interfaces.RSAPublicKey
-import java.security.spec.PKCS8EncodedKeySpec
-import java.security.spec.RSAPrivateKeySpec
-import java.security.spec.RSAPublicKeySpec
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.RSAKeyGenParameterSpec
 import java.util.Base64
+import org.connectbot.sshlib.AuthPublicKey
+import org.connectbot.sshlib.SshSigning
+
+/** The kinds of SSH key that can be made and imported, mirroring the reference's SSHKeyType. */
+enum class SshKeyType(
+    val title: String,
+    val sizes: List<Int>,
+    val defaultSize: Int,
+) {
+    ED25519("Ed25519", listOf(256), 256),
+    ECDSA("ECDSA", listOf(256, 384, 521), 256),
+    RSA("RSA", listOf(1024, 2048, 3072, 4096), 3072),
+}
+
+/** A kind of key and its size in bits; an invalid size falls back to the type's default. */
+class SshKeyAlgorithm private constructor(val type: SshKeyType, val bits: Int) {
+    constructor(type: SshKeyType, bits: Int? = null) : this(
+        type,
+        bits?.takeIf { it in type.sizes } ?: type.defaultSize,
+    )
+
+    val sshName: String
+        get() = when (type) {
+            SshKeyType.ED25519 -> "ssh-ed25519"
+            SshKeyType.ECDSA -> "ecdsa-sha2-$curveName"
+            SshKeyType.RSA -> "ssh-rsa"
+        }
+
+    val curveName: String
+        get() = "nistp$bits"
+
+    val title: String
+        get() = when (type) {
+            SshKeyType.ED25519 -> type.title
+            SshKeyType.ECDSA, SshKeyType.RSA -> "${type.title} ${sizeTitle(bits)}"
+        }
+
+    fun sizeTitle(bits: Int): String = if (type == SshKeyType.ECDSA) "P-$bits" else bits.toString()
+
+    /** RSA below 2048 bits can be broken with enough computing power. */
+    val isRecommended: Boolean
+        get() = type != SshKeyType.RSA || bits >= 2048
+
+    override fun equals(other: Any?): Boolean =
+        other is SshKeyAlgorithm && type == other.type && bits == other.bits
+
+    override fun hashCode(): Int = 31 * type.hashCode() + bits
+
+    override fun toString(): String = title
+
+    companion object {
+        val Ed25519 = SshKeyAlgorithm(SshKeyType.ED25519)
+    }
+}
+
+/** A parsed or generated private key, ready for public-key authentication through cbssh. */
+class SshPrivateKey internal constructor(
+    val algorithm: String,
+    val publicBlob: ByteArray,
+    val signatureAlgorithm: String,
+    private val keyPair: KeyPair,
+    /** The private key file text (OpenSSH or PEM). */
+    val text: String = "",
+    /** The comment stored with an unencrypted OpenSSH key, or empty. */
+    val comment: String = "",
+    /** Whether the key file is passphrase-protected. */
+    val isEncrypted: Boolean = false,
+) {
+    val fingerprint: String get() = SshKeys.fingerprint(publicBlob)
+
+    val typeName: String get() = SshKeys.typeName(algorithm, publicBlob)
+
+    /** The line to add to `~/.ssh/authorized_keys`, using [name] when there is no comment. */
+    fun authorizedKeysLine(name: String = ""): String =
+        SshKeys.authorizedKeysLine(publicBlob, comment.ifBlank { name })
+
+    internal fun authKey(): AuthPublicKey = AuthPublicKey(signatureAlgorithm, publicBlob)
+
+    internal fun sign(algorithmName: String, data: ByteArray): ByteArray =
+        SshSigning.signWithKeyPair(algorithmName, keyPair, data)
+}
 
 object SshKeys {
     class UnsupportedKey(message: String) : Exception(message)
@@ -25,259 +104,302 @@ object SshKeys {
     /** The passphrase did not decrypt the key. */
     class WrongPassphrase : Exception("Wrong passphrase")
 
+    private const val OPENSSH_LABEL = "OPENSSH PRIVATE KEY"
+    private val OPENSSH_MAGIC = "openssh-key-v1\u0000".toByteArray(Charsets.US_ASCII)
+
     fun parse(text: String, passphrase: CharArray? = null): SshPrivateKey {
-        val trimmed = text.trim()
-        return if (trimmed.contains("BEGIN OPENSSH PRIVATE KEY")) {
-            parseOpenSsh(trimmed, passphrase)
-        } else if (trimmed.contains("BEGIN")) {
-            parsePem(trimmed)
-        } else {
+        val block = extractKeyBlock(text) ?: throw UnsupportedKey("Not a recognized private key")
+        val label = block.substringAfter("-----BEGIN ").substringBefore("-----")
+        if (label == "DSA PRIVATE KEY") throw UnsupportedKey("Unsupported key type DSA")
+        if (label !in setOf(OPENSSH_LABEL, "RSA PRIVATE KEY", "EC PRIVATE KEY", "PRIVATE KEY", "ENCRYPTED PRIVATE KEY")) {
             throw UnsupportedKey("Not a recognized private key")
         }
+        val encryptedAs = encryptionKind(block)
+        val pass = passphrase?.let { String(it) }
+        if (encryptedAs != null && pass == null) throw EncryptedKey(encryptedAs)
+        val keyPair = try {
+            org.connectbot.sshlib.SshKeys.ensureEd25519Support()
+            org.connectbot.sshlib.SshKeys.decodePemPrivateKey(block.trim(), pass)
+        } catch (error: Exception) {
+            if (encryptedAs != null && pass != null) throw WrongPassphrase()
+            throw UnsupportedKey(error.message ?: "Unsupported private key")
+        }
+        val publicKey = try {
+            SshSigning.encodePublicKey(keyPair)
+        } catch (error: Exception) {
+            throw UnsupportedKey(error.message ?: "Unsupported private key")
+        }
+        if (!supported(publicKey.algorithmName)) throw UnsupportedKey("Unsupported key type ${publicKey.algorithmName}")
+        val comment = if (encryptedAs == null) openSshComment(block) else ""
+        return SshPrivateKey(
+            algorithm = publicKey.algorithmName,
+            publicBlob = publicKey.publicKeyBlob,
+            signatureAlgorithm = publicKey.algorithmName,
+            keyPair = keyPair,
+            text = block.trimEnd() + "\n",
+            comment = comment,
+            isEncrypted = encryptedAs != null,
+        )
     }
 
-    private fun parseOpenSsh(text: String, passphrase: CharArray?): SshPrivateKey {
-        val der = decodePemBody(text)
-        val cursor = Cursor(der)
-        val magic = cursor.take(15).toString(Charsets.US_ASCII)
-        require(magic == "openssh-key-v1\u0000") { "Bad OpenSSH key magic" }
-        val cipherName = cursor.string().toString(Charsets.US_ASCII)
-        val kdfName = cursor.string().toString(Charsets.US_ASCII)
-        val kdfOptions = cursor.string()
-        var privateSection = cursor.let { after ->
-            val keyCount = after.u32()
-            require(keyCount == 1) { "Only single-key files are supported" }
-            after.string() // public key blob (rebuilt below from the private half)
-            after.string()
+    /** Creates a new unencrypted OpenSSH private key using JCA and cbssh's standard writer. */
+    fun generate(
+        algorithm: SshKeyAlgorithm = SshKeyAlgorithm.Ed25519,
+        comment: String = "",
+    ): SshPrivateKey {
+        org.connectbot.sshlib.SshKeys.ensureEd25519Support()
+        val keyPair = when (algorithm.type) {
+            SshKeyType.ED25519 -> KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+            SshKeyType.ECDSA -> {
+                val curve = when (algorithm.bits) {
+                    256 -> "secp256r1"
+                    384 -> "secp384r1"
+                    521 -> "secp521r1"
+                    else -> throw UnsupportedKey("Unsupported ECDSA size ${algorithm.bits}")
+                }
+                KeyPairGenerator.getInstance("EC").apply {
+                    initialize(ECGenParameterSpec(curve))
+                }.generateKeyPair()
+            }
+            SshKeyType.RSA -> KeyPairGenerator.getInstance("RSA").apply {
+                initialize(RSAKeyGenParameterSpec(algorithm.bits, RSAKeyGenParameterSpec.F4))
+            }.generateKeyPair()
         }
-        if (cipherName != "none" || kdfName != "none") {
-            if (passphrase == null) throw EncryptedKey(cipherName)
-            require(kdfName == "bcrypt") { "Unsupported key derivation $kdfName" }
-            val cipherLength = when (cipherName) {
-                "aes256-ctr" -> 32
-                "aes128-ctr" -> 16
-                else -> throw UnsupportedKey("Unsupported key cipher $cipherName")
-            }
-            val options = Cursor(kdfOptions)
-            val salt = options.string()
-            val rounds = options.u32()
-            val passBytes = String(passphrase).toByteArray(Charsets.UTF_8)
-            val derived = try {
-                BcryptPbkdf.derive(passBytes, salt, cipherLength + 16, rounds)
-            } finally {
-                passBytes.fill(0)
-            }
-            privateSection = try {
-                val cipher = javax.crypto.Cipher.getInstance("AES/CTR/NoPadding")
-                cipher.init(
-                    javax.crypto.Cipher.DECRYPT_MODE,
-                    javax.crypto.spec.SecretKeySpec(derived, 0, cipherLength, "AES"),
-                    javax.crypto.spec.IvParameterSpec(derived, cipherLength, 16),
-                )
-                cipher.doFinal(privateSection)
-            } finally {
-                derived.fill(0)
-            }
-        }
-        val inner = Cursor(privateSection)
-        val check1 = inner.u32()
-        val check2 = inner.u32()
-        if (check1 != check2) {
-            // A passphrase was given but the two check values differ: it was wrong.
-            if (passphrase != null) throw WrongPassphrase()
-            throw UnsupportedKey("Corrupt OpenSSH key checksums")
-        }
-        val algorithm = inner.string().toString(Charsets.US_ASCII)
-        return when (algorithm) {
-            "ssh-ed25519" -> {
-                inner.string() // public key
-                val private64 = inner.string()
-                require(private64.size == 64) { "Bad Ed25519 private key length" }
-                SshPrivateKey.ed25519(private64.copyOf(32))
-            }
-            "ssh-rsa" -> {
-                val n = inner.mpint()
-                val e = inner.mpint()
-                val d = inner.mpint()
-                val iqmp = inner.mpint()
-                val p = inner.mpint()
-                val q = inner.mpint()
-                val privateSpec = RSAPrivateKeySpec(n, d)
-                val privateKey = KeyFactory.getInstance("RSA").generatePrivate(privateSpec)
-                val public = KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(n, e)) as RSAPublicKey
-                @Suppress("UNUSED_EXPRESSION")
-                iqmp; p; q
-                SshPrivateKey.rsa(privateKey, public)
-            }
-            "ecdsa-sha2-nistp256" -> {
-                val curve = inner.string().toString(Charsets.US_ASCII)
-                require(curve == "nistp256") { "Only nistp256 keys are supported" }
-                val qBytes = inner.string()
-                val d = inner.mpint()
-                val privateKey = ecPrivateFrom(d, curve)
-                val public = ecPublicFromPointBytes(qBytes)
-                SshPrivateKey.ecdsa(privateKey, public, curve)
-            }
-            else -> throw UnsupportedKey("Unsupported key type $algorithm")
-        }
+        val publicKey = SshSigning.encodePublicKey(keyPair)
+        val encoded = org.connectbot.sshlib.SshKeys.encodeOpenSshPrivateKey(keyPair, null)
+        val text = if (comment.isEmpty()) encoded else addOpenSshComment(encoded, comment)
+        return SshPrivateKey(
+            algorithm = publicKey.algorithmName,
+            publicBlob = publicKey.publicKeyBlob,
+            signatureAlgorithm = publicKey.algorithmName,
+            keyPair = keyPair,
+            text = text,
+            comment = comment,
+            isEncrypted = false,
+        )
     }
 
-    private fun parsePem(text: String): SshPrivateKey {
-        val der = decodePemBody(text)
-        val rsaPrivateMarker = text.contains("BEGIN RSA PRIVATE KEY")
-        if (rsaPrivateMarker) {
-            // PKCS#1: SEQUENCE of integers (version, n, e, d, p, q, dp, dq, qinv).
-            val cursor = DerReader(der)
-            cursor.expectSequence()
-            cursor.integer() // version
-            val n = cursor.integer()
-            val e = cursor.integer()
-            val d = cursor.integer()
-            cursor.integer(); cursor.integer(); cursor.integer(); cursor.integer(); cursor.integer()
-            val privateKey = KeyFactory.getInstance("RSA").generatePrivate(RSAPrivateKeySpec(n, d))
-            val public = KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(n, e)) as RSAPublicKey
-            return SshPrivateKey.rsa(privateKey, public)
-        }
-        // PKCS#8: let JCA parse it, then classify by trying RSA first, then EC.
-        try {
-            val rsa = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(der))
-            val crt = rsa as java.security.interfaces.RSAPrivateCrtKey
-            val public = KeyFactory.getInstance("RSA").generatePublic(
-                RSAPublicKeySpec(crt.modulus, crt.publicExponent),
-            ) as RSAPublicKey
-            return SshPrivateKey.rsa(rsa, public)
-        } catch (_: Exception) {
-            // Not an RSA key; try EC below.
-        }
-        val ec = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(der))
-            ?: throw UnsupportedKey("Unsupported PEM key")
-        val privateEc = ec as java.security.interfaces.ECPrivateKey
-        val algParams = java.security.AlgorithmParameters.getInstance("EC")
-        algParams.init(java.security.spec.ECGenParameterSpec("secp256r1"))
-        val spec = algParams.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
-        val point = ecMultiply(spec, privateEc.s)
-        val public = KeyFactory.getInstance("EC").generatePublic(
-            java.security.spec.ECPublicKeySpec(point, spec),
-        ) as ECPublicKey
-        return SshPrivateKey.ecdsa(ec, public, "nistp256")
+    fun generate(type: SshKeyType, bits: Int? = null, comment: String = ""): SshPrivateKey =
+        generate(SshKeyAlgorithm(type, bits), comment)
+
+    /** The SSH key type name at the start of a wire-format public key blob. */
+    fun algorithmOf(publicBlob: ByteArray): String {
+        if (publicBlob.size < 4) return ""
+        val length = ((publicBlob[0].toInt() and 0xff) shl 24) or
+            ((publicBlob[1].toInt() and 0xff) shl 16) or
+            ((publicBlob[2].toInt() and 0xff) shl 8) or
+            (publicBlob[3].toInt() and 0xff)
+        if (length < 0 || length > publicBlob.size - 4) return ""
+        return String(publicBlob, 4, length, Charsets.US_ASCII)
     }
 
-    /** Affine P-256 point multiplication by double-and-add (public-key derivation only). */
-    private fun ecMultiply(
-        spec: java.security.spec.ECParameterSpec,
-        scalar: BigInteger,
-    ): java.security.spec.ECPoint {
-        val p = (spec.curve.field as java.security.spec.ECFieldFp).p
-        val a = (spec.curve as java.security.spec.EllipticCurve).a
-        fun add(p1: Pair<BigInteger, BigInteger>?, p2: Pair<BigInteger, BigInteger>): Pair<BigInteger, BigInteger> {
-            if (p1 == null) return p2
-            val (x1, y1) = p1
-            val (x2, y2) = p2
-            val slope = if (x1 == x2 && y1 == y2) {
-                x1.multiply(x1).multiply(BigInteger.valueOf(3)).add(a)
-                    .multiply(y1.shiftLeft(1).modInverse(p)).mod(p)
-            } else {
-                y2.subtract(y1).multiply(x2.subtract(x1).mod(p).modInverse(p)).mod(p)
-            }
-            val x3 = slope.multiply(slope).subtract(x1).subtract(x2).mod(p)
-            val y3 = slope.multiply(x1.subtract(x3)).subtract(y1).mod(p)
-            return x3 to y3
+    /** "SHA256:" and the unpadded base64 digest of the public key, as `ssh-keygen -l` prints it. */
+    fun fingerprint(publicBlob: ByteArray): String =
+        "SHA256:" + Base64.getEncoder().withoutPadding()
+            .encodeToString(MessageDigest.getInstance("SHA-256").digest(publicBlob))
+
+    /** A standard `authorized_keys` line for the public key. */
+    fun authorizedKeysLine(publicBlob: ByteArray, comment: String = ""): String {
+        val type = algorithmOf(publicBlob)
+        val encoded = Base64.getEncoder().encodeToString(publicBlob)
+        val label = comment.trim()
+        return if (label.isEmpty()) "$type $encoded" else "$type $encoded $label"
+    }
+
+    /** "Ed25519", "ECDSA P-256", "RSA 3072", or "SSH Key" for an unknown type. */
+    fun typeName(algorithm: String, publicBlob: ByteArray? = null): String = when {
+        algorithm == "ssh-ed25519" -> "Ed25519"
+        algorithm == "ssh-rsa" -> publicBlob?.let(::rsaBits)?.let { "RSA $it" } ?: "RSA"
+        algorithm == "ecdsa" -> "ECDSA"
+        algorithm.startsWith("ecdsa-sha2-nistp") -> "ECDSA P-" + algorithm.removePrefix("ecdsa-sha2-nistp")
+        else -> "SSH Key"
+    }
+
+    private fun supported(algorithm: String): Boolean =
+        algorithm == "ssh-ed25519" || algorithm == "ssh-rsa" || algorithm.startsWith("ecdsa-sha2-nistp")
+
+    private fun rsaBits(publicBlob: ByteArray): Int? {
+        val cursor = WireCursor(publicBlob)
+        cursor.string() ?: return null
+        cursor.string() ?: return null
+        val modulus = cursor.string() ?: return null
+        if (modulus.isEmpty()) return null
+        return BigInteger(1, modulus).bitLength()
+    }
+
+    /**
+     * Finds the PEM/OpenSSH private-key block inside pasted text, ignoring surrounding text.
+     * Works on the ciphertext as-is: nothing is decrypted or rewritten here.
+     */
+    private fun extractKeyBlock(text: String): String? {
+        val beginMarker = "-----BEGIN "
+        val begin = text.indexOf(beginMarker)
+        if (begin < 0) return null
+        val labelStart = begin + beginMarker.length
+        val labelEnd = text.indexOf("-----", labelStart)
+        if (labelEnd < 0) return null
+        val label = text.substring(labelStart, labelEnd)
+        val endMarker = "-----END $label-----"
+        val end = text.indexOf(endMarker, labelEnd + 5)
+        if (end < 0) return null
+        return text.substring(begin, end + endMarker.length).trimEnd()
+    }
+
+    /**
+     * cbssh exposes decoding, while the UI needs to know whether to ask for a passphrase
+     * before trying to decode. Only the clear-text header fields are inspected here.
+     */
+    private fun encryptionKind(block: String): String? = when {
+        block.startsWith("-----BEGIN ENCRYPTED PRIVATE KEY-----") -> "pkcs8"
+        block.startsWith("-----BEGIN RSA PRIVATE KEY-----") || block.startsWith("-----BEGIN EC PRIVATE KEY-----") ->
+            if (block.contains("Proc-Type: 4,ENCRYPTED", ignoreCase = true) ||
+                block.contains("DEK-Info:", ignoreCase = true)
+            ) "pem" else null
+        block.startsWith("-----BEGIN $OPENSSH_LABEL-----") -> openSshCipher(block)
+        else -> null
+    }
+
+    private fun openSshCipher(block: String): String? {
+        val bytes = decodeOpenSshBody(block) ?: return null
+        if (bytes.size < OPENSSH_MAGIC.size || !bytes.copyOfRange(0, OPENSSH_MAGIC.size).contentEquals(OPENSSH_MAGIC)) {
+            return null
         }
-        var result: Pair<BigInteger, BigInteger>? = null
-        var addend: Pair<BigInteger, BigInteger>? = spec.generator.let { it.affineX to it.affineY }
-        var bits = scalar
-        while (bits.signum() > 0) {
-            if (bits.testBit(0)) result = add(result, addend!!)
-            addend = add(addend, addend!!)
-            bits = bits.shiftRight(1)
+        val cursor = WireCursor(bytes, OPENSSH_MAGIC.size)
+        val cipher = cursor.string()?.toString(Charsets.US_ASCII) ?: return null
+        val kdf = cursor.string()?.toString(Charsets.US_ASCII) ?: return null
+        return if (cipher != "none" || kdf != "none") cipher.ifEmpty { kdf.ifEmpty { "encrypted" } } else null
+    }
+
+    /** Reads the comment of an unencrypted OpenSSH key from its clear-text private section. */
+    private fun openSshComment(block: String): String {
+        if (!block.startsWith("-----BEGIN $OPENSSH_LABEL-----")) return ""
+        val bytes = decodeOpenSshBody(block) ?: return ""
+        if (bytes.size < OPENSSH_MAGIC.size || !bytes.copyOfRange(0, OPENSSH_MAGIC.size).contentEquals(OPENSSH_MAGIC)) {
+            return ""
         }
-        val (x, y) = result ?: return java.security.spec.ECPoint.POINT_INFINITY
-        return java.security.spec.ECPoint(x, y)
+        val cursor = WireCursor(bytes, OPENSSH_MAGIC.size)
+        val cipher = cursor.string()?.toString(Charsets.US_ASCII) ?: return ""
+        cursor.string() ?: return ""
+        cursor.string() ?: return ""
+        if (cursor.uint32() != 1) return ""
+        val publicKey = cursor.string() ?: return ""
+        val privateSection = cursor.string() ?: return ""
+        if (cipher != "none") return ""
+        val type = algorithmOf(publicKey)
+        val fields = when {
+            type == "ssh-ed25519" -> 2
+            type == "ssh-rsa" -> 6
+            type.startsWith("ecdsa-sha2-") -> 3
+            else -> return ""
+        }
+        val inner = WireCursor(privateSection)
+        val check1 = inner.uint32() ?: return ""
+        val check2 = inner.uint32() ?: return ""
+        if (check1 != check2) return ""
+        val innerType = inner.string()?.toString(Charsets.US_ASCII) ?: return ""
+        if (innerType != type) return ""
+        for (i in 0 until fields) {
+            inner.string() ?: return ""
+        }
+        val comment = inner.string() ?: return ""
+        return comment.toString(Charsets.UTF_8)
     }
 
-    private fun ecPrivateFrom(d: BigInteger, curve: String): java.security.PrivateKey {
-        val params = java.security.AlgorithmParameters.getInstance("EC")
-        params.init(java.security.spec.ECGenParameterSpec(curve))
-        val spec = params.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
-        return KeyFactory.getInstance("EC").generatePrivate(java.security.spec.ECPrivateKeySpec(d, spec))
-    }
-
-    private fun ecPublicFromPointBytes(q: ByteArray): ECPublicKey {
-        val params = java.security.AlgorithmParameters.getInstance("EC")
-        params.init(java.security.spec.ECGenParameterSpec("secp256r1"))
-        val spec = params.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
-        require(q.size == 65 && q[0].toInt() == 4) { "Bad EC public point" }
-        val x = BigInteger(1, q.copyOfRange(1, 33))
-        val y = BigInteger(1, q.copyOfRange(33, 65))
-        return KeyFactory.getInstance("EC").generatePublic(
-            java.security.spec.ECPublicKeySpec(java.security.spec.ECPoint(x, y), spec),
-        ) as ECPublicKey
-    }
-
-    private fun decodePemBody(text: String): ByteArray {
-        val body = text.lineSequence()
-            .map { it.trim() }
-            .filterNot { it.startsWith("-----") }
-            .joinToString("")
+    private fun decodeOpenSshBody(block: String): ByteArray? {
+        val body = block
+            .substringAfter("-----BEGIN $OPENSSH_LABEL-----")
+            .substringBefore("-----END $OPENSSH_LABEL-----")
+            .filterNot { it.isWhitespace() }
         return try {
-            Base64.getMimeDecoder().decode(body)
+            Base64.getDecoder().decode(body)
         } catch (_: Exception) {
-            throw UnsupportedKey("Key file is not valid PEM/base64")
+            null
         }
     }
 
-    private class Cursor(private val bytes: ByteArray) {
-        private var position = 0
-
-        fun take(count: Int): ByteArray {
-            val result = bytes.copyOfRange(position, position + count)
-            position += count
-            return result
+    /**
+     * Stores a comment in an unencrypted OpenSSH key from cbssh's writer (which leaves it empty).
+     * Only the clear-text key container is re-serialized; the key material is unchanged.
+     */
+    private fun addOpenSshComment(armored: String, comment: String): String {
+        val raw = decodeOpenSshBody(armored) ?: return armored
+        if (raw.size < OPENSSH_MAGIC.size || !raw.copyOfRange(0, OPENSSH_MAGIC.size).contentEquals(OPENSSH_MAGIC)) {
+            return armored
         }
+        val cursor = WireCursor(raw, OPENSSH_MAGIC.size)
+        val cipher = cursor.string() ?: return armored
+        val kdf = cursor.string() ?: return armored
+        val kdfOptions = cursor.string() ?: return armored
+        val count = cursor.uint32() ?: return armored
+        if (cipher.toString(Charsets.US_ASCII) != "none" || kdf.toString(Charsets.US_ASCII) != "none" || count != 1) {
+            return armored
+        }
+        val publicKey = cursor.string() ?: return armored
+        val privateSection = cursor.string() ?: return armored
+        val inner = WireCursor(privateSection)
+        val check1 = inner.uint32() ?: return armored
+        val check2 = inner.uint32() ?: return armored
+        if (check1 != check2) return armored
+        val type = inner.string() ?: return armored
+        val fields = when (type.toString(Charsets.US_ASCII)) {
+            "ssh-ed25519" -> 2
+            "ssh-rsa" -> 6
+            else -> if (type.toString(Charsets.US_ASCII).startsWith("ecdsa-sha2-")) 3 else return armored
+        }
+        val values = ArrayList<ByteArray>(fields)
+        for (i in 0 until fields) values.add(inner.string() ?: return armored)
+        inner.string() ?: return armored // The empty comment cbssh wrote.
+        val section = java.io.ByteArrayOutputStream()
+        section.write(uint32(check1))
+        section.write(uint32(check2))
+        section.write(sshString(type))
+        for (value in values) section.write(sshString(value))
+        section.write(sshString(comment.toByteArray(Charsets.UTF_8)))
+        var pad = 1
+        while (section.size() % 8 != 0) {
+            section.write(pad)
+            pad++
+        }
+        val file = java.io.ByteArrayOutputStream()
+        file.write(OPENSSH_MAGIC)
+        file.write(sshString(cipher))
+        file.write(sshString(kdf))
+        file.write(sshString(kdfOptions))
+        file.write(uint32(1))
+        file.write(sshString(publicKey))
+        file.write(sshString(section.toByteArray()))
+        val base64 = Base64.getEncoder().encodeToString(file.toByteArray())
+        val body = base64.chunked(70).joinToString("\n")
+        return "-----BEGIN $OPENSSH_LABEL-----\n$body\n-----END $OPENSSH_LABEL-----\n"
+    }
 
-        fun u32(): Int {
-            val value = ((bytes[position].toInt() and 0xff) shl 24) or
-                ((bytes[position + 1].toInt() and 0xff) shl 16) or
-                ((bytes[position + 2].toInt() and 0xff) shl 8) or
-                (bytes[position + 3].toInt() and 0xff)
+    private fun uint32(value: Int): ByteArray = byteArrayOf(
+        (value ushr 24).toByte(),
+        (value ushr 16).toByte(),
+        (value ushr 8).toByte(),
+        value.toByte(),
+    )
+
+    private fun sshString(value: ByteArray): ByteArray = uint32(value.size) + value
+
+    /** Reads the length-prefixed fields of SSH's wire format. */
+    private class WireCursor(private val data: ByteArray, private var position: Int = 0) {
+        fun uint32(): Int? {
+            if (position + 4 > data.size) return null
+            val value = ((data[position].toInt() and 0xff) shl 24) or
+                ((data[position + 1].toInt() and 0xff) shl 16) or
+                ((data[position + 2].toInt() and 0xff) shl 8) or
+                (data[position + 3].toInt() and 0xff)
             position += 4
             return value
         }
 
-        fun string(): ByteArray {
-            val length = u32()
-            require(length >= 0 && position + length <= bytes.size) { "Key string outside bounds" }
-            return take(length)
-        }
-
-        fun mpint(): BigInteger {
-            val bytes = string()
-            return if (bytes.isEmpty()) BigInteger.ZERO else BigInteger(bytes)
-        }
-    }
-
-    private class DerReader(private val bytes: ByteArray) {
-        private var position = 0
-
-        fun expectSequence() {
-            require((bytes[position++].toInt() and 0xff) == 0x30) { "Expected DER SEQUENCE" }
-            readLength()
-        }
-
-        fun integer(): BigInteger {
-            require((bytes[position++].toInt() and 0xff) == 0x02) { "Expected DER INTEGER" }
-            val length = readLength()
-            val value = BigInteger(bytes.copyOfRange(position, position + length))
+        fun string(): ByteArray? {
+            if (position + 4 > data.size) return null
+            val length = uint32() ?: return null
+            if (length < 0 || length > data.size - position) return null
+            val value = data.copyOfRange(position, position + length)
             position += length
-            return value
-        }
-
-        private fun readLength(): Int {
-            val first = bytes[position++].toInt() and 0xff
-            if (first and 0x80 == 0) return first
-            val count = first and 0x7f
-            var value = 0
-            repeat(count) { value = (value shl 8) or (bytes[position++].toInt() and 0xff) }
             return value
         }
     }

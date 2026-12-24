@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -174,7 +175,10 @@ internal fun FilesDialog(actions: DesktopActions, close: () -> Unit, onSftpUploa
             val remote: @Composable () -> Unit = {
                 Card(stringResource(R.string.sftp_title)) {
                     val current = actions.sftpPath
-                    if (current == null) {
+                    if (!actions.sshAvailable()) {
+                        FileLogin(actions)
+                    } else if (current == null) {
+                        if (actions.canSignOutFiles) SignOutFiles(actions)
                         Text(stringResource(R.string.sftp_open_hint), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         FilledTonalButton(
@@ -182,6 +186,7 @@ internal fun FilesDialog(actions: DesktopActions, close: () -> Unit, onSftpUploa
                             modifier = Modifier.fillMaxWidth().testTag("sftp-open"),
                         ) { Text(stringResource(R.string.sftp_title)) }
                     } else {
+                        if (actions.canSignOutFiles) SignOutFiles(actions)
                         Text(current, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                             overflow = TextOverflow.Ellipsis)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -223,7 +228,8 @@ internal fun FilesDialog(actions: DesktopActions, close: () -> Unit, onSftpUploa
                 }
             }
             val localScroll = Modifier.verticalScroll(rememberScrollState())
-            if (wide && actions.sshAvailable()) {
+            // Direct sessions can sign in to SSH just for files, so the SFTP card is always offered.
+            if (wide) {
                 Row(Modifier.fillMaxWidth().heightIn(max = maxHeight), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Column(Modifier.weight(1f).then(localScroll).padding(end = 2.dp)) { local() }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { remote() }
@@ -232,9 +238,45 @@ internal fun FilesDialog(actions: DesktopActions, close: () -> Unit, onSftpUploa
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     local()
-                    if (actions.sshAvailable()) remote()
+                    remote()
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FileLogin(actions: DesktopActions) {
+    if (actions.fileLoginBusy) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text(stringResource(R.string.ssh_files_signing_in), Modifier.weight(1f).testTag("sftp-login-busy"),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = { actions.signOutFiles() }, modifier = Modifier.testTag("sftp-cancel-login")) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+        return
+    }
+    Text(stringResource(R.string.ssh_files_sign_in_hint), style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val error = actions.fileLoginError
+    if (error != null) {
+        Text(error, Modifier.testTag("sftp-login-error"), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error)
+    }
+    FilledTonalButton(
+        onClick = { actions.signInFiles() },
+        modifier = Modifier.fillMaxWidth().testTag("sftp-sign-in"),
+    ) { Text(stringResource(if (error != null) R.string.retry else R.string.ssh_files_sign_in)) }
+}
+
+@Composable
+private fun SignOutFiles(actions: DesktopActions) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        TextButton(onClick = { actions.signOutFiles() }, modifier = Modifier.testTag("sftp-sign-out")) {
+            Text(stringResource(R.string.ssh_files_sign_out))
         }
     }
 }

@@ -260,8 +260,9 @@ internal fun MoreMenu(
                     clipboard += MenuEntry("send-file", stringResource(R.string.send_file)) { pickFile() }
                     clipboard += MenuEntry("send-folder", stringResource(R.string.send_folder)) { pickFolder() }
                 }
-                clipboard += MenuEntry("open-files", stringResource(R.string.files_title)) { ui.panel = Panel.Files }
             }
+            // Independent SSH file access does not require desktop input permission.
+            clipboard += MenuEntry("open-files", stringResource(R.string.files_title)) { ui.panel = Panel.Files }
             if (clipboard.isNotEmpty()) Section(stringResource(R.string.menu_section_clipboard)) { Tiles(clipboard, dismiss) }
 
             val bottom = mutableListOf(

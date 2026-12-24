@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -26,33 +25,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,9 +49,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -234,7 +218,7 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun SettingsCard(
+internal fun SettingsCard(
     title: String,
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
@@ -264,165 +248,6 @@ private fun SettingsSwitch(title: String, checked: Boolean, tag: String, onChang
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         Switch(checked = checked, onCheckedChange = null)
     }
-}
-
-@Composable
-private fun SshManageDialog(model: LibraryModel, dismiss: () -> Unit) {
-    val context = LocalContext.current
-    val importedText = stringResource(R.string.ssh_key_imported)
-    val badKeyText = stringResource(R.string.ssh_key_bad)
-    fun announce(outcome: LibraryModel.KeyImport) {
-        if (outcome == LibraryModel.KeyImport.NEEDS_PASSPHRASE) return
-        val text = if (outcome == LibraryModel.KeyImport.IMPORTED) importedText else badKeyText
-        android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
-    }
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) Thread {
-            try {
-                val name = queryName(context, uri) ?: "key"
-                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-                if (text != null) android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    model.importSshKey(name, text, onDone = ::announce)
-                }
-            } catch (_: Exception) {
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    android.widget.Toast.makeText(context, badKeyText, android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
-    }
-    LaunchedEffect(Unit) { model.refreshSshStore() }
-    AppDialog(
-        title = stringResource(R.string.ssh_keys_title),
-        closeLabel = stringResource(R.string.lib_close),
-        closeTag = "close-ssh-keys",
-        onDismiss = dismiss,
-    ) { modifier ->
-        BoxWithConstraints(modifier) {
-            val wide = maxWidth >= 620.dp
-            val keys: @Composable () -> Unit = {
-                SettingsCard(
-                    stringResource(R.string.ssh_keys_section),
-                    trailing = {
-                        TextButton(
-                            onClick = { importLauncher.launch(arrayOf("*/*")) },
-                            modifier = Modifier.testTag("import-ssh-key"),
-                        ) {
-                            Icon(Icons.Default.Add, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.ssh_import_key))
-                        }
-                    },
-                ) {
-                    if (model.sshKeys.isEmpty()) {
-                        EmptySshCard(stringResource(R.string.ssh_no_keys))
-                    }
-                    for (key in model.sshKeys) {
-                        SshRow("ssh-key-" + key.name, "delete-key-" + key.name, { model.deleteSshKey(key.name) }) {
-                            Icon(Icons.Default.Lock, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text(key.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-            val hosts: @Composable () -> Unit = {
-                SettingsCard(stringResource(R.string.ssh_known_hosts)) {
-                    if (model.sshHosts.isEmpty()) {
-                        EmptySshCard(stringResource(R.string.ssh_no_hosts))
-                    }
-                    for ((endpoint, hostKey) in model.sshHosts) {
-                        SshRow("ssh-host-" + endpoint, "delete-host-" + endpoint, { model.deleteSshHost(endpoint) }) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(endpoint, style = MaterialTheme.typography.bodyLarge, maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis)
-                                Text(hostKey.fingerprint, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                val pending = model.pendingKeyImport
-                if (pending != null) {
-                    val (name, text) = pending
-                    val passphrase = remember(pending) { mutableStateOf("") }
-                    SettingsCard(stringResource(R.string.ssh_key_passphrase_title)) {
-                        Text(stringResource(R.string.ssh_key_passphrase_needed, name),
-                            style = MaterialTheme.typography.bodyMedium)
-                        OutlinedTextField(
-                            passphrase.value, { passphrase.value = it }, Modifier.fillMaxWidth().testTag("key-passphrase"),
-                            label = { Text(stringResource(R.string.lib_password)) },
-                            visualTransformation = PasswordVisualTransformation(), singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = { model.cancelKeyImport() },
-                                modifier = Modifier.testTag("cancel-passphrase"),
-                            ) { Text(stringResource(R.string.lib_cancel)) }
-                            Spacer(Modifier.width(8.dp))
-                            FilledTonalButton(
-                                onClick = { model.importSshKey(name, text, passphrase.value, onDone = ::announce) },
-                                modifier = Modifier.testTag("import-with-passphrase"),
-                            ) { Text(stringResource(R.string.lib_save)) }
-                        }
-                    }
-                }
-                if (wide) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Column(Modifier.weight(1f)) { keys() }
-                        Column(Modifier.weight(1f)) { hosts() }
-                    }
-                } else {
-                    keys()
-                    hosts()
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SshRow(keyTag: String, deleteTag: String, onDelete: () -> Unit, content: @Composable RowScope.() -> Unit) {
-    Surface(
-        Modifier.fillMaxWidth().testTag(keyTag),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp).heightIn(min = 52.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            content()
-            IconButton(onClick = onDelete, modifier = Modifier.testTag(deleteTag)) {
-                Icon(Icons.Default.Delete, stringResource(R.string.lib_delete), Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.error)
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptySshCard(message: String) {
-    Text(message, Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
-        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-private fun queryName(context: android.content.Context, uri: android.net.Uri): String? {
-    val columns = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME)
-    context.contentResolver.query(uri, columns, null, null)?.use { row ->
-        if (row.moveToFirst()) return row.getString(row.getColumnIndexOrThrow(columns[0]))
-    }
-    return uri.lastPathSegment
 }
 
 @Composable

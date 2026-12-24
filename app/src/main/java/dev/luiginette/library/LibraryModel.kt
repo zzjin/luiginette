@@ -4,6 +4,7 @@
 package dev.luiginette.library
 
 import android.app.Application
+import dev.luiginette.R
 import android.database.sqlite.SQLiteException
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,7 +67,7 @@ internal data class Draft(
     }
 
     fun result(): SavedComputer? {
-        if (endpoint == null || !validPort) return null
+        if (endpoint == null || !validPort || !validTunnelPort) return null
         val parsed = splitAddress()
         val updated = base.computer.copy(
             name = name.trim(), host = parsed.host, port = parsed.port.toIntOrNull() ?: Endpoint.DEFAULT_PORT,
@@ -80,6 +81,33 @@ internal data class Draft(
         )
         val sameTarget = updated.host == base.computer.host && updated.port == base.computer.port
         return SavedComputer(updated, base.service.takeIf { sameTarget })
+    }
+
+    /**
+     * The ciphers to store for [computer], clearing a saved password when the address it may be
+     * sent to changes, as on iOS. A password typed for the new route is encrypted instead.
+     */
+    internal fun credentialCiphers(
+        computer: Computer,
+        encrypt: (CharArray, Boolean) -> String?,
+    ): Pair<String?, String?> {
+        if (protection == SecretProtection.NONE) return null to null
+        val biometric = protection == SecretProtection.BIOMETRIC
+        val base = base.computer
+        val aliasChanged = base.protection != protection
+        val desktopRouteChanged = base.remoteDesktopRoute != computer.remoteDesktopRoute
+        val sshRouteChanged = base.sshPasswordRoute != computer.sshPasswordRoute
+        val passwordCipher = when {
+            password.isNotEmpty() -> encrypt(password.toCharArray(), biometric)
+            desktopRouteChanged || aliasChanged -> null
+            else -> computer.passwordCipher
+        }
+        val tunnelPasswordCipher = when {
+            tunnelPassword.isNotEmpty() -> encrypt(tunnelPassword.toCharArray(), biometric)
+            sshRouteChanged || aliasChanged -> null
+            else -> computer.tunnelPasswordCipher
+        }
+        return passwordCipher to tunnelPasswordCipher
     }
 }
 
@@ -117,6 +145,9 @@ internal class LibraryModel(private val app: Application) : AndroidViewModel(app
         private set
     var sshHosts by mutableStateOf<List<Pair<String, dev.luiginette.ssh.SshHostKey>>>(emptyList())
         private set
+    /** The latest key import/generation message for the SSH keys dialog. */
+    var sshKeyMessage by mutableStateOf<String?>(null)
+        private set
     val preferences = dev.luiginette.PreferencesState(app)
     val network = MutableStateFlow(NetworkState())
     private var discovery: Discovery? = null
@@ -147,6 +178,8 @@ internal class LibraryModel(private val app: Application) : AndroidViewModel(app
         }
     }
 
+    private enum class KeyOutcome { SAVED, NEEDS_PASSPHRASE, WRONG_PASSPHRASE, NAME_IN_USE, NOT_PRIVATE, UNSUPPORTED, GENERATE_FAILED, STORAGE_FAILED }
+
     /** The outcome of importing a key file; [NEEDS_PASSPHRASE] reopens the prompt. */
     enum class KeyImport { IMPORTED, NEEDS_PASSPHRASE, FAILED }
 
@@ -154,24 +187,135 @@ internal class LibraryModel(private val app: Application) : AndroidViewModel(app
     var pendingKeyImport by mutableStateOf<Pair<String, String>?>(null)
         private set
 
+    fun clearSshKeyMessage() {
+        sshKeyMessage = null
+    }
+
     fun importSshKey(name: String, text: String, passphrase: String? = null, onDone: (KeyImport) -> Unit) {
         viewModelScope.launch {
-            val outcome = try {
-                val parsed = withContext(Dispatchers.IO) {
-                    dev.luiginette.ssh.SshKeys.parse(text, passphrase?.toCharArray())
+            sshKeyMessage = null
+            val rawName = name.trim()
+            val (outcome, usedName) = withContext(Dispatchers.IO) {
+                try {
+                    SshStore(app).use { store ->
+                        if (rawName.isNotEmpty() && store.nameExists(rawName)) {
+                            return@use KeyOutcome.NAME_IN_USE to rawName
+                        }
+                        val parsed = dev.luiginette.ssh.SshKeys.parse(text, passphrase?.toCharArray())
+                        val finalName = if (rawName.isEmpty()) {
+                            store.availableName(app.getString(R.string.ssh_key_import_default))
+                        } else {
+                            rawName
+                        }
+                        // Keep the original key text intact, including encrypted private keys.
+                        val saved = store.saveKey(
+                            finalName, text, parsed.publicBlob,
+                            parsed.algorithm, parsed.comment, parsed.isEncrypted,
+                        )
+                        (if (saved) KeyOutcome.SAVED else KeyOutcome.STORAGE_FAILED) to finalName
+                    }
+                } catch (_: dev.luiginette.ssh.SshKeys.EncryptedKey) {
+                    KeyOutcome.NEEDS_PASSPHRASE to rawName
+                } catch (_: dev.luiginette.ssh.SshKeys.WrongPassphrase) {
+                    KeyOutcome.WRONG_PASSPHRASE to rawName
+                } catch (error: dev.luiginette.ssh.SshKeys.UnsupportedKey) {
+                    val unsupported = error.message?.contains("Unsupported key type") == true ||
+                        error.message?.contains("DSA") == true
+                    (if (unsupported) KeyOutcome.UNSUPPORTED else KeyOutcome.NOT_PRIVATE) to rawName
+                } catch (_: Exception) {
+                    KeyOutcome.STORAGE_FAILED to rawName
                 }
-                withContext(Dispatchers.IO) {
-                    SshStore(app).use { it.saveKey(name, text, parsed.publicBlob) }
-                }
-                KeyImport.IMPORTED
-            } catch (_: dev.luiginette.ssh.SshKeys.EncryptedKey) {
-                KeyImport.NEEDS_PASSPHRASE
-            } catch (_: Exception) {
-                KeyImport.FAILED
             }
-            pendingKeyImport = if (outcome == KeyImport.NEEDS_PASSPHRASE) name to text else null
+            pendingKeyImport = when {
+                outcome == KeyOutcome.NEEDS_PASSPHRASE -> usedName to text
+                outcome == KeyOutcome.WRONG_PASSPHRASE && passphrase != null &&
+                    pendingKeyImport != null -> pendingKeyImport
+                else -> null
+            }
+            val result = when (outcome) {
+                KeyOutcome.SAVED -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_imported)
+                    KeyImport.IMPORTED
+                }
+                KeyOutcome.NEEDS_PASSPHRASE -> KeyImport.NEEDS_PASSPHRASE
+                KeyOutcome.WRONG_PASSPHRASE -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_wrong_passphrase)
+                    KeyImport.FAILED
+                }
+                KeyOutcome.NAME_IN_USE -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_name_in_use, usedName)
+                    KeyImport.FAILED
+                }
+                KeyOutcome.NOT_PRIVATE -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_not_private)
+                    KeyImport.FAILED
+                }
+                KeyOutcome.UNSUPPORTED -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_unsupported)
+                    KeyImport.FAILED
+                }
+                KeyOutcome.STORAGE_FAILED, KeyOutcome.GENERATE_FAILED -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_save_failed)
+                    KeyImport.FAILED
+                }
+            }
             refreshSshStore()
-            onDone(outcome)
+            onDone(result)
+        }
+    }
+
+    fun generateSshKey(
+        name: String,
+        algorithm: dev.luiginette.ssh.SshKeyAlgorithm,
+        onDone: (KeyImport) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            sshKeyMessage = null
+            val rawName = name.trim()
+            val defaultName = app.getString(R.string.ssh_key_default_name, algorithm.title)
+            val (outcome, usedName) = withContext(Dispatchers.IO) {
+                try {
+                    SshStore(app).use { store ->
+                        val finalName = if (rawName.isEmpty()) store.availableName(defaultName) else rawName
+                        if (rawName.isNotEmpty() && store.nameExists(finalName)) {
+                            return@use KeyOutcome.NAME_IN_USE to finalName
+                        }
+                        val generated = try {
+                            dev.luiginette.ssh.SshKeys.generate(algorithm, comment = finalName)
+                        } catch (_: Exception) {
+                            return@use KeyOutcome.GENERATE_FAILED to finalName
+                        }
+                        val saved = store.saveKey(
+                            finalName, generated.text, generated.publicBlob,
+                            generated.algorithm, finalName, generated.isEncrypted,
+                        )
+                        (if (saved) KeyOutcome.SAVED else KeyOutcome.STORAGE_FAILED) to finalName
+                    }
+                } catch (_: Exception) {
+                    KeyOutcome.STORAGE_FAILED to rawName
+                }
+            }
+            pendingKeyImport = null
+            val result = when (outcome) {
+                KeyOutcome.SAVED -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_created)
+                    KeyImport.IMPORTED
+                }
+                KeyOutcome.NAME_IN_USE -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_name_in_use, usedName)
+                    KeyImport.FAILED
+                }
+                KeyOutcome.GENERATE_FAILED -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_create_failed)
+                    KeyImport.FAILED
+                }
+                else -> {
+                    sshKeyMessage = app.getString(R.string.ssh_key_save_failed)
+                    KeyImport.FAILED
+                }
+            }
+            refreshSshStore()
+            onDone(result)
         }
     }
 
@@ -181,7 +325,11 @@ internal class LibraryModel(private val app: Application) : AndroidViewModel(app
 
     fun deleteSshKey(name: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            SshStore(app).use { it.deleteKey(name) }
+            try {
+                SshStore(app).use { it.deleteKey(name) }
+            } catch (_: Exception) {
+                // The list still reflects what can be read from storage.
+            }
             refreshSshStore()
         }
     }
@@ -274,27 +422,14 @@ internal class LibraryModel(private val app: Application) : AndroidViewModel(app
         val prepared = editor.result() ?: return
         write {
             // Passwords are encrypted here (on the I/O dispatcher) and only ciphertext is stored.
-            var computer = prepared.computer
-            val biometric = editor.protection == SecretProtection.BIOMETRIC
-            if (editor.protection == SecretProtection.NONE) {
-                computer = computer.copy(passwordCipher = null, tunnelPasswordCipher = null)
-            } else {
-                val aliasChanged = editor.base.computer.protection != editor.protection
-                if (editor.password.isNotEmpty()) {
-                    computer = computer.copy(
-                        passwordCipher = SecretStore.encrypt(editor.password.toCharArray(), biometric),
-                    )
-                } else if (aliasChanged) {
-                    computer = computer.copy(passwordCipher = null)
+            val (passwordCipher, tunnelPasswordCipher) =
+                editor.credentialCiphers(prepared.computer) { password, biometric ->
+                    SecretStore.encrypt(password, biometric)
                 }
-                if (editor.tunnelPassword.isNotEmpty()) {
-                    computer = computer.copy(
-                        tunnelPasswordCipher = SecretStore.encrypt(editor.tunnelPassword.toCharArray(), biometric),
-                    )
-                } else if (aliasChanged) {
-                    computer = computer.copy(tunnelPasswordCipher = null)
-                }
-            }
+            val computer = prepared.computer.copy(
+                passwordCipher = passwordCipher,
+                tunnelPasswordCipher = tunnelPasswordCipher,
+            )
             save(prepared.copy(computer = computer), editor.base.takeUnless { editor.isNew })
         }
     }

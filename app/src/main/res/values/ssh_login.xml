@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright © 2026 Luiginette contributors
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="ssh_login_heading_tunnel">登录 SSH 服务器“%1$s”</string>
+    <string name="ssh_login_heading_file">通过 SSH 登录以访问“%1$s”上的文件</string>
+    <string name="ssh_login_username">SSH 账户</string>
+    <string name="ssh_login_wrong_password">用户名或密码不正确。</string>
+
+    <string name="ssh_hostkey_first_headline">首次连接此 SSH 服务器</string>
+    <string name="ssh_hostkey_changed_headline">此 SSH 服务器的主机密钥已更改</string>
+    <string name="ssh_hostkey_first_explanation">请核对下面的指纹与服务器上显示的一致。</string>
+    <string name="ssh_hostkey_changed_explanation">可能有人正在拦截连接。除非你确认服务器密钥确实已更改，否则不要继续。</string>
+    <string name="ssh_hostkey_address">地址</string>
+    <string name="ssh_hostkey_key_type">密钥类型</string>
+    <string name="ssh_hostkey_fingerprint">指纹</string>
+    <string name="ssh_hostkey_new_fingerprint">新指纹</string>
+    <string name="ssh_hostkey_previous_fingerprint">以前信任的指纹</string>
+    <string name="ssh_hostkey_trust_remember">信任并记住</string>
+    <string name="ssh_hostkey_trust_once">仅本次信任</string>
+    <string name="ssh_hostkey_cancel_connection">取消连接</string>
+    <string name="ssh_hostkey_connect_anyway">仍然连接</string>
+
+    <string name="ssh_key_passphrase_instruction">请输入密钥“%1$s”的口令。</string>
+    <string name="ssh_key_passphrase_failure">该口令无法解锁密钥。</string>
+    <string name="ssh_key_passphrase_label">口令</string>
+    <string name="ssh_key_passphrase_submit">继续</string>
+    <string name="ssh_key_passphrase_cancel">改用密码</string>
+
+    <string name="ssh_interactive_submit">继续</string>
+    <string name="ssh_retry_without_tunnel">本次不使用 SSH 隧道重试</string>
+</resources>
