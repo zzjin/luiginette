@@ -10,7 +10,6 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -151,21 +150,24 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
                                 dev.luiginette.ClipboardMode.AUTOMATIC -> R.string.clipboard_mode_automatic
                             })
                             val selected = prefs.clipboardMode == mode
-                            val shape = RoundedCornerShape(14.dp)
+                            val shape = RoundedCornerShape(12.dp)
                             Surface(
-                                Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
-                                    .testTag("clipboard-mode-" + mode.name.lowercase()).clip(shape)
+                                Modifier.weight(1f).fillMaxHeight().testTag("clipboard-mode-" + mode.name.lowercase()).clip(shape)
                                     .selectable(selected, role = Role.RadioButton) {
                                         model.preferences.update { it.copy(clipboardMode = mode) }
                                     },
                                 shape = shape,
                                 color = if (selected) ProminentFill else MaterialTheme.colorScheme.surfaceContainerLow,
                                 contentColor = if (selected) OnProminent else MaterialTheme.colorScheme.onSurface,
-                                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             ) {
-                                Text(label, Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp),
-                                    style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Box(
+                                    Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(label, Modifier.fillMaxWidth(),
+                                        style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }

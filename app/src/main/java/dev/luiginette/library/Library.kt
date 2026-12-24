@@ -5,10 +5,8 @@ package dev.luiginette.library
 
 import android.app.Application
 import android.text.format.DateUtils
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -376,8 +374,7 @@ private fun ComputerCard(
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1.6f).clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(12.dp)),
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         ) {
             Monitor(Modifier.size(48.dp, 38.dp).align(Alignment.Center))
             Box(Modifier.align(Alignment.TopEnd)) {

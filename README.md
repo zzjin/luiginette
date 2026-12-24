@@ -87,6 +87,78 @@ GitHub Actions 工作流（[.github/workflows/android.yml](.github/workflows/and
 
 Adaptive 分块测试样本已随仓库放在 `core/src/test/resources/fixtures/adaptive/`，测试无需额外下载上游仓库。如需在本地查看上游 Swift 源码和协议文档，可运行 `./scripts/sync-reference.sh`，详见 [reference/UPSTREAM.md](reference/UPSTREAM.md)。
 
+## 本地预览与交互调试（apksim）
+
+Google Android CLI 内置了实验性的 `apksim`（内部称 `droidsim`）：在 Linux x86_64 或 macOS 上以单进程直接运行 APK，不需要模拟器、AVD 或 KVM。可以用它快速预览界面、识别控件、模拟输入和查看日志，适合本地界面回归与交互排查。
+
+> `android apksim` 是 Google 官方 Android CLI 的功能；第三方同名项目 `aglose/apksim` 不是同一个程序。
+
+先按 [Android CLI 下载页](https://developer.android.com/tools/agents/android-cli/download) 安装 `android`（Linux x86_64 可全局安装到 `/usr/local/bin/android`），然后启用该实验命令：
+
+```sh
+# Linux x86_64 全局安装示例；macOS 或其他平台请使用官方下载页对应命令
+curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install_root.sh | bash
+
+# 首次运行会下载约 320 MB 的 Android 17（API 37）运行包
+ANDROID_CLI_APKSIM=1 android apksim -- --help
+ANDROID_CLI_APKSIM=1 android apksim -- version
+```
+
+### 启动与预览
+
+```sh
+./gradlew :app:assembleDebug
+
+# 无图形桌面或通过 SSH 运行时加 --headless；否则会打开独立桌面窗口
+ANDROID_CLI_APKSIM=1 android apksim -- --headless --instance luiginette \
+  app/build/outputs/apk/debug/app-debug.apk
+```
+
+常用选项：
+
+- `--instance NAME`：独立数据沙盒，位于 `~/.apksim/run/NAME`；默认使用包名。
+- `--profile phone|phone-small|foldable|tablet|tv|wear|auto`：切换设备配置（默认 `phone`，1080×2400、420 dpi、en-US、浅色、API 37）。
+- `--fresh`：清空该实例的应用数据后启动；`--timeout SEC`：限时运行（超时退出码 `124`）。
+- `--renderer software`：GPU/EGL 不可用时改用软件渲染；`--system-bars`：显示模拟的状态栏和导航栏。
+- `--debug`：在 `127.0.0.1:8700` 等待 JDWP 调试器（`--jdwp-port N` 可改端口）。
+
+### 识别控件、交互与调试
+
+另开一个终端，使用 `ANDROID_CLI_APKSIM=1 android apksim --` 前缀调用以下开发者命令（`INSTANCE` 为启动时的实例名；只有一个运行实例时可省略）：
+
+```sh
+# 截图预览（PNG）；FILE 为 - 时输出到标准输出
+ANDROID_CLI_APKSIM=1 android apksim -- screenshot luiginette /tmp/luiginette.png
+
+# 导出控件树 JSON：包含 class、text、contentDescription、resourceId 与 bounds
+ANDROID_CLI_APKSIM=1 android apksim -- ctl luiginette dump-views
+
+# 触控、滑动、滚动、捏合、按键与文本输入（坐标使用显示像素）
+ANDROID_CLI_APKSIM=1 android apksim -- input luiginette tap 540 763
+ANDROID_CLI_APKSIM=1 android apksim -- input luiginette swipe 540 1800 540 600 300
+ANDROID_CLI_APKSIM=1 android apksim -- input luiginette scroll 540 1200 -600
+ANDROID_CLI_APKSIM=1 android apksim -- input luiginette key BACK
+ANDROID_CLI_APKSIM=1 android apksim -- input luiginette text dev
+
+# 旋转显示、检查 Activity/窗口/包状态、读取应用日志
+ANDROID_CLI_APKSIM=1 android apksim -- rotate luiginette left
+ANDROID_CLI_APKSIM=1 android apksim -- dumpsys --instance luiginette activity processes
+ANDROID_CLI_APKSIM=1 android apksim -- dumpsys --instance luiginette window windows
+ANDROID_CLI_APKSIM=1 android apksim -- logcat luiginette -t 200
+
+# 启动 Activity、结束进程或退出实例
+ANDROID_CLI_APKSIM=1 android apksim -- am --instance luiginette start -n dev.luiginette/.MainActivity
+ANDROID_CLI_APKSIM=1 android apksim -- am --instance luiginette force-stop dev.luiginette
+ANDROID_CLI_APKSIM=1 android apksim -- ctl luiginette quit
+```
+
+- `ctl <instance>` 还支持 `windows`、`window`、`display`、`back`、`logcat` 和 `quit`，可查看运行状态。
+- `android apksim -- adbd --port 5600` 可让现有 `adb` 连接到运行中的实例；`am --instance <instance> instrument ...` 可运行 `androidTest` 仪器测试。
+- 退出码：`0` 应用正常结束或窗口关闭，`1` 崩溃/致命信号，`2` 无法启动，`3` 主线程 ANR，`124` 超时。
+- 截图可用于确认布局与交互结果；截图、日志和临时脚本不要提交到仓库，也不得包含真实 Mac、账户或桌面内容。
+
+`apksim` 运行 Android 17（API 37）框架并模拟系统服务，不包含 Google Play 服务或真实设备硬件能力。它适合验证布局、控件树、本地交互状态和崩溃日志，**不能替代**真实 Mac 与实体 Android 设备上的屏幕共享连接、MediaCodec/音频输出、网络权限和厂商输入法回归。
+
 ## 项目结构
 
 - `core/`：纯 Kotlin/JVM 核心（Apache-2.0），包含协议帧与认证、记录层与输入加密、标准模式显示与 Adaptive 分块、输入与会话状态机、纯 Kotlin/JCA SRTP 与高性能媒体管线、文件传输、基于 cbssh 的 SSH/SFTP 客户端薄封装，以及测试用的模拟 Mac 对端。

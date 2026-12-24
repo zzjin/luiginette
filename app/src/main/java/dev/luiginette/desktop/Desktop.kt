@@ -536,11 +536,11 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                 onDismissRequest = close,
                 title = { Text(stringResource(R.string.curtain_raise_title)) },
                 text = {
-                    androidx.compose.material3.OutlinedTextField(
+                    dev.luiginette.AppTextField(
                         note, { note = it },
+                        stringResource(R.string.curtain_note_label),
                         Modifier.fillMaxWidth().testTag("curtain-note-field"),
-                        label = { Text(stringResource(R.string.curtain_note_label)) },
-                        maxLines = 4,
+                        singleLine = false, maxLines = 4,
                     )
                 },
                 confirmButton = {

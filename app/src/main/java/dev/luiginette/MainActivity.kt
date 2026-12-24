@@ -28,7 +28,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -382,11 +381,11 @@ private fun KeyPassphrasePrompt(attempt: ConnectionModel.Attempt, request: Promp
             modifier = Modifier.testTag("prompt-error").semantics { liveRegion = LiveRegionMode.Assertive },
         )
     }
-    OutlinedTextField(
+    AppTextField(
         value,
         { value = it },
-        label = { Text(stringResource(R.string.ssh_key_passphrase_label)) },
-        singleLine = true,
+        stringResource(R.string.ssh_key_passphrase_label),
+        modifier = Modifier.fillMaxWidth().testTag("key-passphrase").semantics { password() },
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Password,
@@ -394,7 +393,7 @@ private fun KeyPassphrasePrompt(attempt: ConnectionModel.Attempt, request: Promp
             imeAction = ImeAction.Done,
         ),
         keyboardActions = KeyboardActions(onDone = { submit() }),
-        modifier = Modifier.fillMaxWidth().testTag("key-passphrase").semantics { password() },
+        singleLine = true,
     )
     Button(onClick = ::submit, enabled = value.isNotEmpty(),
         modifier = Modifier.fillMaxWidth().testTag("passphrase-submit")) {
@@ -424,10 +423,10 @@ private fun KeyboardInteractive(attempt: ConnectionModel.Attempt, request: Promp
         )
     }
     request.prompts.forEachIndexed { index, prompt ->
-        OutlinedTextField(
+        AppTextField(
             answers[index], { newValue -> answers = answers.toMutableList().also { it[index] = newValue } },
-            label = { Text(prompt.text) },
-            singleLine = true,
+            prompt.text,
+            modifier = Modifier.fillMaxWidth().testTag("kbd-$index"),
             visualTransformation = if (prompt.echo) androidx.compose.ui.text.input.VisualTransformation.None
                 else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
@@ -435,7 +434,7 @@ private fun KeyboardInteractive(attempt: ConnectionModel.Attempt, request: Promp
                 autoCorrectEnabled = false,
                 imeAction = if (index == request.prompts.lastIndex) ImeAction.Done else ImeAction.Next,
             ),
-            modifier = Modifier.fillMaxWidth().testTag("kbd-$index"),
+            singleLine = true,
         )
     }
     Button(
@@ -502,20 +501,22 @@ private fun Credentials(attempt: ConnectionModel.Attempt, request: Prompt.Creden
     }
     Text(heading, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
     if (needsUsername) {
-        OutlinedTextField(account, { account = it },
-            label = { Text(stringResource(if (ssh) R.string.ssh_login_username else R.string.login_account)) },
-            singleLine = true, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
-            modifier = Modifier.fillMaxWidth().testTag("login-account"))
+        AppTextField(account, { account = it },
+            stringResource(if (ssh) R.string.ssh_login_username else R.string.login_account),
+            modifier = Modifier.fillMaxWidth().testTag("login-account"),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+            singleLine = true)
     } else if (ssh) {
-        OutlinedTextField(request.account, {}, label = { Text(stringResource(R.string.ssh_login_username)) },
-            singleLine = true, enabled = false, readOnly = true,
-            modifier = Modifier.fillMaxWidth().testTag("login-account"))
+        AppTextField(request.account, {}, stringResource(R.string.ssh_login_username),
+            modifier = Modifier.fillMaxWidth().testTag("login-account"),
+            singleLine = true, enabled = false, readOnly = true)
     }
-    OutlinedTextField(secret, { secret = it }, label = { Text(stringResource(R.string.login_password)) },
-        singleLine = true, visualTransformation = PasswordVisualTransformation(),
+    AppTextField(secret, { secret = it }, stringResource(R.string.login_password),
+        modifier = Modifier.fillMaxWidth().testTag("login-password").semantics { password() },
+        visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { submit() }),
-        modifier = Modifier.fillMaxWidth().testTag("login-password").semantics { password() })
+        singleLine = true)
     val previousFailure = request.previousFailure
         ?: if (request.attempt > 1) stringResource(R.string.ssh_login_wrong_password) else null
     if (previousFailure != null) {

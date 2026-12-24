@@ -11,6 +11,7 @@ Compose as an independent adaptation of Marionette.
 | For | Read |
 |---|---|
 | Setup, build, and manual testing | [README.md](README.md) |
+| Local APK preview, UI inspection, and interactive debugging (apksim) | [README.md](README.md#本地预览与交互调试apksim) |
 | Upstream Swift baseline & local reference sync | [reference/UPSTREAM.md](reference/UPSTREAM.md) |
 | Current feature parity & open Android decisions | [docs/implementation-gap-analysis.md](docs/implementation-gap-analysis.md) |
 | Protocol, session state, and media architecture | [docs/architecture.md](docs/architecture.md) |
@@ -42,6 +43,37 @@ Android SDK Platform `android-37.0` with Build-Tools `37.0.0`.
 When consulting Apple Screen Sharing wire behaviour against the Swift reference, run
 `./scripts/sync-reference.sh` first and inspect `reference/marionette/Docs/protocol/apple-screen-sharing.md`
 and `reference/marionette/Packages/AppleScreenSharing/`.
+
+## Preview & Interactive Debugging
+
+Google's Android CLI (`android`, installed globally) includes the experimental `apksim`
+runner (internally `droidsim`), which runs an APK as one native process without an emulator,
+AVD, or `/dev/kvm`. Use it to preview the Compose UI, inspect the view tree, drive inputs, and
+read app logs while iterating. It is not a substitute for real Mac or physical-device tests.
+
+```sh
+./gradlew :app:assembleDebug
+# Prefix every apksim call with:
+#   ANDROID_CLI_APKSIM=1 android apksim --
+ANDROID_CLI_APKSIM=1 android apksim -- --headless --instance luiginette \
+  app/build/outputs/apk/debug/app-debug.apk
+```
+
+With the instance running, use `ANDROID_CLI_APKSIM=1 android apksim -- <command>`:
+
+- `screenshot luiginette FILE.png` captures a preview; `ctl luiginette dump-views` prints the
+  JSON view tree (class, text, contentDescription, resourceId, bounds) for locating controls.
+- `input luiginette tap X Y | swipe X1 Y1 X2 Y2 [MS] | scroll X Y DV | key NAME | text TEXT`
+  drives the UI in display pixels; `rotate luiginette left|right` changes orientation.
+- `am --instance luiginette start|force-stop ...`, `dumpsys --instance luiginette ...`, and
+  `logcat luiginette -t N` inspect activity/window state and logs.
+- `--profile phone-small|foldable|tablet|tv|wear` checks layouts; `--debug` waits for JDWP on
+  `127.0.0.1:8700`; `--fresh` wipes app data; `--timeout SEC` exits `124` on timeout.
+- Always end with `ctl luiginette quit`; keep screenshots and logs outside tracked paths.
+
+`apksim` runs Android 17 (API 37) with faked system services and no Google Play Services, so it
+only supports preview/smoke checks (layout, local interaction state, crashes). Mark real Mac
+sessions and hardware behavior as **not tested** until validated on real devices.
 
 ## Rules
 
