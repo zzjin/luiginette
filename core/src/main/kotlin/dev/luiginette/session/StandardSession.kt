@@ -197,6 +197,7 @@ class StandardSession(
     private var layoutGeneration = 0L
     private var acceptsTouch = false
     @Volatile private var highPerformance: HighPerformanceController? = null
+    @Volatile private var firstFrameTimer: Job? = null
     private var decodedLegs = 0
     private var pendingOffer = false
     private var offerTimer: Job? = null
@@ -495,7 +496,7 @@ class StandardSession(
                 closeSocket()
             }
         }
-        val firstFrame = launch {
+        firstFrameTimer = launch {
             delay(timing.firstFrameMs.toLong())
             abort(Failure.TIMEOUT)
         }
@@ -519,7 +520,7 @@ class StandardSession(
                     if (!stopping) {
                         observer.frame(frame)
                         if (state.value.stage != Stage.LIVE) {
-                            firstFrame.cancel()
+                            cancelFirstFrameTimer()
                             connection.soTimeout = timing.silenceMs
                         }
                         presented(frame.generation)
@@ -556,7 +557,7 @@ class StandardSession(
             }
             if (!stopping) throw SessionException(failure.get() ?: Failure.NETWORK)
         } finally {
-            firstFrame.cancel()
+            cancelFirstFrameTimer()
             fallback.cancel()
             grace.cancel()
             writer.cancel()
@@ -601,6 +602,12 @@ class StandardSession(
 
     /** True once a display layout has arrived from the Mac (used for physical-display requests). */
     fun hasLayout(): Boolean = display.layout != null
+
+    /** The first High Performance picture satisfies the first-frame deadline too. */
+    private fun cancelFirstFrameTimer() {
+        firstFrameTimer?.cancel()
+        firstFrameTimer = null
+    }
 
     /**
      * Abandons a pending initial High Performance attempt and lets the Standard stream become
@@ -946,13 +953,14 @@ class StandardSession(
         if (controller.state != HighPerformanceController.State.STARTED || decodedLegs != (1 shl hpLegs) - 1 ||
             state.value.mediaState == HighPerformanceController.State.STARTED) return
         val initial = awaitingInitialHighPerformance
+        cancelFirstFrameTimer()
+        if (initial) awaitingInitialHighPerformance = false
         mutableState.update {
             it.copy(
                 mediaState = HighPerformanceController.State.STARTED,
                 stage = if (initial && it.stage != Stage.LIVE) Stage.LIVE else it.stage,
             )
         }
-        if (initial) awaitingInitialHighPerformance = false
         refreshInput()
         observer.mediaState(HighPerformanceController.State.STARTED)
     }

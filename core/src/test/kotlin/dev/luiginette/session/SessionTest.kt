@@ -51,6 +51,7 @@ class SessionTest {
     private fun runLoopback(
         observer: SessionObserver,
         server: suspend (Socket) -> Unit,
+        timing: Timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0),
         client: suspend (StandardSession, CompletableDeferred<Failure?>) -> Unit,
     ) = runBlocking {
         withTimeout(10_000) {
@@ -63,7 +64,7 @@ class SessionTest {
                             server(socket)
                         }
                     }
-                    val session = StandardSession(observer, timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0))
+                    val session = StandardSession(observer, timing = timing)
                     val end = CompletableDeferred<Failure?>()
                     val job = async {
                         try {
@@ -163,6 +164,64 @@ class SessionTest {
             withTimeout(5_000) {
                 session.state.first { it.stage == Stage.LIVE && it.mediaState == HighPerformanceController.State.STARTED }
             }
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun highPerformanceFirstPictureSatisfiesTheInitialDeadline() {
+        val viewer = object : SessionObserver {
+            override suspend fun login() = Login("dev", "test-only".toCharArray())
+            override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+            override fun modePreference() = ModePreference.AUTOMATIC
+            override fun frame(frame: DesktopFrame) {}
+        }
+        val offerSeen = CompletableDeferred<Unit>()
+        runLoopback(viewer, server = { socket ->
+            val peer = ScriptedMac(highPerformance = true)
+            peer.handshake(socket)
+            peer.nextMessage(0x1d)
+            peer.sendMediaPorts(audio = 61_040, video = 61_041)
+            peer.sendLayout(400, 300)
+            peer.readMediaOffer()
+            peer.sendMediaAnswer(videoLegs = 1)
+            offerSeen.complete(Unit)
+            // Keep the control connection alive while media stays active, as a Mac does, but send
+            // no Standard frame; the High Performance picture alone must satisfy the deadline.
+            repeat(4) {
+                Thread.sleep(100)
+                peer.sendHeartbeat()
+            }
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }, timing = Timing(
+            inputGraceMs = 0,
+            displayChangeHoldMs = 0,
+            firstFrameMs = 200,
+            silenceMs = 5_000,
+        )) { session, end ->
+            withTimeout(5_000) {
+                while (!session.state.value.canHighPerformance) delay(10)
+            }
+            assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
+            withTimeout(5_000) { offerSeen.await() }
+            withTimeout(5_000) { while (!session.mediaAnswered()) delay(10) }
+            session.decoded(
+                0,
+                HevcPicture(
+                    nalUnits = emptyList(),
+                    timestamp = 1L,
+                    ssrc = 1L,
+                    isKeyframe = true,
+                    isRefresh = false,
+                    wantsAcknowledgement = false,
+                ),
+            )
+            withTimeout(5_000) {
+                session.state.first { it.mediaState == HighPerformanceController.State.STARTED }
+            }
+            delay(350)
+            assertFalse(end.isCompleted)
+            assertEquals(Stage.LIVE, session.state.value.stage)
             session.disconnect()
             assertEquals(null, end.await())
         }

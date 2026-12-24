@@ -195,6 +195,11 @@ class ScriptedMac(
         }
     }
 
+    /** A status heartbeat, as a Mac sends roughly every two seconds whatever else happens. */
+    fun sendHeartbeat() {
+        output.write(records.seal(byteArrayOf(0x14, 0, 0, 4, 0, 1, 0, 4)))
+    }
+
     /** Replaces the desktop with one [width]-by-[height]-pixel screen (High Performance tests). */
     fun sendLayout(width: Int, height: Int, screenFlags: Int = 1) {
         output.write(records.seal(layoutMessage(width, height, flags = 5, screenFlags = screenFlags)))

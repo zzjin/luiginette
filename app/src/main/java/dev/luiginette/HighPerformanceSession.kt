@@ -200,35 +200,113 @@ internal class HighPerformanceSession(
             close()
             return false
         }
+        val watchStarted = System.nanoTime()
         watch = scope.launch {
-            var badSeconds = 0
-            var waiting = 0
-            val waitLimit = if (useOpening) 12 else 8
+            var answeredAt = 0L
+            var lossWindowStart = 0L
+            var lossWindowExpected = 0L
+            var lossWindowReceived = 0L
+            var lossyWindows = 0
             while (true) {
-                delay(1_000)
+                delay(250)
                 val state = session.state.value
                 if (!state.highPerformance) break
+                val now = System.nanoTime()
                 if (state.mediaState != State.STARTED) {
-                    if (++waiting >= waitLimit) {
-                        if (!triedOpening && !useOpening && !session.mediaAnswered()) {
-                            triedOpening = true
-                            offer(pane, useOpening = true)
-                        } else {
-                            recover(codecFailure = false, hdrFailure = false)
+                    if (session.mediaAnswered() && answeredAt == 0L) answeredAt = now
+                    val stats = state.statistics
+                    if (answeredAt != 0L && now - answeredAt >= MEDIA_ARRIVAL_LIMIT_NANOS) {
+                        val lastHeard = stats?.lastAuthenticPacketNanos
+                        if (lastHeard == null || lastHeard <= answeredAt) {
+                            // Swift startupFailure: nothing arrived after the answer; media is blocked.
+                            stop()
+                            return@launch
                         }
-                        break
+                    }
+                    val streamStarted = stats?.streamStartedAtNanos
+                    if (streamStarted != null) {
+                        val expected = stats.totalExpectedPackets
+                        val received = stats.totalReceivedPackets
+                        val lost = (expected - received).coerceAtLeast(0)
+                        val starved = stats.keyframes == 0 && expected > 0 && lost * 10 >= expected
+                        if (now - streamStarted >= MEDIA_START_TIMEOUT_NANOS && starved) {
+                            if (stepDown()) {
+                                if (!offer(pane, useOpening = false)) fallback()
+                            } else {
+                                stop()
+                            }
+                            return@launch
+                        }
+                    }
+                    if (!session.mediaAnswered()) {
+                        val waitLimit = if (useOpening) 12_000_000_000L else 8_000_000_000L
+                        if (now - watchStarted >= waitLimit) {
+                            if (!triedOpening && !useOpening) {
+                                triedOpening = true
+                                if (!offer(pane, useOpening = true)) fallback()
+                            } else {
+                                stop()
+                            }
+                            return@launch
+                        }
                     }
                 } else {
                     val stats = state.statistics
-                    badSeconds = if (stats != null && stats.packetLoss > 0.05 && stats.framesPerSecond < 1 &&
-                        stats.bitrateBitsPerSecond > 0) badSeconds + 1 else 0
-                    if (badSeconds >= 4) {
-                        recover(codecFailure = false, hdrFailure = false)
-                        break
+                    if (stats == null) continue
+                    val lastHeard = maxOf(stats.lastAuthenticPacketNanos ?: watchStarted, watchStarted)
+                    val waiting = stats.waitingForRestartSinceNanos
+                    val silent = now - lastHeard >= MEDIA_SILENCE_NANOS
+                    val unrepaired = waiting != null &&
+                        now - maxOf(waiting, watchStarted) >= MEDIA_REPAIR_NANOS
+                    if (silent || unrepaired) {
+                        // Swift checkMediaHealth: the first stall restarts the stream on the same
+                        // connection; another within the memory window ends this attempt.
+                        if (lastStallRestartNanos == 0L || now - lastStallRestartNanos >= STALL_MEMORY_NANOS) {
+                            lastStallRestartNanos = now
+                            session.markStreamRestartedForStall()
+                            if (!offer(pane, useOpening = false)) fallback()
+                        } else {
+                            stop()
+                        }
+                        return@launch
+                    }
+                    if (lossWindowStart == 0L) {
+                        lossWindowStart = now
+                        lossWindowExpected = stats.totalExpectedPackets
+                        lossWindowReceived = stats.totalReceivedPackets
+                    } else if (now - lossWindowStart >= LOSS_WINDOW_NANOS) {
+                        val expected = stats.totalExpectedPackets - lossWindowExpected
+                        val received = stats.totalReceivedPackets - lossWindowReceived
+                        lossWindowStart = now
+                        lossWindowExpected = stats.totalExpectedPackets
+                        lossWindowReceived = stats.totalReceivedPackets
+                        val lost = (expected - received).coerceAtLeast(0)
+                        lossyWindows = if (expected >= LOSS_WINDOW_PACKETS && lost * 5 >= expected) {
+                            lossyWindows + 1
+                        } else {
+                            0
+                        }
+                        if (lossyWindows >= 2) {
+                            lossyWindows = 0
+                            if (stepDown()) {
+                                if (!offer(pane, useOpening = false)) fallback()
+                            } else {
+                                stop()
+                            }
+                            return@launch
+                        }
                     }
                 }
             }
         }
+        return true
+    }
+
+    /** Swift ARDEngine.stepDown(): full profile to constrained, giving up HDR with it. */
+    private fun stepDown(): Boolean {
+        if (profile != 7) return false
+        profile = 5
+        hdrValue = false
         return true
     }
 
@@ -276,6 +354,12 @@ internal class HighPerformanceSession(
 
     private companion object {
         const val RESUME_RESTART_NANOS = 1_000_000_000L
+        const val MEDIA_ARRIVAL_LIMIT_NANOS = 3_000_000_000L
+        const val MEDIA_START_TIMEOUT_NANOS = 6_000_000_000L
+        const val MEDIA_SILENCE_NANOS = 8_000_000_000L
+        const val MEDIA_REPAIR_NANOS = 15_000_000_000L
+        const val LOSS_WINDOW_NANOS = 5_000_000_000L
+        const val LOSS_WINDOW_PACKETS = 200L
         const val STALL_MEMORY_NANOS = 60_000_000_000L
     }
 }
