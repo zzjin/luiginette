@@ -282,15 +282,20 @@ internal fun MoreMenu(
                     val ink = if (entry.destructive) MaterialTheme.colorScheme.onErrorContainer
                     else MaterialTheme.colorScheme.onSurface
                     Surface(
-                        Modifier.weight(1f).fillMaxHeight().heightIn(min = 60.dp).testTag(entry.tag).clip(shape)
+                        Modifier.weight(1f).fillMaxHeight().testTag(entry.tag).clip(shape)
                             .clickable(role = Role.Button) { dismiss(); entry.action() },
                         shape = shape, color = background, contentColor = ink,
                     ) {
-                        Text(
-                            entry.label, Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
-                            style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
+                        Box(
+                            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                entry.label, Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
