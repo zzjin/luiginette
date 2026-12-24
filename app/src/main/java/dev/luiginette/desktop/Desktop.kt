@@ -33,7 +33,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +74,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import dev.luiginette.R
+import dev.luiginette.luiginetteDarkColors
+import dev.luiginette.luiginetteTypography
 import dev.luiginette.interaction.Layout
 import dev.luiginette.interaction.Point
 import dev.luiginette.interaction.Viewport
@@ -175,7 +176,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         }
         BackHandler { controls.back() }
         SessionBars(controls.fullScreen)
-        MaterialTheme(colorScheme = darkColorScheme()) {
+        MaterialTheme(colorScheme = luiginetteDarkColors(), typography = luiginetteTypography()) {
             var safe by remember { mutableStateOf(IntSize.Zero) }
             Box(Modifier.fillMaxSize().background(Color.Black)
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
@@ -493,8 +494,8 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                             "editing" -> R.string.shortcut_title_editing
                             else -> R.string.shortcut_title_screenshots
                         }
-                        Text(stringResource(titleRes), style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+                        Text(stringResource(titleRes), style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
                         for (shortcut in dev.luiginette.interaction.ShortcutCatalog.inCategory(category)) {
                             val resName = "shortcut_" + shortcut.id.replace('.', '_')
                             val resId = context.resources.getIdentifier(resName, "string", context.packageName)
@@ -513,155 +514,7 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                 TextButton(onClick = close, modifier = Modifier.testTag("close-shortcuts")) { Text(stringResource(R.string.desk_done)) }
             },
         )
-        Panel.Files -> {
-            var path by remember { mutableStateOf("") }
-            var saving by remember { mutableStateOf<java.io.File?>(null) }
-            val context = LocalContext.current
-            val saveLauncher = rememberLauncherForActivityResult(
-                androidx.activity.result.contract.ActivityResultContracts.CreateDocument("*/*"),
-            ) { uri ->
-                val file = saving
-                if (uri != null && file != null) {
-                    Thread {
-                        try {
-                            context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-                        } catch (_: Exception) {
-                            // The save simply did not happen; the download stays in the list.
-                        }
-                    }.start()
-                }
-                saving = null
-            }
-            LaunchedEffect(Unit) { actions.refreshDownloads() }
-            AlertDialog(
-                onDismissRequest = close,
-                title = { Text(stringResource(R.string.files_title)) },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        androidx.compose.material3.OutlinedTextField(
-                            path, { path = it },
-                            Modifier.fillMaxWidth().testTag("fetch-path"),
-                            label = { Text(stringResource(R.string.fetch_path_hint)) },
-                            singleLine = true,
-                        )
-                        TextButton(
-                            onClick = { actions.fetchMacFile(path.trim()); path = "" },
-                            enabled = path.isNotBlank() && actions.downloadProgress == null,
-                            modifier = Modifier.testTag("fetch-mac-file"),
-                        ) { Text(stringResource(R.string.fetch_file)) }
-                        actions.downloadProgress?.let { fraction ->
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = { fraction.toFloat() }, modifier = Modifier.fillMaxWidth(),
-                            )
-                            TextButton(
-                                onClick = { actions.cancelDownload() },
-                                modifier = Modifier.testTag("cancel-download"),
-                            ) { Text(stringResource(R.string.cancel)) }
-                        }
-                        val queue = actions.transferQueue?.items?.collectAsState()?.value.orEmpty()
-                        if (queue.isNotEmpty()) {
-                            queue.forEach { item ->
-                                androidx.compose.foundation.layout.Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        "${item.name} · ${item.state.name} ${(item.progress * 100).toInt()}%",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (item.isActive) {
-                                        TextButton(
-                                            onClick = { actions.cancelTransfer(item.id) },
-                                            modifier = Modifier.testTag("cancel-transfer-" + item.id),
-                                        ) { Text(stringResource(R.string.cancel)) }
-                                    }
-                                }
-                            }
-                            if (queue.any { !it.isActive }) {
-                                TextButton(
-                                    onClick = { actions.clearCompletedTransfers() },
-                                    modifier = Modifier.testTag("clear-completed-transfers"),
-                                ) { Text(stringResource(R.string.transfer_clear_completed)) }
-                            }
-                        }
-                        Text(stringResource(R.string.downloaded_files), style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
-                        if (actions.completedDownloads.isEmpty()) {
-                            Text(stringResource(R.string.no_downloads))
-                        }
-                        for (file in actions.completedDownloads) {
-                            androidx.compose.foundation.layout.Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                TextButton(
-                                    onClick = { saving = file; saveLauncher.launch(file.name) },
-                                    modifier = Modifier.weight(1f).testTag("download-" + file.name),
-                                ) {
-                                    Text("${file.name} · ${android.text.format.Formatter.formatFileSize(context, file.length())}",
-                                        Modifier.fillMaxWidth())
-                                }
-                                TextButton(
-                                    onClick = { actions.deleteDownload(file) },
-                                    modifier = Modifier.testTag("delete-download-" + file.name),
-                                ) {
-                                    Text(stringResource(R.string.download_delete), color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-                        if (actions.sshAvailable()) {
-                            Text(stringResource(R.string.sftp_title), style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
-                            val currentPath = actions.sftpPath
-                            if (currentPath == null) {
-                                TextButton(
-                                    onClick = { actions.sftpOpen(".") },
-                                    enabled = !actions.sftpBusy,
-                                    modifier = Modifier.testTag("sftp-open"),
-                                ) { Text(stringResource(R.string.sftp_title)) }
-                            } else {
-                                Text(currentPath, style = MaterialTheme.typography.bodyMedium)
-                                if (currentPath != "/") {
-                                    TextButton(
-                                        onClick = { actions.sftpParent() },
-                                        enabled = !actions.sftpBusy,
-                                        modifier = Modifier.fillMaxWidth().testTag("sftp-parent"),
-                                    ) { Text("..  " + stringResource(R.string.sftp_parent), Modifier.fillMaxWidth()) }
-                                }
-                                if (actions.sftpEntries.isEmpty() && !actions.sftpBusy) {
-                                    Text(stringResource(R.string.no_downloads))
-                                }
-                                for (entry in actions.sftpEntries) {
-                                    val fullPath = currentPath.trimEnd('/') + "/" + entry.name
-                                    TextButton(
-                                        onClick = {
-                                            if (entry.isDirectory) actions.sftpOpen(fullPath)
-                                            else actions.sftpDownload(fullPath)
-                                        },
-                                        enabled = !actions.sftpBusy,
-                                        modifier = Modifier.fillMaxWidth().testTag("sftp-" + entry.name),
-                                    ) {
-                                        Text(
-                                            if (entry.isDirectory) entry.name + "/" else entry.name,
-                                            Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                }
-                                TextButton(
-                                    onClick = { onSftpUpload(currentPath) },
-                                    enabled = !actions.sftpBusy,
-                                    modifier = Modifier.testTag("sftp-upload"),
-                                ) { Text(stringResource(R.string.sftp_upload_here)) }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = close, modifier = Modifier.testTag("close-files")) { Text(stringResource(R.string.desk_done)) }
-                },
-            )
-        }
+        Panel.Files -> FilesDialog(actions, close, onSftpUpload)
         Panel.Curtain -> {
             val defaultNote = stringResource(R.string.curtain_note)
             var note by remember { mutableStateOf(defaultNote) }

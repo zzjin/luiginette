@@ -22,6 +22,13 @@
     <string name="desk_actual_size">实际大小</string>
     <string name="desk_fit">适合窗口</string>
     <string name="desk_more">更多</string>
+    <string name="menu_section_display">画面</string>
+    <string name="menu_section_displays">显示器</string>
+    <string name="menu_section_input">输入与权限</string>
+    <string name="menu_section_control">控制方式</string>
+    <string name="menu_section_clipboard">剪贴板与文件</string>
+    <string name="state_on">已开启</string>
+    <string name="state_off">未开启</string>
     <string name="desk_expand">展开控制条</string>
     <string name="desk_collapse">收起控制条</string>
     <string name="desk_enter_full">全屏</string>

@@ -4,8 +4,10 @@
 package dev.luiginette.library
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -26,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -39,9 +42,9 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,11 +59,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -68,12 +70,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.luiginette.R
+import dev.luiginette.prominentButtonColors
 import kotlinx.coroutines.delay
 
 /** Edge-to-edge home screen. [onConnect] receives a routable target, not a saved DNS-SD hint. */
@@ -118,33 +120,41 @@ fun Library(onConnect: (Computer) -> Unit) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(width), state = scroll,
                     modifier = Modifier.fillMaxSize().testTag("computer-library"),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
                 ) {
-                    item(key = "saved", span = { GridItemSpan(maxLineSpan) }) {
-                        when {
-                            model.records == null -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    when {
+                        model.records == null -> item(key = "saved-loading", span = { GridItemSpan(maxLineSpan) }) {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()
                             }
-                            records.isEmpty() -> EmptyLibrary { model.add() }
-                            else -> Heading(stringResource(R.string.lib_saved))
                         }
-                    }
-                    items(records, key = { it.computer.id }) { record ->
-                        val matches = state.services.filter { service ->
-                            if (record.service == null) service.matches(record.computer)
-                            else service.instance.name == record.service
+                        records.isEmpty() -> item(key = "saved-empty", span = { GridItemSpan(maxLineSpan) }) {
+                            EmptyLibrary(model)
                         }
-                        val current = matches.singleOrNull()?.takeIf { record.service != null }
-                        ComputerCard(model, record, subtitle(record, now, current), visible = matches.isNotEmpty())
+                        else -> {
+                            item(key = "saved", span = { GridItemSpan(maxLineSpan) }) {
+                                SectionHeader(stringResource(R.string.lib_saved))
+                            }
+                            items(records, key = { "saved-${it.computer.id}" }) { record ->
+                                val matches = state.services.filter { service ->
+                                    if (record.service == null) service.matches(record.computer)
+                                    else service.instance.name == record.service
+                                }
+                                val current = matches.singleOrNull()?.takeIf { record.service != null }
+                                ComputerCard(model, record, subtitle(record, now, current), visible = matches.isNotEmpty())
+                            }
+                        }
                     }
                     item(key = "current-network", span = { GridItemSpan(maxLineSpan) }) {
                         NetworkHeader(model, state, nearby.isEmpty())
                     }
-                    items(nearby, key = { it.instance.id }) { service ->
-                        ComputerCard(model, SavedComputer(service.computer, service.instance.name),
-                            service.computer.address(), service = service)
+                    items(nearby, key = { "nearby-${it.instance.id}" }) { service ->
+                        ComputerCard(
+                            model, SavedComputer(service.computer, service.instance.name),
+                            service.computer.address(), service = service,
+                        )
                     }
                 }
             }
@@ -157,11 +167,13 @@ fun Library(onConnect: (Computer) -> Unit) {
 private fun Toolbar(model: LibraryModel) {
     var expanded by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(stringResource(R.string.lib_title), Modifier.weight(1f).semantics { heading() },
-            style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(
+            stringResource(R.string.lib_title), Modifier.weight(1f).semantics { heading() },
+            style = MaterialTheme.typography.headlineMedium,
+        )
         IconButton(onClick = { model.add() }, modifier = Modifier.testTag("add-computer")) {
             Icon(Icons.Default.Add, stringResource(R.string.lib_add), Modifier.size(28.dp))
         }
@@ -187,63 +199,133 @@ private fun Toolbar(model: LibraryModel) {
 }
 
 @Composable
-private fun EmptyLibrary(add: () -> Unit) {
+private fun EmptyLibrary(model: LibraryModel) {
     Column(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.large)
-            .padding(horizontal = 16.dp, vertical = 24.dp),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(18.dp))
+            .padding(horizontal = 20.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Monitor(Modifier.size(76.dp, 60.dp))
         Heading(stringResource(R.string.lib_empty))
-        Button(onClick = add, modifier = Modifier.testTag("add-first-computer")) {
+        Text(
+            stringResource(R.string.lib_empty_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.size(4.dp))
+        Button(
+            onClick = model::add, colors = prominentButtonColors(),
+            modifier = Modifier.fillMaxWidth().testTag("add-first-computer"),
+        ) {
             Icon(Icons.Default.Add, null, Modifier.size(20.dp))
             Spacer(Modifier.width(6.dp))
             Text(stringResource(R.string.lib_add))
+        }
+        OutlinedButton(
+            onClick = { model.prompt = Prompt.Help },
+            modifier = Modifier.fillMaxWidth().testTag("empty-help"),
+        ) {
+            Text(stringResource(R.string.lib_help))
         }
     }
 }
 
 @Composable
+private fun SectionHeader(title: String, trailing: (@Composable () -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Heading(title, Modifier.weight(1f))
+        trailing?.invoke()
+    }
+}
+
+@Composable
 private fun Heading(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold)
+    Text(
+        text, modifier = modifier.semantics { heading() },
+        style = MaterialTheme.typography.titleMedium,
+    )
 }
 
 @Composable
 private fun NetworkHeader(model: LibraryModel, state: NetworkState, empty: Boolean) {
-    Column(Modifier.testTag("current-network")) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Heading(stringResource(R.string.lib_current), Modifier.weight(1f))
+    val message = when {
+        state.failure == DiscoveryFailure.Denied -> R.string.lib_denied
+        state.failure != null -> R.string.lib_no_discovery
+        !empty -> if (model.restricted) R.string.lib_authorised else null
+        model.searching -> R.string.lib_searching
+        !state.available -> R.string.lib_offline
+        state.services.isNotEmpty() -> if (model.restricted) R.string.lib_authorised_saved else R.string.lib_all_saved
+        model.restricted -> R.string.lib_none_authorised
+        else -> R.string.lib_not_found
+    }
+    val help = empty && !model.searching && !model.restricted && when {
+        state.failure == DiscoveryFailure.Denied -> false
+        state.failure != null -> true
+        !state.available -> true
+        state.services.isEmpty() -> true
+        else -> false
+    }
+    Column(Modifier.fillMaxWidth().testTag("current-network"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SectionHeader(stringResource(R.string.lib_current)) {
             IconButton(onClick = model::browse, modifier = Modifier.testTag("refresh-network")) {
                 Icon(Icons.Default.Refresh, stringResource(R.string.lib_refresh))
             }
         }
-        val message = when {
-            state.failure == DiscoveryFailure.Denied -> R.string.lib_denied
-            state.failure != null -> R.string.lib_no_discovery
-            !empty -> if (model.restricted) R.string.lib_authorised else null
-            model.searching -> R.string.lib_searching
-            !state.available -> R.string.lib_offline
-            state.services.isNotEmpty() -> if (model.restricted) R.string.lib_authorised_saved else R.string.lib_all_saved
-            model.restricted -> R.string.lib_none_authorised
-            else -> R.string.lib_not_found
-        }
-        if (message != null) {
-            Text(stringResource(message), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (model.restricted) {
-            Spacer(Modifier.height(12.dp))
-            FilledTonalButton(onClick = model::pick, modifier = Modifier.testTag("pick-mac")) {
-                Text(stringResource(R.string.lib_pick))
+        if (model.searching && !model.restricted && message == R.string.lib_searching) {
+            Row(
+                Modifier.padding(horizontal = 2.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text(
+                    stringResource(R.string.lib_searching),
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            TextButton(onClick = { model.prompt = Prompt.Access(null) }, modifier = Modifier.testTag("allow-nearby")) {
-                Text(stringResource(R.string.lib_show_all))
-            }
-        } else if (empty && !model.searching) {
-            TextButton(onClick = { model.prompt = Prompt.Help }, modifier = Modifier.testTag("network-help")) {
-                Text(stringResource(R.string.lib_help))
+        } else if (message != null || model.restricted || help) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (message != null) {
+                        Text(
+                            stringResource(message),
+                            Modifier.padding(vertical = if (!model.restricted && !help) 4.dp else 0.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (model.restricted) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = model::pick,
+                                modifier = Modifier.fillMaxWidth().testTag("pick-mac"),
+                            ) { Text(stringResource(R.string.lib_pick)) }
+                            OutlinedButton(
+                                onClick = { model.prompt = Prompt.Access(null) },
+                                modifier = Modifier.fillMaxWidth().testTag("allow-nearby"),
+                            ) { Text(stringResource(R.string.lib_show_all)) }
+                        }
+                    } else if (help) {
+                        FilledTonalButton(
+                            onClick = { model.prompt = Prompt.Help },
+                            modifier = Modifier.fillMaxWidth().testTag("network-help"),
+                        ) { Text(stringResource(R.string.lib_help)) }
+                    }
+                }
             }
         }
     }
@@ -275,10 +357,9 @@ private fun ComputerCard(
     val id = computer.id
     var expanded by remember { mutableStateOf(false) }
     val action = stringResource(R.string.lib_actions, computer.displayName)
-    val primary = MaterialTheme.colorScheme.primary
     val lines = if (LocalDensity.current.fontScale >= 1.3f) Int.MAX_VALUE else 2
     Column(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+        Modifier.fillMaxWidth()
             .testTag(if (service == null) "computer-$id" else "discovered-$id")
             .combinedClickable(
                 role = Role.Button, onClickLabel = stringResource(R.string.lib_connect),
@@ -286,8 +367,9 @@ private fun ComputerCard(
             ),
     ) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(1.6f)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(12.dp)),
+            Modifier.fillMaxWidth().aspectRatio(1.6f).clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .border(BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(12.dp)),
         ) {
             Monitor(Modifier.size(48.dp, 38.dp).align(Alignment.Center))
             Box(Modifier.align(Alignment.TopEnd)) {
@@ -305,14 +387,46 @@ private fun ComputerCard(
                 }
             }
         }
-        Text(computer.displayName, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium,
-            overflow = TextOverflow.Ellipsis, maxLines = lines)
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            overflow = TextOverflow.Ellipsis, maxLines = lines)
-        if (visible) Text(stringResource(R.string.lib_visible), color = primary,
-            style = MaterialTheme.typography.labelMedium)
-        if (computer.readOnly) Text(stringResource(R.string.lib_read_only), color = primary,
-            style = MaterialTheme.typography.labelMedium)
+        Column(
+            Modifier.padding(top = 10.dp, start = 2.dp, end = 2.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                computer.displayName, style = MaterialTheme.typography.titleMedium,
+                overflow = TextOverflow.Ellipsis, maxLines = lines,
+            )
+            Text(
+                subtitle, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                overflow = TextOverflow.Ellipsis, maxLines = lines,
+            )
+            if (visible || computer.readOnly) {
+                Column(
+                    Modifier.padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (visible) StatusPill(stringResource(R.string.lib_visible))
+                    if (computer.readOnly) StatusPill(stringResource(R.string.lib_read_only))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(text: String) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    ) {
+        Text(
+            text,
+            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -324,23 +438,15 @@ private fun MenuAction(label: Int, tag: String, action: () -> Unit) {
     }, onClick = action, modifier = Modifier.testTag(tag))
 }
 
-/** The same cursor-on-display motif as the launcher, tinted for the system theme. */
+/** Neutral display outline matching the placeholder symbol in the reference library. */
 @Composable
 private fun Monitor(modifier: Modifier) {
     val line = MaterialTheme.colorScheme.onSurfaceVariant
-    val cursor = MaterialTheme.colorScheme.primary
     Canvas(modifier) {
         val unit = size.width / 48f
         drawRoundRect(line, Offset(2 * unit, 2 * unit), Size(44 * unit, 27 * unit), CornerRadius(3 * unit),
             style = Stroke(2.6f * unit))
         drawLine(line, Offset(24 * unit, 30 * unit), Offset(24 * unit, 36 * unit), 3 * unit)
         drawLine(line, Offset(17 * unit, 36 * unit), Offset(31 * unit, 36 * unit), 2.6f * unit, StrokeCap.Round)
-        drawPath(Path().apply {
-            moveTo(17 * unit, 8 * unit)
-            lineTo(32 * unit, 15 * unit)
-            lineTo(25 * unit, 17 * unit)
-            lineTo(23 * unit, 23 * unit)
-            close()
-        }, cursor)
     }
 }
