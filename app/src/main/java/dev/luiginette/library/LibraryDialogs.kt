@@ -10,25 +10,19 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Slider
@@ -41,7 +35,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -49,11 +42,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.luiginette.AppDialog
-import dev.luiginette.OnProminent
-import dev.luiginette.ProminentFill
 import dev.luiginette.R
 
 @Composable
@@ -142,35 +132,18 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
             val wide = maxWidth >= 600.dp
             val clipboard: @Composable () -> Unit = {
                 SettingsCard(stringResource(R.string.settings_clipboard_mode)) {
-                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (mode in dev.luiginette.ClipboardMode.entries) {
-                            val label = stringResource(when (mode) {
-                                dev.luiginette.ClipboardMode.OFF -> R.string.clipboard_mode_off
-                                dev.luiginette.ClipboardMode.EXPLICIT -> R.string.clipboard_mode_explicit
-                                dev.luiginette.ClipboardMode.AUTOMATIC -> R.string.clipboard_mode_automatic
-                            })
-                            val selected = prefs.clipboardMode == mode
-                            val shape = RoundedCornerShape(12.dp)
-                            Surface(
-                                Modifier.weight(1f).fillMaxHeight().testTag("clipboard-mode-" + mode.name.lowercase()).clip(shape)
-                                    .selectable(selected, role = Role.RadioButton) {
-                                        model.preferences.update { it.copy(clipboardMode = mode) }
-                                    },
-                                shape = shape,
-                                color = if (selected) ProminentFill else MaterialTheme.colorScheme.surfaceContainerLow,
-                                contentColor = if (selected) OnProminent else MaterialTheme.colorScheme.onSurface,
-                            ) {
-                                Box(
-                                    Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(label, Modifier.fillMaxWidth(),
-                                        style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
+                    ChoicePills(dev.luiginette.ClipboardMode.entries.map { mode ->
+                        val label = stringResource(when (mode) {
+                            dev.luiginette.ClipboardMode.OFF -> R.string.clipboard_mode_off
+                            dev.luiginette.ClipboardMode.EXPLICIT -> R.string.clipboard_mode_explicit
+                            dev.luiginette.ClipboardMode.AUTOMATIC -> R.string.clipboard_mode_automatic
+                        })
+                        PillOption(
+                            tag = "clipboard-mode-" + mode.name.lowercase(),
+                            label = label,
+                            selected = prefs.clipboardMode == mode,
+                        ) { model.preferences.update { it.copy(clipboardMode = mode) } }
+                    })
                 }
             }
             val touch: @Composable () -> Unit = {
@@ -227,7 +200,7 @@ internal fun SettingsCard(
 ) {
     Surface(
         Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

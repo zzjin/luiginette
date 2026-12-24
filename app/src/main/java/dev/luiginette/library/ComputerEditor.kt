@@ -4,6 +4,7 @@
 package dev.luiginette.library
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -220,8 +222,9 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
                 }
                 if (draft.tunnelEnabled) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        color = Color.Transparent,
                         shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Text(stringResource(R.string.lib_tunnel_hint),
                             Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -282,7 +285,7 @@ private fun EditorCard(title: String, content: @Composable () -> Unit) {
     Surface(
         Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
@@ -291,7 +294,7 @@ private fun EditorCard(title: String, content: @Composable () -> Unit) {
     }
 }
 
-private data class PillOption(
+internal data class PillOption(
     val tag: String,
     val label: String,
     val selected: Boolean,
@@ -300,7 +303,7 @@ private data class PillOption(
 )
 
 @Composable
-private fun ChoicePills(options: List<PillOption>) {
+internal fun ChoicePills(options: List<PillOption>) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (option in options) {
             val shape = RoundedCornerShape(12.dp)
@@ -308,10 +311,13 @@ private fun ChoicePills(options: List<PillOption>) {
                 Modifier.weight(1f).fillMaxHeight().testTag(option.tag).clip(shape)
                     .selectable(option.selected, enabled = option.enabled, role = Role.RadioButton, onClick = option.onClick),
                 shape = shape,
-                color = if (option.selected) ProminentFill else MaterialTheme.colorScheme.surfaceContainerLow,
+                color = if (option.selected) ProminentFill else Color.Transparent,
                 contentColor = if (option.selected) OnProminent
                 else if (option.enabled) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                border = if (option.selected) null
+                else BorderStroke(1.dp, if (option.enabled) MaterialTheme.colorScheme.outline
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.38f)),
             ) {
                 Box(
                     Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 8.dp, vertical = 8.dp),
