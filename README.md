@@ -159,6 +159,8 @@ ANDROID_CLI_APKSIM=1 android apksim -- ctl luiginette quit
 
 `apksim` 运行 Android 17（API 37）框架并模拟系统服务，不包含 Google Play 服务或真实设备硬件能力。它适合验证布局、控件树、本地交互状态和崩溃日志，**不能替代**真实 Mac 与实体 Android 设备上的屏幕共享连接、MediaCodec/音频输出、网络权限和厂商输入法回归。
 
+本地联调真实测试 Mac 时，如果仓库根目录存在被 Git 忽略的 `.config/apksim-local-mac.md`，先读取其中记录的本机测试 Mac 连接参数、启动步骤和测试约定；该文件及其中的地址、账户、密码和桌面信息只留在本地，不得提交、引用到受版本控制的文件，也不得出现在日志、截图或提交说明中。全新克隆或 CI 环境不会包含此文件。
+
 ## 项目结构
 
 - `core/`：纯 Kotlin/JVM 核心（Apache-2.0），包含协议帧与认证、记录层与输入加密、标准模式显示与 Adaptive 分块、输入与会话状态机、纯 Kotlin/JCA SRTP 与高性能媒体管线、文件传输、基于 cbssh 的 SSH/SFTP 客户端薄封装，以及测试用的模拟 Mac 对端。
