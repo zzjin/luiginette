@@ -10,10 +10,11 @@ import kotlin.concurrent.thread
 /** One worker per codec lifetime. Only the worker waits, never while holding the decoder lock. */
 internal class VideoOutputDrain(
     private val owner: Any,
-    private val onDecoded: (MediaPicture) -> Unit,
+    private val onDecoded: (MediaPicture, Int, Int) -> Unit,
     private val recover: () -> Unit,
     private val onFailure: () -> Unit,
     private val onDelivered: () -> Unit = {},
+    private val dimensions: () -> Pair<Int, Int> = { 0 to 0 },
 ) {
     private var worker: Thread? = null
     private val pending = LinkedHashMap<Long, MediaPicture>()
@@ -43,13 +44,19 @@ internal class VideoOutputDrain(
                 var delay = 0L
                 var failed = false
                 var sawOutput = false
+                var outputWidth = 0
+                var outputHeight = 0
                 val picture = synchronized(owner) {
                     if (worker !== Thread.currentThread()) return@thread
                     try {
                         val output = poll()
                         sawOutput = output != null
                         if (output == null) delay = if (pending.isEmpty()) 50_000_000L else 2_000_000L
-                        output?.timestampUs?.let(pending::remove)
+                        output?.timestampUs?.let(pending::remove)?.also {
+                            val size = dimensions()
+                            outputWidth = size.first
+                            outputHeight = size.second
+                        }
                     } catch (_: RuntimeException) {
                         stop()
                         recover()
@@ -63,7 +70,7 @@ internal class VideoOutputDrain(
                     return@thread
                 }
                 if (sawOutput) onDelivered()
-                if (picture != null) onDecoded(picture)
+                if (picture != null) onDecoded(picture, outputWidth, outputHeight)
                 if (delay != 0L) LockSupport.parkNanos(delay)
             }
         }

@@ -7,20 +7,18 @@ import android.view.Surface
 
 /** Owns the Android decoder for one negotiated High Performance leg (H.264 or HEVC). */
 class VideoMediaDecoder(
-    width: Int,
-    height: Int,
     surface: Surface,
     codec: MediaVideoCodec = MediaVideoCodec.H264,
     hdr: Boolean = false,
-    onDecoded: (MediaPicture) -> Unit = {},
+    onDecoded: (MediaPicture, Int, Int) -> Unit = { _, _, _ -> },
     onFailure: () -> Unit = {},
     onDelivered: () -> Unit = {},
 ) : AutoCloseable {
     private val h264Decoder = if (codec == MediaVideoCodec.H264) {
-        VideoDecoder(width, height, surface, onDecoded, onFailure, onDelivered)
+        VideoDecoder(surface, onDecoded, onFailure, onDelivered)
     } else null
     private val hevcDecoder = if (codec == MediaVideoCodec.HEVC) {
-        HevcVideoDecoder(width, height, surface, hdr, onDecoded, onFailure, onDelivered)
+        HevcVideoDecoder(surface, hdr, onDecoded, onFailure, onDelivered)
     } else null
 
     fun submit(picture: MediaPicture): VideoDecoderResult = when (picture) {

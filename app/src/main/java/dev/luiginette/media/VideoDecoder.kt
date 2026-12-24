@@ -71,34 +71,23 @@ sealed class VideoDecoderResult {
  * can pass its depacketiser's `AccessUnit` values after adapting them to [H264AccessUnit].
  */
 class VideoDecoder(
-    width: Int,
-    height: Int,
     private val surface: Surface,
-    onDecoded: (MediaPicture) -> Unit = {},
+    onDecoded: (MediaPicture, Int, Int) -> Unit = { _, _, _ -> },
     onFailure: () -> Unit = {},
     onDelivered: () -> Unit = {},
 ) : AutoCloseable {
-    private val output = VideoOutputDrain(this, onDecoded, ::reset, onFailure, onDelivered)
+    private val output = VideoOutputDrain(this, onDecoded, ::reset, onFailure, onDelivered) {
+        configuredWidth to configuredHeight
+    }
     private var codec: MediaCodec? = null
     private var configuredSps: ByteArray? = null
     private var configuredPps: ByteArray? = null
+    private var configuredWidth = 0
+    private var configuredHeight = 0
     private var awaitingKeyframe = true
     private var closed = false
     private var generationValue = 0L
     private val timestampClock = RtpTimestampClock()
-    private val width: Int
-    private val height: Int
-
-    init {
-        require(width in 1..MAX_DIMENSION && height in 1..MAX_DIMENSION) {
-            "H.264 dimensions are outside the decoder bound"
-        }
-        require(width.toLong() * height <= MAX_PIXELS) {
-            "H.264 picture exceeds the decoder pixel bound"
-        }
-        this.width = width
-        this.height = height
-    }
 
     /** Identifies the current codec lifetime. It changes on every reset or codec replacement. */
     val generation: Long
@@ -192,6 +181,8 @@ class VideoDecoder(
         releaseCodec()
         configuredSps = null
         configuredPps = null
+        configuredWidth = 0
+        configuredHeight = 0
         awaitingKeyframe = true
         timestampClock.reset()
         generationValue += 1
@@ -205,6 +196,8 @@ class VideoDecoder(
         releaseCodec()
         configuredSps = null
         configuredPps = null
+        configuredWidth = 0
+        configuredHeight = 0
         awaitingKeyframe = true
         timestampClock.reset()
         generationValue += 1
@@ -214,10 +207,26 @@ class VideoDecoder(
         releaseCodec()
         configuredSps = null
         configuredPps = null
+        configuredWidth = 0
+        configuredHeight = 0
         awaitingKeyframe = true
         generationValue += 1
 
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+        val dimensions = H264Sps.dimensions(sps)
+            ?: return VideoDecoderError.InvalidAccessUnit("Unreadable H.264 SPS")
+        if (dimensions.codedWidth !in 1..MAX_DIMENSION || dimensions.codedHeight !in 1..MAX_DIMENSION) {
+            return VideoDecoderError.PictureTooLarge(dimensions.width, dimensions.height)
+        }
+        if (dimensions.codedWidth.toLong() * dimensions.codedHeight > MAX_PIXELS) {
+            return VideoDecoderError.PictureTooLarge(dimensions.width, dimensions.height)
+        }
+
+        // Configure with the coded size the SPS describes. Qualcomm's c2 AVC decoder accepts
+        // input but renders no frames when a non-macroblock width (2520 for a 2528 coded
+        // picture) is configured; the decoded picture is still the cropped display size.
+        val format = MediaFormat.createVideoFormat(
+            MediaFormat.MIMETYPE_VIDEO_AVC, dimensions.codedWidth, dimensions.codedHeight,
+        )
         format.setByteBuffer("csd-0", ByteBuffer.wrap(H264Bitstream.annexBParameterSet(sps)))
         format.setByteBuffer("csd-1", ByteBuffer.wrap(H264Bitstream.annexBParameterSet(pps)))
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_ACCESS_UNIT_BYTES)
@@ -229,11 +238,15 @@ class VideoDecoder(
             created.configure(format, surface, null, 0)
             created.start()
             codec = created
+            configuredWidth = dimensions.width
+            configuredHeight = dimensions.height
             output.start(created)
             configuredSps = sps.copyOf()
             configuredPps = pps.copyOf()
             null
         } catch (_: Exception) {
+            configuredWidth = 0
+            configuredHeight = 0
             created?.let(::release)
             codec = null
             VideoDecoderError.CodecFailure("configure/start")
@@ -244,6 +257,8 @@ class VideoDecoder(
         releaseCodec()
         configuredSps = null
         configuredPps = null
+        configuredWidth = 0
+        configuredHeight = 0
         awaitingKeyframe = true
         timestampClock.reset()
         generationValue += 1

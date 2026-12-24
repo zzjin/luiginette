@@ -119,6 +119,64 @@ class SessionTest {
         }
     }
 
+    @Test fun substitutedLayoutIsOfferedImmediatelyWithTheLayoutsOwnSize() {
+        val offered = CompletableDeferred<Pair<Int, Int>>()
+        loopback(server = { socket ->
+            val peer = ScriptedMac(highPerformance = true)
+            peer.handshake(socket)
+            peer.sendFrame()
+            peer.nextMessage(0x1d)
+            peer.sendMediaPorts(audio = 61_010, video = 61_011)
+            // The Mac substitutes a slightly larger mode than requested (400 × 300).
+            peer.sendLayout(402, 300)
+            val parsed = dev.luiginette.media.MediaNegotiation.parseOffer(peer.readMediaOffer())
+            offered.complete(parsed.video.width to parsed.video.height)
+            while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+        }) { session, _, end ->
+            session.state.first { it.stage == Stage.LIVE }
+            assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
+            // No two-second layout grace: a layout arriving after the display change is already
+            // the Mac's substituted size, as Swift offerIfReady offers it at once.
+            assertEquals(402 to 300, withTimeout(1_500) { offered.await() })
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun highPerformancePictureMustMatchLayoutSizeBeforeGoingLive() {
+        val viewer = object : SessionObserver {
+            override suspend fun login() = Login("dev", "test-only".toCharArray())
+            override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+            override fun modePreference() = ModePreference.AUTOMATIC
+            override fun frame(frame: DesktopFrame) {}
+        }
+        runLoopback(viewer, server = { socket ->
+            val peer = ScriptedMac(highPerformance = true)
+            peer.handshake(socket)
+            peer.nextMessage(0x1d)
+            peer.sendMediaPorts(audio = 61_050, video = 61_051)
+            peer.sendLayout(400, 300)
+            peer.sendRawPixel()
+            peer.readMediaOffer()
+            peer.sendMediaAnswer(videoLegs = 1)
+            while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+        }) { session, end ->
+            withTimeout(5_000) { while (!session.state.value.canHighPerformance) delay(10) }
+            assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
+            withTimeout(5_000) { while (!session.mediaAnswered()) delay(20) }
+            session.decoded(0, HevcPicture(emptyList(), 1L, 1L, true, false, false), 402, 300)
+            delay(100)
+            assertEquals(Stage.STARTING_MEDIA, session.state.value.stage)
+            assertEquals(HighPerformanceController.State.OFFER_SENT, session.state.value.mediaState)
+            session.decoded(0, HevcPicture(emptyList(), 2L, 1L, true, false, false), 400, 300)
+            withTimeout(5_000) {
+                session.state.first { it.stage == Stage.LIVE && it.mediaState == HighPerformanceController.State.STARTED }
+            }
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
     @Test fun automaticHighPerformanceHoldsStandardFramesUntilMediaIsReady() {
         var frames = 0
         val viewer = object : SessionObserver {

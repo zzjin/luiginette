@@ -154,7 +154,13 @@ internal class HighPerformanceSession(
         if (session.state.value.mediaState == State.STARTED) pending?.let { offer(it, useOpening = false) }
     }
 
-    private fun offer(pane: Pane, useOpening: Boolean): Boolean {
+    private fun offer(pane: Pane, useOpening: Boolean, force: Boolean = false): Boolean {
+        // Swift never issues a second display change/offer while one is starting: a change made
+        // meanwhile waits for the answer, then supersedes the display it was made for.
+        if (!force && !useOpening && current != null && session.mediaNegotiationOutstanding()) {
+            pending = pane
+            return true
+        }
         watch?.cancel()
         val isRestart = current != null
         val maxDisplays = session.displayLimits().maximumVirtualDisplays.coerceAtLeast(1)
@@ -201,6 +207,7 @@ internal class HighPerformanceSession(
             return false
         }
         val watchStarted = System.nanoTime()
+        var offerSentAt = 0L
         watch = scope.launch {
             var answeredAt = 0L
             var lossWindowStart = 0L
@@ -212,6 +219,13 @@ internal class HighPerformanceSession(
                 val state = session.state.value
                 if (!state.highPerformance) break
                 val now = System.nanoTime()
+                if (session.mediaAnswered() && pending != null) {
+                    // Swift sends the superseding display change once the latest offer is answered.
+                    val next = pending ?: pane
+                    pending = null
+                    if (!offer(next, useOpening = false)) fallback()
+                    return@launch
+                }
                 if (state.mediaState != State.STARTED) {
                     if (session.mediaAnswered() && answeredAt == 0L) answeredAt = now
                     val stats = state.statistics
@@ -239,15 +253,28 @@ internal class HighPerformanceSession(
                         }
                     }
                     if (!session.mediaAnswered()) {
-                        val waitLimit = if (useOpening) 12_000_000_000L else 8_000_000_000L
-                        if (now - watchStarted >= waitLimit) {
-                            if (!triedOpening && !useOpening) {
-                                triedOpening = true
-                                if (!offer(pane, useOpening = true)) fallback()
-                            } else {
+                        if (session.mediaOfferOutstanding()) {
+                            // Swift offerTimeout: a Mac answers an offer within a third of a second;
+                            // never send a second offer over an unanswered one.
+                            if (offerSentAt == 0L) offerSentAt = now
+                            if (now - offerSentAt >= OFFER_TIMEOUT_NANOS) {
                                 stop()
+                                return@launch
                             }
-                            return@launch
+                        } else {
+                            offerSentAt = 0L
+                            // Swift firstDisplayConfigurationTimeout / displayChangeTimeout:
+                            // after the first configuration goes unanswered, try the opening size.
+                            val limit = if (useOpening) DISPLAY_CHANGE_TIMEOUT_NANOS else FIRST_DISPLAY_CONFIGURATION_TIMEOUT_NANOS
+                            if (now - watchStarted >= limit) {
+                                if (!triedOpening && !useOpening) {
+                                    triedOpening = true
+                                    if (!offer(pane, useOpening = true, force = true)) fallback()
+                                } else {
+                                    stop()
+                                }
+                                return@launch
+                            }
                         }
                     }
                 } else {
@@ -354,6 +381,9 @@ internal class HighPerformanceSession(
 
     private companion object {
         const val RESUME_RESTART_NANOS = 1_000_000_000L
+        const val FIRST_DISPLAY_CONFIGURATION_TIMEOUT_NANOS = 8_000_000_000L
+        const val DISPLAY_CHANGE_TIMEOUT_NANOS = 15_000_000_000L
+        const val OFFER_TIMEOUT_NANOS = 10_000_000_000L
         const val MEDIA_ARRIVAL_LIMIT_NANOS = 3_000_000_000L
         const val MEDIA_START_TIMEOUT_NANOS = 6_000_000_000L
         const val MEDIA_SILENCE_NANOS = 8_000_000_000L
