@@ -7,10 +7,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -298,11 +301,11 @@ private data class PillOption(
 
 @Composable
 private fun ChoicePills(options: List<PillOption>) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (option in options) {
             val shape = RoundedCornerShape(12.dp)
             Surface(
-                Modifier.weight(1f).testTag(option.tag).clip(shape)
+                Modifier.weight(1f).fillMaxHeight().testTag(option.tag).clip(shape)
                     .selectable(option.selected, enabled = option.enabled, role = Role.RadioButton, onClick = option.onClick),
                 shape = shape,
                 color = if (option.selected) ProminentFill else MaterialTheme.colorScheme.surfaceContainerLow,
