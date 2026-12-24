@@ -62,4 +62,7 @@ object ShortcutCatalog {
     fun byId(id: String): Shortcut? = all.firstOrNull { it.id == id }
     fun inCategory(category: String): List<Shortcut> = all.filter { it.category == category }
     val categories: List<String> = listOf("system", "windows", "editing", "screenshots")
+
+    /** How long a shortcut holds its keys so the Mac sees live modifiers. */
+    const val HOLD_MS = 75L
 }

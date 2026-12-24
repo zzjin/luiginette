@@ -23,7 +23,7 @@
 | 标准模式全质量画面 | `ARDEngine`、`Framebuffer` | `StandardDisplay`、`Framebuffer` | **已对齐** | 支持单显示器/全部显示器选择，使用 BGRX 帧缓冲和共享 zlib 历史。 |
 | 标准模式 Adaptive 画质 | `AdaptiveTiles`、画质控制 | `AdaptiveTiles`、`StandardDisplay`、菜单控制 | **部分实现** | 支持 `0x3f3` 全量与增量分块解码、画质切换和解码失败回退全质量；没有独立的画质指标或速率调节界面。 |
 | 标准模式光标形状与位置 | `CursorCache`、渲染器 | `CursorCache`、`DesktopImage`、Compose 叠加层 | **已实现** | 光标由 Compose 叠加层绘制，保留热点、缩放和远端位置跟踪，不依赖 Metal。 |
-| 触控、触控板、键盘与中文输入 | `RemoteDesktopInteraction`、`InputCaptureView`、`InputDeck` | `PointerInput`、`DesktopInput`、`RemoteEditor`、`MacKeyboardLayout`、`MacKeyboardDeck` | **部分实现** | 已实现桌面触控、触控板、物理键鼠、平滑滚动、触控板捏合手势、修饰键锁定、屏幕辅助键条、Mac 键盘面板、快捷键目录和中文输入法提交；手写笔、触控板旋转/页面滑动和按键滑动接管触控板尚未移植。 |
+| 触控、触控板、键盘与中文输入 | `RemoteDesktopInteraction`、`InputCaptureView`、`InputDeck` | `PointerInput`、`DesktopInput`、`RemoteEditor`、`MacKeyboardLayout`、`MacKeyboardDeck` | **部分实现** | 已实现桌面触控、触控板、物理键鼠、平滑滚动、触控板捏合/旋转手势、双指双击智能缩放、三指轻点查询、三指滑动切换空间/Mission Control、修饰键锁定、屏幕辅助键条、Mac 键盘面板、快捷键目录和中文输入法提交；手写笔、触控板页面滑动和按键滑动接管触控板尚未移植。 |
 | macOS 27.3 原生触摸上报 | `DigitizerReport`、`TouchTests` | `Digitizer`、`InputView` | **部分实现** | 支持最多 5 个触点的稳定槽位映射、取消标志和单显示器控制台场景；多显示器和自己的会话原生触摸未启用。 |
 | 剪贴板 | `ClipboardBridge`、`PasteboardArchive` | `MacClipboard`、`AndroidClipboard`、前台剪贴板控制 | **部分实现** | 支持 UTF-8 文本与 HTML 的手动/自动同步；核心解析支持 `public.png` 与 7 MiB 归档裁剪，Android 应用层当前只把文本/HTML 写入系统剪贴板；不镜像文件类型和 promise。 |
 | 原生文件上传与队列 | `ARDFileTransfers`、`FileTransfer`、`TransferQueue` | `FileSender`、`Upload`、`DownloadReceiver`、`TransferQueue`、`Panel.Files` | **已实现** | 支持单文件/文件夹上传、按路径下载文件/文件夹、上传/下载进度与取消、下载队列与清除、本机另存和拖放；遵循一次一个传输的约束，取消上传可能留下部分文件。 |

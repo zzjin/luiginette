@@ -18,6 +18,14 @@ class PointerInput(
     var onScroll: ((x: Int, y: Int, deltaX: Int, deltaY: Int, phase: Int, momentumPhase: Int, flags: Int) -> Unit)? = null
     /** Optional trackpad pinch callback emitting Apple event2 magnify gestures. */
     var onMagnify: ((x: Int, y: Int, delta: Double, phase: Long) -> Unit)? = null
+    /** Optional trackpad rotation callback emitting Apple event2 rotate gestures. */
+    var onRotate: ((x: Int, y: Int, degrees: Double, phase: Long) -> Unit)? = null
+    /** Optional trackpad two-finger double tap callback emitting an Apple event2 smart magnify. */
+    var onSmartMagnify: ((x: Int, y: Int) -> Unit)? = null
+    /** Optional trackpad three-finger tap callback emitting an Apple event2 look up. */
+    var onLookUp: ((x: Int, y: Int) -> Unit)? = null
+    /** Optional trackpad three-finger swipe callback with a [ShortcutCatalog] id. */
+    var onShortcut: ((id: String) -> Unit)? = null
     var view = initial
         private set
     var cursor = initial.pixel(initial.layout.centre)
@@ -38,16 +46,25 @@ class PointerInput(
     private var scrollAnchor: Pixel? = null
     private var magnifyActive = false
     private var magnifyAnchor: Pixel? = null
+    private var rotateActive = false
+    private var rotateAnchor: Pixel? = null
+    private var pendingSecondary: PendingSecondary? = null
+    private var three: ThreeFinger? = null
     private val dp get() = thresholds.density
 
     private data class Click(val time: Long, val point: Point, val pixel: Pixel)
-    private enum class Motion { Pending, Move, Drag, Pan, Scroll, Zoom }
+    private data class PendingSecondary(val time: Long, val pixel: Pixel)
+    private data class ThreeFinger(val start: Point, val time: Long, var maxTravel: Float = 0f, var latched: Boolean = false)
+    private enum class Motion { Pending, Move, Drag, Pan, Scroll, Zoom, Rotate }
     private data class Stroke(
         val start: Point, val time: Long, val span: Float? = null,
         var last: Point = start, var distance: Float? = span, var motion: Motion = Motion.Pending,
+        var lastVector: Point? = null, var rotation: Float = 0f,
     )
     private var stroke: Stroke? = null
     val dragging get() = stroke?.motion == Motion.Drag && !trackpad
+    /** When a delayed two-finger tap click is due, in the event clock of the platform. */
+    val pendingDeadline: Long? get() = pendingSecondary?.let { it.time + thresholds.doubleTapMs }
 
     fun configure(layout: Layout, relative: Boolean, allowInput: Boolean) {
         if (layout == view.layout && trackpad == relative && writable == allowInput) return
@@ -75,12 +92,18 @@ class PointerInput(
     }
 
     fun cancel() {
+        stopStroke(cancelled = true)
+        pendingSecondary = null
+    }
+
+    private fun stopStroke(cancelled: Boolean) {
         if (buttons != 0) {
             if (stroke == null) ignoreMousePress = true
             point(cursor, 0)
         }
-        endActiveGestures(cancelled = true)
+        endActiveGestures(cancelled)
         stroke = null
+        three = null
         lastClick = null
         wheelX = 0f
         wheelY = 0f
@@ -100,6 +123,21 @@ class PointerInput(
             magnifyActive = false
             magnifyAnchor = null
         }
+        if (rotateActive) {
+            val anchor = rotateAnchor ?: cursor
+            onRotate?.invoke(anchor.x.toInt(), anchor.y.toInt(), 0.0, if (cancelled) 8L else 4L)
+            rotateActive = false
+            rotateAnchor = null
+        }
+    }
+
+    /** Fires a delayed two-finger tap click once its double-tap window passes. */
+    fun advance(time: Long) {
+        val pending = pendingSecondary ?: return
+        if (time >= pending.time + thresholds.doubleTapMs) {
+            pendingSecondary = null
+            firePendingSecondary(pending)
+        }
     }
 
     fun begin(at: Point, time: Long) {
@@ -108,8 +146,58 @@ class PointerInput(
     }
 
     fun pair(first: Point, second: Point, time: Long) {
-        cancel()
-        stroke = Stroke((first + second) * 0.5f, time, (first - second).length)
+        val pending = pendingSecondary
+        stopStroke(cancelled = true)
+        if (pending != null && time >= pending.time + thresholds.doubleTapMs) {
+            pendingSecondary = null
+            firePendingSecondary(pending)
+        }
+        stroke = Stroke(
+            (first + second) * 0.5f,
+            time,
+            (first - second).length,
+            lastVector = second - first,
+        )
+    }
+
+    /** Starts a three-finger gesture when the first two fingers are still undecided. */
+    fun thirdDown(first: Point, second: Point, third: Point, time: Long): Boolean {
+        if (!writable) return false
+        val gesture = stroke ?: return false
+        if (gesture.span == null || gesture.motion != Motion.Pending) return false
+        stopStroke(cancelled = true)
+        three = ThreeFinger((first + second + third) * (1f / 3f), time)
+        return true
+    }
+
+    /** Moves all three fingers of a forwarded trackpad gesture. */
+    fun moveTriple(first: Point, second: Point, third: Point) {
+        val gesture = three ?: return
+        val travel = (first + second + third) * (1f / 3f) - gesture.start
+        gesture.maxTravel = maxOf(gesture.maxTravel, travel.length)
+        if (gesture.latched || travel.length < 36 * dp) return
+        gesture.latched = true
+        firePendingSecondary()
+        lastClick = null
+        val id = if (abs(travel.x) > abs(travel.y)) {
+            // Fingers going left bring in the space on the right, as on a Mac trackpad.
+            if (travel.x < 0f) "system.spaceRight" else "system.spaceLeft"
+        } else {
+            if (travel.y < 0f) "system.missionControl" else "system.appWindows"
+        }
+        onShortcut?.invoke(id)
+    }
+
+    /** Ends a three-finger gesture when its first finger lifts; a still tap looks up under the cursor. */
+    fun endTriple(time: Long) {
+        val gesture = three ?: return
+        three = null
+        if (gesture.latched || gesture.maxTravel > thresholds.slop) return
+        if (time < gesture.time || time - gesture.time > thresholds.doubleTapMs) return
+        firePendingSecondary()
+        lastClick = null
+        val pixel = if (trackpad) cursor else view.pixel(gesture.start)
+        onLookUp?.invoke(pixel.x.toInt(), pixel.y.toInt())
     }
 
     fun move(at: Point, time: Long) {
@@ -121,6 +209,7 @@ class PointerInput(
             lastClick = null
             s.motion = when {
                 writable && time - s.time >= thresholds.longPressMs && (trackpad || view.contains(s.start)) -> {
+                    firePendingSecondary()
                     point(target(s.start), 1)
                     Motion.Drag
                 }
@@ -162,11 +251,38 @@ class PointerInput(
         val startSpan = s.span ?: return
         val centre = (first + second) * 0.5f
         val span = (first - second).length
+        val vector = second - first
+        var turn = 0f
+        s.lastVector?.let { previous ->
+            if (previous.length > 1f && vector.length > 1f) {
+                turn = (previous.x * vector.y - previous.y * vector.x) / (previous.length * vector.length)
+                s.rotation += turn
+            }
+        }
+        s.lastVector = vector
         if (s.motion == Motion.Pending) {
-            s.motion = when {
-                abs(span - startSpan) >= 16 * dp -> Motion.Zoom
-                (centre - s.start).length >= 8 * dp -> if (writable) Motion.Scroll else Motion.Pan
-                else -> return
+            val pinch = abs(span - startSpan)
+            val travel = (centre - s.start).length
+            val turned = abs(s.rotation) * startSpan
+            if (trackpad && writable) {
+                // A Mac trackpad's forwarded gestures: whichever motion started first wins.
+                val scroll = travel / (8 * dp)
+                val magnify = pinch / (16 * dp)
+                val rotate = turned / (16 * dp)
+                if (maxOf(scroll, magnify, rotate) >= 1f) {
+                    firePendingSecondary()
+                    s.motion = when {
+                        travel > maxOf(pinch, turned) -> Motion.Scroll
+                        turned > pinch -> Motion.Rotate
+                        else -> Motion.Zoom
+                    }
+                }
+            } else {
+                s.motion = when {
+                    pinch >= 16 * dp -> Motion.Zoom
+                    travel >= 8 * dp -> if (writable) Motion.Scroll else Motion.Pan
+                    else -> Motion.Pending
+                }
             }
         }
         val delta = centre - s.last
@@ -185,6 +301,19 @@ class PointerInput(
                     magnify(anchor.x.toInt(), anchor.y.toInt(), (factor - 1f).toDouble(), phase)
                 } else {
                     view = view.pinch(factor, s.last, centre)
+                }
+            }
+            Motion.Rotate -> {
+                // The Mac counts counter-clockwise as positive; on screen, y grows downwards.
+                val degrees = -turn * 180 / Math.PI
+                if (writable && trackpad && degrees != 0.0) {
+                    val anchor = rotateAnchor ?: cursor
+                    val phase = if (!rotateActive) {
+                        rotateActive = true
+                        rotateAnchor = anchor
+                        1L
+                    } else 2L
+                    onRotate?.invoke(anchor.x.toInt(), anchor.y.toInt(), degrees, phase)
                 }
             }
             Motion.Pan -> view = view.pan(delta)
@@ -221,6 +350,20 @@ class PointerInput(
         if (buttons != 0) point(cursor, 0)
         if (!writable || s.motion != Motion.Pending || (!trackpad && !view.contains(s.start))) return
         if (s.span != null && time - s.time > thresholds.doubleTapMs) return
+        if (s.span != null && trackpad) {
+            // Wait for a possible second two-finger tap (smart zoom) before clicking secondary.
+            val pending = pendingSecondary
+            if (pending != null && time >= pending.time && time - pending.time <= thresholds.doubleTapMs) {
+                pendingSecondary = null
+                lastClick = null
+                onSmartMagnify?.invoke(cursor.x.toInt(), cursor.y.toInt())
+            } else {
+                if (pending != null) firePendingSecondary()
+                pendingSecondary = PendingSecondary(time, cursor)
+            }
+            return
+        }
+        if (s.span == null) firePendingSecondary()
         val right = s.span != null || time - s.time >= thresholds.longPressMs
         val previous = lastClick
         val double = !right && previous != null && s.time - previous.time in 0..thresholds.doubleTapMs &&
@@ -256,6 +399,18 @@ class PointerInput(
         if (!writable || buttons != 0) return
         point(cursor, if (right) 4 else 1)
         point(cursor, 0)
+    }
+
+    private fun firePendingSecondary() {
+        val pending = pendingSecondary ?: return
+        pendingSecondary = null
+        firePendingSecondary(pending)
+    }
+
+    private fun firePendingSecondary(pending: PendingSecondary) {
+        if (!writable) return
+        point(pending.pixel, 4)
+        point(pending.pixel, 0)
     }
 
     private fun target(at: Point) = if (trackpad) cursor else view.pixel(at)
