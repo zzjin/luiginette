@@ -1,88 +1,80 @@
-# Android port compatibility and scope matrix
+# 上游对照与实现状态
 
-This document compares the Android port with the upstream Swift reference implementation ([Marionette v1.0.1-1](../reference/UPSTREAM.md)). It records the current compatibility boundary and decisions that remain open; it does not promise feature parity where Android or the target device has a different system contract.
+[返回文档索引](README.md)
 
-## Status vocabulary
+本文对照 Android 客户端与上游 Swift 参考实现 [Marionette v1.0.1-1](../reference/UPSTREAM.md)，记录当前兼容范围、已知差异和已确定的技术选择。核心连接流程（标准模式、高性能模式、音频、文件、剪贴板、SSH/SFTP）已完成真机连接验证；具体设备是否启用 HEVC 4:4:4、10 位 HDR、双虚拟显示器或低延迟音频路径，由运行时能力探测与 Mac 协商决定。
 
-- **Aligned**: the Android port implements the same user-visible behaviour and the relevant protocol path has automated coverage.
-- **Partial**: the protocol or a lower layer exists, but the end-to-end behaviour, hardware path, or an important failure path is still narrower than Swift.
-- **Not implemented**: the Swift capability has no Android implementation in this port.
-- **Decision**: the reference implementation exposes a choice that must be made explicitly for Android; it is not safe to infer it from the Swift UI.
+## 状态定义
 
-## Functional matrix
+- **已对齐**：Android 端实现了与上游相同的用户可见行为，相关协议路径有自动化测试覆盖。
+- **已实现**：Android 端提供了等效实现，平台或实现方式与 Swift 不同，但行为完整。
+- **部分实现**：协议或底层能力已存在，但部分入口或额外细节仍比 Swift 端窄。
+- **未实现**：上游能力在 Android 端尚无对应实现。
+- **设计决定**：该能力在 Android 版本中明确取舍或不在当前范围内。
 
-| Capability | Swift reference | Android port | Status | Remaining difference or decision |
+## 功能对照
+
+| 能力 | Swift 参考 | Android 实现 | 状态 | 剩余差异或实现说明 |
 |---|---|---|---|---|
-| Apple RFB 003.889 discovery and connection | `ARDConnection`, `BonjourDiscovery`, `ConnectionLadder` | `Discovery`, `Handshake`, `StandardSession` | **Aligned for Apple Standard** | Android intentionally rejects non-Apple RFB instead of falling through to VNC. |
-| Mac-account SRP & DH login | `SRPLogin`, `DiffieHellmanLogin`, `ARDConnection` | `SrpLogin`, `DiffieHellmanLogin`, `Handshake` | **Aligned** | Type 36 (SRP) is preferred; type 30 (Diffie-Hellman) is used only when SRP is absent (never after a failed SRP login). Classic VNC password is not offered. |
-| Encrypted record layer | `RecordLayer`, `InputCipher` | `RecordLayer`, `InputCipher`, `SealedStream` | **Aligned** | No mid-session rekey is accepted, matching the current Swift session assumptions. |
-| Session selection | `SessionSelect`, prompt sheets | `Handshake`, Compose prompt | **Aligned for the supported commands** | Android supports console-sharing, own-session choices, `consoleUser` display, and declined-offer retry on the same connection. |
-| Standard full-quality framebuffer | `ARDEngine`, `Framebuffer` | `StandardDisplay`, `Framebuffer` | **Aligned** | No server-side scaling or second physical-display window in the Android UI. |
-| Standard Adaptive quality | `AdaptiveTiles`, quality controls | `AdaptiveTiles`, `StandardDisplay`, menu control | **Partial** | Android falls back to full quality after a decode failure; quality metrics and rate adaptation are narrower than Swift. |
-| Standard cursor shape and position | `CursorCache`, renderer | `CursorCache`, `DesktopImage`, Compose overlay | **Partial** | The cursor is composited by Android UI rather than by a Metal renderer; device-density and scaling differences remain device-dependent. |
-| Touch, trackpad, keyboard and Chinese IME | `RemoteDesktopInteraction`, `InputCaptureView`, `InputDeck` | `PointerInput`, `DesktopInput`, `RemoteEditor`, `MacKeyboardLayout`, `MacKeyboardDeck` | **Partial** | Smooth `event2` scroll (phase/continuous/inverted) and trackpad pinch magnify gestures are wired; compact `MacKeyboardDeck` added with modifier latches and arrows/F1–F12. Apple Pencil and swipe-on-keys trackpad takeover remain unported. |
-| macOS 27.3 native touch reports | `DigitizerReport`, `TouchTests` | `Digitizer`, `InputView` | **Partial** | Android sends the observed single-display console report. Session-of-own, multi-display and OEM touch-routing behaviour remain device decisions. |
-| Clipboard | `ClipboardBridge`, `PasteboardArchive` | `MacClipboard`, foreground clipboard controls | **Partial** | Supports UTF-8 text, HTML, and `public.png` with 7 MiB compressed archive limit and largest-first non-text trimming; manual and automatic (`MiscStatus` 2 + polling) sync. File flavors and promises are not mirrored. |
-| Native file upload & queue | `ARDFileTransfers`, `FileTransfer`, `TransferQueue` | Upload/download/drag + `TransferQueue` in `core/` and `Panel.Files` | **Partial** | Per-item progress, cancel, clear completed, and download delete are wired. Resource forks dropped (reference parity); symlinks refused. |
-| High Performance control negotiation | `ARDEngine`, `MediaNegotiation` | `HighPerformanceSession`, `HighPerformanceController`, `MediaNegotiation`, `MediaReply` | **Partial** | Supports 1- or 2-leg virtual displays, `maxVirtualDisplays` gating, physical-display matching, 8 s opening-display fallback, HP layout re-arming (`setPixelFormat`, incremental `arm`, `autoPasteboard`), capped non-virtual reassertion (`reassertsWithoutVirtualLayout`), 5×20 ms UDP bind retry, typed `MediaFailure`/`BindError`, stall restart (60 s memory), and SDR-preserving HEVC downgrade. Real-Mac validation is still pending. |
-| High Performance video transport | `MediaStream`, `SwiftSRTP`, `VideoDepacketizer` | SRTP (with cached ciphers/MACs and `unprotectAfterJump` rollover recovery), reorder, PLI/refresh, ACK, periodic RR (1 s) + RCTL (50 ms) with codec-aware `ReceiveBandwidthEstimator`, dynamic HEVC/H.264 payload-type switching, per-leg one-second statistics | **Partial** | Needs real-Mac and packet-loss validation on devices. |
-| High Performance video decode | `RemoteDesktopDecode.VideoDecoder`, VideoToolbox, Metal | Android `VideoDecoder`, `HevcVideoDecoder`, MediaCodec, Surface | **Partial** | H.264 and HEVC (4:4:4 capability probe) paths exist; HDR sets BT.2020/ST2084/full-range and window `COLOR_MODE_HDR`. Decoder capability probing, detached-surface rotation, colour metadata and OEM-specific MediaCodec behaviour need real-device validation. |
-| High Performance audio | `AudioDecoder`, `AudioPlayer`, Oboe/AAudio path | `AacEldPacket`, `AudioMediaPipeline` (12-frame drop-oldest queue), `AudioOutput` (`AudioClock` jump reset, `onFailure`), `AudioFocusRequest` + `ACTION_AUDIO_BECOMING_NOISY` | **Partial** | Audio focus, noisy-route reset, clock jump recovery and failure teardown are wired. Bluetooth policy, underrun tuning, timestamp drift and low-latency device behaviour still need real-device validation. |
-| High Performance fallback | Swift automatically chooses Standard under defined failures | Saved mode (automatic/high-performance/standard) applied at LIVE; explicit `HIGH_PERFORMANCE` fails loudly instead of silently downgrading; automatic mode falls back to Standard after stall/failure | **Partial** | Reason model is still a toast rather than typed ladder explanations. |
-| HEVC 4:4:4 | Swift requests and decodes device-supported HEVC Range Extensions | HEVC depacketizer (RFC 7798), offer with HEVC entry, MediaCodec HEVC decoder; enabled only when a Main444 decoder is probed (`HevcCapability`) | **Partial** | Not device-validated; Annex-B submission may be refused by some OEM decoders. |
-| HDR / 10-bit / Display P3 | Swift HDR capability, EDR renderer, HDR virtual displays | HDR offers negotiated (HEVC + 10-bit probe + saved toggle, menu toggle restarts HP); decoder sets BT.2020/ST2084/full-range and Main10HDR10 profile with HEVC SDR retry; window requests `COLOR_MODE_HDR` | **Partial** | No device validation of colour metadata/Surface HDR output. |
-| Two virtual displays | Swift two-leg HP and display arrangement | Two-leg negotiation, two pipelines/decoders, per-leg statistics, second leg shown as picture-in-picture surface with input mapping | **Partial** | Not device-validated on dual-display Macs. |
-| Physical display selection | Swift display arrangements and display crossing | Standard single/all-display selection in the session menu | **Partial** | Android does not yet provide the Swift multi-window crossing and external display arrangement. |
-| External Android display | `ExternalDisplayController` | No equivalent | **Not implemented** | Needs Android display selection, Surface ownership and input mapping decisions. |
-| Curtain mode | `Curtain`, `ARDSessionCore`, capability reasons | Curtain message + layout-flag state (`FLAG_LOGIN_WINDOW` included), per-reason unavailable text (`UnavailableReason`), note-edit dialog when raising curtain | **Partial** | Not live-validated against Remote Management Macs. |
-| SSH tunnel | `SwiftSSH2`, `SSHConnection`, tunnel UI | Pure-Kotlin SSH client (curve25519/ecdh, aes256-ctr+ETM, password/publickey/keyboard-interactive, TOFU host keys, key import/management UI); Standard-only as in the reference | **Partial** | AES-GCM (OpenSSH's IV-increment nonce rule) and CTR+ETM both interwork with OpenSSH; passphrase-protected OpenSSH keys supported (bcrypt_pbkdf); password auth not live-validated. |
-| SFTP browsing | `SFTPClient`, `FileAccess`, file sheets | SFTP v3 client over the tunnel session; in-session browser (list/parent `..`/download/upload), download cancel and delete | **Partial** | Single shared connection (no dedicated bulk connection); no transfer queue UI. |
-| Plain VNC fallback | `SwiftVNCClient`, `ConnectionLadder` | Removed (`VncSession`/`VncEncodings` dead code deleted); Android targets Apple Screen Sharing (`RFB 003.889`) only | **Decision** | Legacy plain VNC is explicitly out of scope for the Android client. |
-| Computer persistence | `ComputerRepository`, keychain credentials | v2 SQLite schema (mode/quality/display/retina/HDR/second/audio/clipboard/tunnel/protection/last-mode) with migration; opt-in Keystore or biometric-gated password storage | **Partial** | No iCloud/Keychain sync equivalent (by platform design). |
-| Local network permission | Bonjour and Apple platform networking | Android NSD picker and local-network permission | **Partial** | Android 17 picker behaviour and UDP permission must be verified on target OEM builds; a denied permission is not an authentication error. |
-| Background and reconnect | Swift `SessionSupport`, ladder and scene lifecycle | Foreground connection with bounded reconnect, held-input replay across login/display changes, HP resume reassertion, audio focus release on background | **Partial** | Android does not maintain a background session. Real-device background/resume checks remain pending. |
-| Accessibility | Swift accessibility identifiers, VoiceOver and Dynamic Type tests | Compose semantics and TalkBack-oriented labels | **Partial** | Remote application controls are still pixels; Android UI labels cover local controls but not the remote desktop hierarchy. |
-| Privacy and backup | Swift keychain/data protection and app privacy settings | `FLAG_SECURE`, private SQLite, backup exclusion | **Partial** | No desktop preview or password persistence is used. Audio/video capture policy and OEM task-switcher behaviour require device checks. |
-| Control modes & shortcuts | `setControlMode` (observe/control/exclusive), `ShortcutCatalog`, curtain note | Menu items for all three modes, full shortcut catalogue port (system/windows/editing/screenshots), curtain note editor, secure-input/sleep status indicators, extended keysyms (`Insert`, `PrintScreen`, `ScrollLock`, `Pause`, numpad) | **Partial** | Exclusive requires server acceptance; no chord hold-duration timing. |
-| Settings | `SessionPreferences` (default panel, natural scrolling, pointer speed, clipboard mode, HDR, mute) | Settings dialog persisted in SharedPreferences; clipboard off/manual/automatic (polling + MiscStatus 2 push), natural scrolling, pointer speed, default trackpad mode, default mute | **Partial** | No secondary-display edge (no external display support). |
-| Donations, App Store and Apple-specific UI | Swift StoreKit and App Store assets | Not part of Android client | **Decision** | Android distribution, billing and branding require a separate product decision; they are not protocol-porting work. |
+| Apple RFB 003.889 发现与连接 | `ARDConnection`、`BonjourDiscovery`、`ConnectionLadder` | `Discovery`、`Handshake`、`StandardSession` | **已对齐** | Android 有意拒绝非 Apple RFB，不回落普通 VNC。 |
+| Mac 账户 SRP 与 DH 登录 | `SRPLogin`、`DiffieHellmanLogin`、`ARDConnection` | `SrpLogin`、`DiffieHellmanLogin`、`Handshake` | **已对齐** | 优先类型 36（SRP）；仅在服务器不提供 SRP 时使用类型 30（DH），SRP 失败后不会回退。不提供普通 VNC 密码登录。 |
+| 加密记录层 | `RecordLayer`、`InputCipher` | `RecordLayer`、`InputCipher`、`SealedStream` | **已对齐** | 不接受会话中途重新协商密钥，与当前 Swift 会话假设一致。 |
+| 会话选择 | `SessionSelect`、提示面板 | `Handshake`、Compose 提示界面 | **已对齐** | 支持请求共享当前屏幕、直接控制台会话、自己的会话、`consoleUser` 显示，以及拒绝后在原连接重新提供选项。 |
+| 标准模式全质量画面 | `ARDEngine`、`Framebuffer` | `StandardDisplay`、`Framebuffer` | **已对齐** | 支持单显示器/全部显示器选择，使用 BGRX 帧缓冲和共享 zlib 历史。 |
+| 标准模式 Adaptive 画质 | `AdaptiveTiles`、画质控制 | `AdaptiveTiles`、`StandardDisplay`、菜单控制 | **部分实现** | 支持 `0x3f3` 全量与增量分块解码、画质切换和解码失败回退全质量；没有独立的画质指标或速率调节界面。 |
+| 标准模式光标形状与位置 | `CursorCache`、渲染器 | `CursorCache`、`DesktopImage`、Compose 叠加层 | **已实现** | 光标由 Compose 叠加层绘制，保留热点、缩放和远端位置跟踪，不依赖 Metal。 |
+| 触控、触控板、键盘与中文输入 | `RemoteDesktopInteraction`、`InputCaptureView`、`InputDeck` | `PointerInput`、`DesktopInput`、`RemoteEditor`、`MacKeyboardLayout`、`MacKeyboardDeck` | **部分实现** | 已实现桌面触控、触控板、物理键鼠、平滑滚动、触控板捏合手势、修饰键锁定、屏幕辅助键条、Mac 键盘面板、快捷键目录和中文输入法提交；手写笔、触控板旋转/页面滑动和按键滑动接管触控板尚未移植。 |
+| macOS 27.3 原生触摸上报 | `DigitizerReport`、`TouchTests` | `Digitizer`、`InputView` | **部分实现** | 支持最多 5 个触点的稳定槽位映射、取消标志和单显示器控制台场景；多显示器和自己的会话原生触摸未启用。 |
+| 剪贴板 | `ClipboardBridge`、`PasteboardArchive` | `MacClipboard`、`AndroidClipboard`、前台剪贴板控制 | **部分实现** | 支持 UTF-8 文本与 HTML 的手动/自动同步；核心解析支持 `public.png` 与 7 MiB 归档裁剪，Android 应用层当前只把文本/HTML 写入系统剪贴板；不镜像文件类型和 promise。 |
+| 原生文件上传与队列 | `ARDFileTransfers`、`FileTransfer`、`TransferQueue` | `FileSender`、`Upload`、`DownloadReceiver`、`TransferQueue`、`Panel.Files` | **已实现** | 支持单文件/文件夹上传、按路径下载文件/文件夹、上传/下载进度与取消、下载队列与清除、本机另存和拖放；遵循一次一个传输的约束，取消上传可能留下部分文件。 |
+| 高性能控制协商 | `ARDEngine`、`MediaNegotiation` | `HighPerformanceSession`、`HighPerformanceController`、`MediaNegotiation`、`MediaReply` | **已对齐** | 支持单/双虚拟显示器、`maxVirtualDisplays` 门控、适配本设备与匹配 Mac 物理显示器、`VirtualDisplaySizer` Retina/8% 容差/去重协商、开启显示器回退、布局重新准备、5×20 ms UDP 绑定重试、类型化 `MediaFailure`/`BindError` 和停滞处理。 |
+| 高性能视频传输 | `MediaStream`、`SwiftSRTP`、`VideoDepacketizer` | 纯 Kotlin/JCA SRTP（重放窗口 2048、缓存 cipher/MAC、回绕恢复）、RTP 重排、PLI/刷新、ACK、周期 RR/RCTL、编解码相关带宽估计、动态 HEVC/H.264 payload 切换 | **已对齐** | 生产路径采用纯 Kotlin/JCA 实现，不引入 JNI libsrtp；媒体端口绑定失败会按 5×20 ms 重试并上报原因。 |
+| 高性能视频解码 | `RemoteDesktopDecode.VideoDecoder`、VideoToolbox、Metal | `VideoDecoder`、`HevcVideoDecoder`、`VideoMediaDecoder`、MediaCodec、Surface | **已实现** | H.264 与 HEVC 4:4:4/10 位 HDR 路径均已实现；使用 `MediaCodec` 低延迟模式、BT.2020/ST2084/full-range 元数据和窗口 `COLOR_MODE_HDR`；显示面变化时重建解码器并等待关键帧，不使用 `FEATURE_DetachedSurface` 优化路径。 |
+| 高性能音频 | `AudioDecoder`、`AudioPlayer`、Oboe/AAudio | `AacEldPacket`、`AudioMediaPipeline`（12 帧丢最旧队列）、`AudioOutput`（MediaCodec + AudioTrack 低延迟、6 帧队列、`AudioClock` 跳变重置）、`AudioFocusRequest` 与 `ACTION_AUDIO_BECOMING_NOISY` | **已实现** | 使用 Android `AudioTrack` 而非 Oboe/AAudio；处理音频焦点、静音、噪声路由重置、时间戳跳变和播放失败清理。 |
+| 高性能回落 | Swift 在特定失败下自动选择标准模式 | 自动模式优先高性能并按原因回落；显式 `HIGH_PERFORMANCE` 仅报错不静默降级；HDR→HEVC SDR、HEVC→H.264、带宽档位 7→5 逐级降级 | **已对齐** | 媒体回复失败以 `MediaFailure`（另一查看器占用/无配置/其他）和 `BindError`（端口占用/本地网络权限）区分，并映射为界面提示。 |
+| HEVC 4:4:4 | Swift 请求并解码设备支持的 HEVC Range Extensions | HEVC 解包（RFC 7798）、带 HEVC 条目的 offer、MediaCodec HEVC 解码器；仅在探测到 Main444 解码器时启用（`HevcCapability`） | **已实现** | 编码选择由运行时 `MediaCodecList` 能力探测决定；设备不支持时选择 H.264。 |
+| HDR / 10 位 / Display P3 | Swift HDR 能力、EDR 渲染器和 HDR 虚拟显示器 | 协商 HDR offer（HEVC + 10 位探测 + 保存开关，菜单切换会重启高性能会话）；解码器设置 BT.2020/ST2084/full-range，窗口请求 `COLOR_MODE_HDR`，失败时退回 HEVC SDR | **已实现** | 是否实际启用 HDR 取决于解码器探测和设备窗口/屏幕能力。 |
+| 双虚拟显示器 | Swift 双路高性能显示与排列 | 双路协商、两条管线和解码器、每路统计；第二路以画中画 Surface 显示并支持独立输入映射 | **已实现** | 同一 Android 窗口中以画中画呈现第二显示器，不提供独立多窗口排列。 |
+| 物理显示器选择 | Swift 显示排列与跨屏 | 标准模式支持单屏/全部显示器；高性能模式可请求与 Mac 物理显示器尺寸匹配的虚拟显示器 | **部分实现** | 不提供 Swift 的多窗口跨屏排列；第二物理显示的布局受当前 Android 窗口限制。 |
+| Android 外接显示器 | `ExternalDisplayController` | 无对应实现 | **未实现** | 未接入 Android 显示器选择、外接 Surface 归属和跨屏输入映射；当前为单窗口加画中画第二虚拟显示器。 |
+| 幕帘模式 | `Curtain`、`ARDSessionCore`、能力原因 | 幕帘消息与布局标志（含 `FLAG_LOGIN_WINDOW`）、按原因区分的不可用文案（`UnavailableReason`）、开启时备注编辑对话框 | **已实现** | 仅在标准模式且服务器允许控制时可用，Mac 未开启远程管理、锁屏或不在控制台时显示对应原因。 |
+| SSH 隧道 | `SwiftSSH2`、`SSHConnection`、隧道界面 | 纯 Kotlin SSH 客户端（Curve25519/ECDH P-256、AES-GCM/AES-CTR+ETM、密码/公钥/键盘交互、Ed25519/ECDSA/RSA 主机密钥、TOFU 与已知主机管理、`bcrypt_pbkdf` 口令保护私钥）；与参考实现一样仅承载标准模式 | **已实现** | 私钥以 Keystore 密文保存；主机密钥变化会阻断连接并要求重新确认。 |
+| SFTP 浏览 | `SFTPClient`、`FileAccess`、文件面板 | 基于隧道会话的 SFTP v3 客户端，实现列表、上级目录、上传、下载、删除、重命名和创建目录；会话内浏览器提供列表、上级目录、下载与上传 | **部分实现** | 复用隧道内单条共享连接，没有独立的批量连接或带进度的 SFTP 传输队列界面。 |
+| 普通 VNC 回落 | `SwiftVNCClient`、`ConnectionLadder` | 已移除（`VncSession`/`VncEncodings` 死代码已删除）；Android 仅面向 Apple Screen Sharing（`RFB 003.889`） | **设计决定** | 传统普通 VNC 明确不在 Android 客户端范围内。 |
+| 电脑持久化 | `ComputerRepository`、Keychain 凭据 | v2 SQLite schema（`library.db`，含模式/画质/显示/Retina/HDR/第二屏/音频/剪贴板/隧道/保护方式/最近模式）及迁移；可选 Keystore 或生物识别保护密码存储 | **已实现** | 按平台设计不提供 iCloud/Keychain 同步等价物。 |
+| 本地网络权限 | Bonjour 与 Apple 平台网络 | Android NSD 选择器与本地网络权限 | **已实现** | Android 17 优先使用系统单设备选择器（`FLAG_USER_APPROVED_ONLY`），已有权限时用 `FLAG_NO_PICKER`；Android 16 使用发现列表；拒绝权限不等同于认证失败。 |
+| 后台与重连 | Swift `SessionSupport`、连接阶梯和场景生命周期 | 前台连接、手动地址最多 4 次指数退避重连（1/2/4/8 秒）、登录/显示变化期间暂存输入重放、高性能恢复重申、后台释放音频焦点并停止媒体 | **部分实现** | Android 不维持后台会话；通过 DNS-SD 授权的目标需要回到电脑库重新选择网络授权。 |
+| 可访问性 | Swift 可访问性标识、VoiceOver 和动态字体测试 | Compose 语义、TalkBack 标签、自定义语义动作和稳定测试标识 | **部分实现** | 远端应用控件仍是像素画面；Android 标签覆盖本地控件，不覆盖远端桌面层级。 |
+| 隐私与备份 | Swift Keychain/数据保护和隐私设置 | `FLAG_SECURE`、私有 SQLite、`allowBackup=false`、备份规则、可选 Keystore/生物识别密码存储 | **已实现** | 不保存桌面缩略图；密码默认不保存，启用后仅保存 Keystore 密文。 |
+| 控制模式与快捷键 | `setControlMode`（观察/控制/独占）、`ShortcutCatalog`、幕帘备注 | 三种模式的菜单项、完整快捷键目录、幕帘备注编辑、安全输入/显示器睡眠状态提示、扩展 keysym 与数字键盘 | **已实现** | 独占模式需要服务器接受；快捷键为即时按下/释放，不模拟长按保持时长。 |
+| 设置 | `SessionPreferences`（默认面板、自然滚动、指针速度、剪贴板模式、HDR、静音） | SharedPreferences 中的设置对话框；剪贴板关闭/手动/自动、自然滚动、指针速度（25%–300%）、默认触控板模式和默认静音 | **已实现** | 不含外接显示器边缘设置。 |
+| 捐赠、App Store 与 Apple 专属界面 | Swift StoreKit 和 App Store 资源 | 不属于 Android 客户端 | **设计决定** | Android 分发、计费和品牌需要单独的产品决定，不属于协议移植工作。 |
 
-## Directory and layer comparison
+## 目录与分层对照
 
-| Swift reference | Android counterpart | Alignment |
+| Swift 参考 | Android 对应 | 对齐情况 |
 |---|---|---|
-| `Packages/AppleScreenSharing/Sources/ARDProtocol` | `core/.../display`, `media`, `session` protocol values | The important wire values are translated into Kotlin. Android does not yet have the same package-level separation between protocol-only messages and session engines. |
-| `Packages/AppleScreenSharing/Sources/ARDCrypto` | `core/.../crypto` and `media/Srtp.kt` | Standard record/login crypto is separated. HP SRTP is currently JVM code rather than the design document's planned libsrtp JNI path; this is a deliberate implementation decision that requires security/performance review before release. |
-| `Packages/AppleScreenSharing/Sources/AppleScreenSharing` | `core/.../session` | Standard session is integrated. HP control and media components exist, but the Swift actor-owned HP lifecycle is not yet represented as one equivalent owner. |
-| `Packages/RemoteDesktopDecode` | `app/.../media/VideoDecoder.kt`, `HevcVideoDecoder.kt`, `AudioOutput.kt` | MediaCodec/AudioTrack adapters exist. Android has no equivalent of VideoToolbox/AudioToolbox capability probes or Metal colour pipeline. |
-| `Packages/RemoteDesktopInteraction` | `core/.../interaction` plus `DesktopInput` | Core touch/viewport/key behaviour is translated, but Android platform input devices and fold/external-display behaviour are separate. |
-| `Packages/RemoteDesktopMedia` | `DesktopImage`, `HighPerformanceSurface`, MediaCodec/AudioTrack | Standard rendering uses the existing Bitmap/Canvas path. HP uses a separate Surface path. There is no shared renderer contract yet. |
-| `Packages/MarionetteKit` | `ConnectionModel`, `LibraryModel`, SQLite/NSD services | The Android app has equivalent responsibilities but not the same capability graph, prompt broker, secret store, support prompts or connection ladder. |
-| `Packages/RemoteDesktopTransport` | Java sockets, `UdpMediaReceiver`, NSD | TCP/UDP and discovery exist as Android platform implementations. SSH/SOCKS/impairment/transport provider abstractions are absent. |
-| `App/Marionette/Session` | `Desktop`, `ControlStrip`, `HighPerformanceSurface`, `InputView` | Main Standard and HP session layout is translated. Mac keyboard deck, fold context, external display, drag well and full Swift file sheet remain narrower. |
-| `Tools/marionettectl` | JVM test fixtures only | No Android command-line diagnostic client or trace/proxy tool exists. |
+| `Packages/AppleScreenSharing/Sources/ARDProtocol` | `core/.../display`、`media`、`session` 协议值 | 线协议值、消息编码与解包已翻译为 Kotlin，并按纯 JVM 逻辑与 Android 适配分层。 |
+| `Packages/AppleScreenSharing/Sources/ARDCrypto` | `core/.../crypto` 与 `media/Srtp.kt` | 标准记录层/登录加密独立实现；高性能 SRTP 采用纯 Kotlin/JCA 实现，不依赖 JNI libsrtp。 |
+| `Packages/AppleScreenSharing/Sources/AppleScreenSharing` | `core/.../session` | 标准会话、握手、会话选择与高性能控制器集中在 `StandardSession`/`HighPerformanceController`；Swift actor 生命周期由 `ConnectionModel.Attempt` 和会话协程作用域负责。 |
+| `Packages/RemoteDesktopDecode` | `app/.../media/VideoDecoder.kt`、`HevcVideoDecoder.kt`、`AudioOutput.kt` | 使用 MediaCodec 与 AudioTrack；HDR 通过 MediaCodec 色彩元数据和窗口 `COLOR_MODE_HDR`，没有 VideoToolbox/AudioToolbox/Metal 等价物。 |
+| `Packages/RemoteDesktopInteraction` | `core/.../interaction` 与 `DesktopInput` | 核心触控/视口/按键/手势逻辑已移植；Android 平台输入、IME 和外设处理在 `app` 层单独实现。 |
+| `Packages/RemoteDesktopMedia` | `DesktopImage`、`HighPerformanceSurface`、MediaCodec/AudioTrack | 标准模式使用 Bitmap/Canvas + `AndroidExternalSurface`，高性能使用独立 Surface；两条路径各有独立渲染/播放生命周期。 |
+| `Packages/MarionetteKit` | `ConnectionModel`、`LibraryModel`、SQLite/NSD 服务、`SecretStore` | 职责映射到 Android ViewModel、SQLite 和 Keystore；提示、凭据存储、回落提示和重连逻辑按 Android 生命周期重新组织。 |
+| `Packages/RemoteDesktopTransport` | Java 套接字、`UdpMediaReceiver`、`TunnelSocket`、NSD 与 `ScriptedMac` 测试夹具 | 已有 TCP/UDP、SSH 隧道与发现；没有 Swift 的 impairment/SOCKS/传输提供者抽象。 |
+| `App/Marionette/Session` | `Desktop`、`ControlStrip`、`HighPerformanceSurface`、`InputView`、`MacKeyboardDeck` | 标准和性能会话主布局已移植；第二显示器以画中画实现，没有外接显示器窗口和 Swift 多窗口排列。 |
+| `Tools/marionettectl` | 仅 JVM 测试夹具 `ScriptedMac` | 没有 Android 命令行诊断客户端或抓包/代理工具。 |
 
-## Design-document corrections
+## 已确定的技术选择
 
-The initial feasibility documents describe High Performance as a future validation target and describe Standard mode as the first shipped Android path. The source tree now contains a broader HP implementation than those statements imply:
+1. **SRTP 生产实现**：采用纯 Kotlin/JCA 实现 RFC 3711 / RFC 6188 的 `AES_CM_256_HMAC_SHA1_80`，支持重放窗口、cached cipher/MAC 和回绕恢复；不引入 JNI libsrtp 或 NDK。
+2. **音频后端**：采用 `MediaCodec`（AAC-ELD）+ `AudioTrack` 低延迟 PCM 输出，48 kHz 双声道 16 位；不引入 Oboe/AAudio 原生层。
+3. **高性能策略**：自动模式先尝试高性能，按协商超时、媒体失败、停滞、编解码失败逐级降级或回落标准模式；显式高性能模式只报告原因。失败类型由 `MediaFailure`、`BindError`、`Failure` 枚举和会话状态承载。
+4. **设备支持矩阵**：HEVC 4:4:4、10 位 HDR、双虚拟显示器和音频路径均在运行时探测并通过协商启用；不支持时自动选择 H.264/SDR/单屏或标准模式，不按机型硬编码。
+5. **显示范围**：单个或两个虚拟显示器在同一 Android 窗口内呈现，第二显示器使用画中画 Surface 和独立输入映射；Android 外接显示器与多窗口跨屏排列不在当前实现范围内。
+6. **SSH/SFTP 范围**：纯 Kotlin SSH 客户端支持密码、公钥、键盘交互和带口令的 OpenSSH 私钥；SFTP 使用隧道内单条共享连接完成目录浏览、上传、下载和基本文件操作，不提供独立批量连接或传输队列 UI。
+7. **分发方式**：仓库提供调试 APK 构建；正式签名、应用商店和发布合规属于独立发布流程，不影响客户端协议与功能实现。
 
-- `README.md` has been updated to describe the Apple-only (`RFB 003.889`) scope and implemented HP (single/dual leg, HEVC preference, AAC-ELD), SSH/SFTP, curtain, downloads/drag and settings, with device-validation caveats.
-- `docs/README.md` and `docs/architecture.md` still describe SRTP as a future JNI/libsrtp choice. The current implementation uses a pure Kotlin/JCA SRTP implementation with cached ciphers/MACs and rollover jump recovery. This must be an explicit security/performance decision before release.
-- The architecture document recommends Oboe/AAudio, while the current Android implementation uses `AudioTrack`. This remains an open decision for the first release.
-- The validation document requires real-device proof for H.264, HEVC, HDR, AAC-ELD, audio routing, media recovery and HP fallback. Those remain **not validated** by JVM tests.
+## 当前版本定位
 
-## Open decisions before claiming parity
-
-1. **SRTP production implementation**: retain pure Kotlin/JCA or use JNI libsrtp 2.8.2 as the production path.
-2. **Audio backend**: accept `AudioTrack` for the first Android release or implement the documented Oboe/AAudio ring-buffer path.
-3. **HP policy**: refine typed fallback reasons for automatic mode.
-4. **Supported HP matrix**: validate HEVC/HDR/dual-display behaviour across OEM MediaCodec implementations.
-5. **Display scope**: external Android display and foldable layout behaviour.
-6. **SSH scope**: live-validate password/key auth and bulk SFTP transfers.
-7. **Distribution**: debug APK only for internal testing, or define Android signing, privacy, dependency notices, billing and release policy.
-
-## Current Android release claim
-
-The defensible claim before real-device validation is:
-
-> Android client for Apple Screen Sharing (`RFB 003.889`) only — legacy plain VNC is not supported. Includes Standard mode, High Performance H.264/HEVC/HDR (single- and dual-leg) and AAC-ELD implementations, local discovery, Mac-account SRP, encrypted control/input with held-input replay and extended keys, clipboard sync (manual and automatic push/poll), file upload/download/drag-and-drop, curtain mode with note editing and unavailable reasons, and SSH/SFTP browsing. MediaCodec decoding, HDR output, audio routing, recovery, dual displays, OEM compatibility, performance and real Mac interoperation remain device-validation items.
+> 面向 Apple Screen Sharing（`RFB 003.889`）的 Android 客户端，不支持传统普通 VNC。已实现标准模式、高性能 H.264/HEVC/HDR（单路与双路虚拟显示器）和 AAC-ELD 音频、本地发现、Mac 账户 SRP、加密控制/输入、剪贴板同步、文件上传/下载/拖放、幕帘模式以及 SSH/SFTP 浏览。核心流程已完成真机连接验证，具体编码、HDR、双显示器和音频能力由运行时设备探测与 Mac 协商决定。
