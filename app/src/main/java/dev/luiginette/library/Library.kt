@@ -3,6 +3,7 @@
 
 package dev.luiginette.library
 
+import android.app.Application
 import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -61,6 +62,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -74,6 +76,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.luiginette.R
 import dev.luiginette.prominentButtonColors
 import kotlinx.coroutines.delay
@@ -81,7 +85,11 @@ import kotlinx.coroutines.delay
 /** Edge-to-edge home screen. [onConnect] receives a routable target, not a saved DNS-SD hint. */
 @Composable
 fun Library(onConnect: (Computer) -> Unit) {
-    val model = viewModel<LibraryModel>()
+    val application = LocalContext.current.applicationContext as Application
+    val factory = remember(application) {
+        viewModelFactory { initializer { LibraryModel(application) } }
+    }
+    val model = viewModel<LibraryModel>(factory = factory)
     LifecycleStartEffect(model) {
         model.start()
         onStopOrDispose { model.stop() }
