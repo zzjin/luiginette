@@ -40,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -147,8 +149,20 @@ private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt)
         }
     }
     BackHandler(onBack = cancelConnection)
+    val density = LocalDensity.current
     Surface(Modifier.fillMaxSize()) {
-        Box(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize().onSizeChanged { size ->
+                if (size.width > 0 && size.height > 0 && density.density > 0f) {
+                    attempt.reportPane(
+                        size.width / density.density.toDouble(),
+                        size.height / density.density.toDouble(),
+                        density.density.toDouble(),
+                    )
+                }
+            },
+        ) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
             Column(Modifier.widthIn(max = 400.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(computer.displayName, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
@@ -196,6 +210,7 @@ private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt)
                             Stage.WAITING_PERMISSION -> R.string.permission_wait
                             Stage.ENCRYPTING -> R.string.encrypting
                             Stage.PREPARING -> R.string.preparing
+                            Stage.STARTING_MEDIA -> R.string.starting_media
                             Stage.LIVE -> R.string.reconnecting
                         }
                         Text(stringResource(if (attempt.reconnecting) R.string.reconnecting else status),
@@ -206,6 +221,7 @@ private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt)
                     Text(stringResource(if (failure == null) R.string.cancel else R.string.return_library))
                 }
             }
+        }
         }
     }
 }
@@ -577,4 +593,7 @@ private fun Failure.message() = when (this) {
     Failure.LOCAL_PERMISSION -> R.string.local_permission
     Failure.DISPLAY_TOO_LARGE -> R.string.display_too_large
     Failure.CONNECTION_LOST_AFTER_STALL -> R.string.connection_lost_after_stall
+    Failure.HIGH_PERFORMANCE_UNAVAILABLE -> R.string.high_performance_unavailable
+    Failure.HIGH_PERFORMANCE_BUSY -> R.string.high_performance_busy
+    Failure.HIGH_PERFORMANCE_PORT_IN_USE -> R.string.high_performance_port_in_use
 }

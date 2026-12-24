@@ -51,6 +51,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
     var onDragPasteboard: (Int, Int, ByteArray) -> Unit = { _, _, _ -> }
     /** DropDestination: (token, folder path on the Mac). */
     var onDropDestination: (Int, String) -> Unit = { _, _ -> }
+    @Volatile var highPerformance = false
     @Volatile private var adaptive = false
 
     /** Changing codecs never resets the connection's zlib history. */
@@ -293,12 +294,18 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
                         }
                     } else {
                         framebuffer.discard(input, length)
-                        refresh = true
+                        // After switching to Full quality the Mac can still send Adaptive rectangles
+                        // that were already in flight. Requesting the whole picture again here would
+                        // keep the Mac producing more of them indefinitely; only a failed Adaptive
+                        // decode (or one refused while Adaptive is still negotiated) needs a refresh.
+                        if (adaptive) refresh = true
                     }
                 }
                 16 -> {
+                    // Listed in High Performance only so the Mac has a picture codec to name;
+                    // like Marionette's ARDEngine, step over any ZRLE rectangle without resetting
+                    // the session's encodings back to Standard mode.
                     framebuffer.discard(input, budget.charge(input.length(MAX_PIXEL_PAYLOAD)))
-                    refresh = true
                 }
                 REKEY -> throw IllegalArgumentException("Unexpected mid-session rekey")
                 else -> throw IllegalArgumentException("Unknown rectangle encoding $encoding")
@@ -326,6 +333,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
             framebuffer.resize(next)
         }
         layout = next
+        if (highPerformance) return armForHighPerformance(wantsClipboard = true)
         // Even a repeated layout disarms automatic updates on the Mac.
         return arm()
     }
@@ -379,6 +387,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
         cursor = CursorState()
         layout = null
         serverSize = null
+        highPerformance = false
         onStatus = {}
         onCursor = {}
         onTransfer = {}

@@ -92,15 +92,15 @@ object MediaNegotiation {
     private const val MAX_PLIST = 1 shl 20
     private const val MAX_PROTOBUF = 1 shl 20
     private const val MAX_OBJECTS = 256
-    private const val MAX_DISPLAY_COUNT = 2
+    const val MAX_DISPLAY_COUNT = 2
     private const val AUDIO_MODE = 8
     private const val BANDWIDTH_PROFILE = 7
     private const val FLAGS = 0x5 // 60 fps and omit cursor; the second-stream bit is absent.
-    private const val MAX_PIXEL_WIDTH = 3840
-    private const val MAX_PIXEL_HEIGHT = 2160
-    private const val MIN_POINT_WIDTH_2X = 800
-    private const val MIN_POINT_HEIGHT_2X = 600
-    private const val MIN_POINT_SIDE_1X = 200
+    const val MAX_PIXEL_WIDTH = 3840
+    const val MAX_PIXEL_HEIGHT = 2160
+    const val MIN_POINT_WIDTH_2X = 800
+    const val MIN_POINT_HEIGHT_2X = 600
+    const val MIN_POINT_SIDE_1X = 200
     private const val MILLIMETRES_PER_PIXEL = 25.4 / 264.0
 
     private val random = SecureRandom()
