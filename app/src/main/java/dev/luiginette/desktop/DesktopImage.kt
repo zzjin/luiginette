@@ -85,18 +85,55 @@ class DesktopImage {
     }
 }
 
-private fun Surface.render(image: DesktopImage, view: Viewport?) {
-    val canvas = try {
-        lockCanvas(null)
-    } catch (_: IllegalArgumentException) {
-        return
-    } catch (_: Surface.OutOfResourcesException) {
-        return
+/**
+ * Serialises [Surface.lockCanvas] and [Surface.unlockCanvasAndPost] against `surfaceDestroyed`.
+ *
+ * `SurfaceHolder.Callback.surfaceDestroyed` requires background rendering to stop touching the
+ * [Surface] before the callback returns on the main thread, because `SurfaceView` immediately
+ * releases the underlying native buffer queue once `surfaceDestroyed` completes.
+ */
+internal class SurfaceCanvas(private val surface: Surface) {
+    private val lock = Any()
+    private var destroyed = false
+
+    fun destroy() {
+        synchronized(lock) {
+            destroyed = true
+        }
     }
-    try {
+
+    fun render(image: DesktopImage, view: Viewport?) = render { canvas ->
         image.draw(canvas, view)
-    } finally {
-        unlockCanvasAndPost(canvas)
+    }
+
+    internal fun render(draw: (Canvas) -> Unit) {
+        synchronized(lock) {
+            if (destroyed || !surface.isValid) return
+            val canvas = try {
+                try {
+                    surface.lockHardwareCanvas()
+                } catch (_: RuntimeException) {
+                    surface.lockCanvas(null)
+                }
+            } catch (_: IllegalArgumentException) {
+                return
+            } catch (_: IllegalStateException) {
+                return
+            } catch (_: Surface.OutOfResourcesException) {
+                return
+            }
+            try {
+                draw(canvas)
+            } finally {
+                try {
+                    surface.unlockCanvasAndPost(canvas)
+                } catch (_: IllegalArgumentException) {
+                    // The surface queue was abandoned while posting the frame.
+                } catch (_: IllegalStateException) {
+                    // The surface was released before unlockCanvasAndPost completed.
+                }
+            }
+        }
     }
 }
 
@@ -105,23 +142,13 @@ private fun Surface.render(image: DesktopImage, view: Viewport?) {
 internal fun DisplaySurface(image: DesktopImage, viewport: StateFlow<Viewport?>, modifier: Modifier) {
     AndroidExternalSurface(modifier = modifier, isSecure = true) {
         onSurface { surface, width, height ->
+            val target = SurfaceCanvas(surface)
             val dimensions = MutableStateFlow(IntSize(width, height))
             surface.onChanged { w, h -> dimensions.value = IntSize(w, h) }
+            surface.onDestroyed { target.destroy() }
             withContext(Dispatchers.Default) {
                 combine(image.revision, viewport, dimensions) { _, view, _ -> view }.collect { view ->
-                    if (!surface.isValid) return@collect
-                    val canvas = try {
-                        surface.lockCanvas(null)
-                    } catch (_: IllegalArgumentException) {
-                        return@collect
-                    } catch (_: Surface.OutOfResourcesException) {
-                        return@collect
-                    }
-                    try {
-                        image.draw(canvas, view)
-                    } finally {
-                        surface.unlockCanvasAndPost(canvas)
-                    }
+                    target.render(image, view)
                 }
             }
         }

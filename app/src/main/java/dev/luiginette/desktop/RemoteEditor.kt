@@ -17,11 +17,13 @@ internal class RemoteEditor(
     attributes: EditorInfo,
     private val input: DesktopInput,
 ) : BaseInputConnection(view, true) {
-    private var valid = true
-    private val active get() = valid && view.hasWindowFocus() && view.hasFocus() && input.writable
+    internal var isValid = true
+        private set
+    private val active get() = isValid && view.hasWindowFocus() && input.writable
 
     init {
-        attributes.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        attributes.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         attributes.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or
             EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_NONE
         attributes.initialSelStart = 0
@@ -29,7 +31,7 @@ internal class RemoteEditor(
     }
 
     fun invalidate() {
-        valid = false
+        isValid = false
         editable?.clear()
     }
 
