@@ -85,16 +85,13 @@ internal class MediaPlayback(
             try {
                 for (picture in channel) {
                     if (queue !== channel) break
-                    val state = session.state.value
-                    val width = if (leg == 0) state.mediaWidth else state.secondMediaWidth
-                    val height = if (leg == 0) state.mediaHeight else state.secondMediaHeight
                     if (decoder == null) {
                         decoder = VideoMediaDecoder(
-                            width, height, output, picture.codec, legHdr && session.offersHdr(leg),
-                            onDecoded = { frame ->
+                            output, picture.codec, legHdr && session.offersHdr(leg),
+                            onDecoded = { frame, width, height ->
                                 decodedAny.set(true)
                                 scope.launch(Dispatchers.Main) {
-                                    if (queue === channel) session.decoded(leg, frame)
+                                    if (queue === channel) session.decoded(leg, frame, width, height)
                                 }
                             },
                             onFailure = {

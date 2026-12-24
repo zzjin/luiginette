@@ -199,7 +199,8 @@ class StandardSession(
     @Volatile private var highPerformance: HighPerformanceController? = null
     @Volatile private var firstFrameTimer: Job? = null
     private var decodedLegs = 0
-    private var pendingOffer = false
+    @Volatile private var pendingOffer = false
+    @Volatile private var hpLayoutSinceChange = false
     private var offerTimer: Job? = null
     private var hpLegs = 1
     private var hpTargetSizes: List<Pair<Int, Int>> = emptyList()
@@ -373,7 +374,7 @@ class StandardSession(
                     when (val outcome = controller.mediaReply(body)) {
                         HighPerformanceController.Outcome.WaitingForLayout -> {
                             pendingOffer = true
-                            if (!sendPendingOffer(force = false)) {
+                            if (!sendPendingOffer(force = hpLayoutSinceChange)) {
                                 offerTimer?.cancel()
                                 offerTimer = launch {
                                     delay(OFFER_WAIT_MS)
@@ -539,6 +540,7 @@ class StandardSession(
                     if (currentLayout != null && currentLayout !== lastHpLayout) {
                         lastHpLayout = currentLayout
                         if (currentLayout.flags and 1 != 0) {
+                            hpLayoutSinceChange = true
                             reassertsWithoutVirtualLayout = 0
                             if (pendingOffer || highPerformance?.state == HighPerformanceController.State.WAITING_PORTS) {
                                 displayChangeHoldUntilNanos = System.nanoTime() + timing.displayChangeHoldMs * 1_000_000L
@@ -552,7 +554,7 @@ class StandardSession(
                             observer.reassertHighPerformance()
                         }
                     }
-                    tryOffer(false)
+                    tryOffer(hpLayoutSinceChange)
                 }
             }
             if (!stopping) throw SessionException(failure.get() ?: Failure.NETWORK)
@@ -860,6 +862,7 @@ class StandardSession(
         highPerformance = controller
         display.highPerformance = true
         pendingOffer = false
+        hpLayoutSinceChange = false
         lastHpLayout = display.layout
         reassertsWithoutVirtualLayout = 0
         mutableState.update {
@@ -886,7 +889,7 @@ class StandardSession(
 
     private fun tryOffer(force: Boolean) {
         try {
-            sendPendingOffer(force)
+            sendPendingOffer(force || hpLayoutSinceChange)
         } catch (error: Exception) {
             val bindError = when (error) {
                 is java.net.BindException -> HighPerformanceController.BindError.PORT_IN_USE
@@ -903,7 +906,7 @@ class StandardSession(
         if (!pendingOffer) return false
         val layout = display.layout ?: return false
         if (layout.flags and 1 == 0 || layout.screens.size != hpLegs) return false
-        if (!force && !layoutMatches(layout)) return false
+        if (!force && !hpLayoutSinceChange && !layoutMatches(layout)) return false
         val screens = orderedScreens(layout)
         val sizes = screens.map { it.pixels.width to it.pixels.height }
         mutableState.update { it.copy(mediaLeft = screens.first().pixels.left, mediaTop = screens.first().pixels.top,
@@ -933,12 +936,31 @@ class StandardSession(
 
     fun mediaAnswered() = highPerformance?.state == HighPerformanceController.State.STARTED
 
+    /** True while an offer is out and the Mac has not answered it yet. */
+    fun mediaOfferOutstanding(): Boolean =
+        highPerformance?.state == HighPerformanceController.State.OFFER_SENT
+
+    /** True while the Mac's layout/ports or its answer to the offer is still pending. */
+    fun mediaNegotiationOutstanding(): Boolean =
+        highPerformance?.state.let {
+            it == HighPerformanceController.State.WAITING_PORTS ||
+                it == HighPerformanceController.State.OFFER_SENT
+        }
+
     fun offersHdr(leg: Int) = highPerformance?.ports?.hdr?.getOrNull(leg) == true
 
-    @Synchronized fun decoded(leg: Int, picture: MediaPicture) {
+    @Synchronized fun decoded(leg: Int, picture: MediaPicture, width: Int = 0, height: Int = 0) {
         val controller = highPerformance ?: return
         val pipeline = if (leg == 0) controller.pipeline else controller.secondPipeline
         if (pipeline == null || stopping) return
+        val current = state.value
+        val expectedWidth = if (leg == 0) current.mediaWidth else current.secondMediaWidth
+        val expectedHeight = if (leg == 0) current.mediaHeight else current.secondMediaHeight
+        // Match Swift ARDSessionCore.decoded: a picture of the size the layout promises is the
+        // display coming up. Otherwise it is not published or acknowledged.
+        if (width > 0 && height > 0 && expectedWidth > 0 && expectedHeight > 0 &&
+            (width != expectedWidth || height != expectedHeight)
+        ) return
         pipeline.decoded(picture)
         decodedLegs = decodedLegs or (1 shl leg)
         publishIfReady(controller)
@@ -975,6 +997,7 @@ class StandardSession(
         display.highPerformance = false
         resizing = false
         pendingOffer = false
+        hpLayoutSinceChange = false
         lastHpLayout = null
         offerTimer?.cancel()
         offerTimer = null
@@ -1002,6 +1025,7 @@ class StandardSession(
         display.highPerformance = false
         resizing = false
         pendingOffer = false
+        hpLayoutSinceChange = false
         lastHpLayout = null
         offerTimer?.cancel()
         offerTimer = null

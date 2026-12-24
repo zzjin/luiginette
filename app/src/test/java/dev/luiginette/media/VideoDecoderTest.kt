@@ -36,7 +36,7 @@ class VideoDecoderTest {
         val received = mutableListOf<MediaPicture>()
         val failed = CountDownLatch(1)
         var resets = 0
-        val drain = VideoOutputDrain(owner, { received.add(it) }, { resets++ }, { failed.countDown() })
+        val drain = VideoOutputDrain(owner, { picture, _, _ -> received.add(picture) }, { resets++ }, { failed.countDown() })
         val first = HevcPicture(emptyList(), 1, 0, true, false, true)
         val second = HevcPicture(emptyList(), 2, 0, false, false, false)
         var step = 0
@@ -79,5 +79,131 @@ class VideoDecoderTest {
         val first = clock.presentationTimeUs(0xffff_ff00L)
         val next = clock.presentationTimeUs(0x0000_0200L)
         assertEquals(32_000L, next - first)
+    }
+
+    @Test fun h264SpsDimensionsUseCroppingForNonMacroblockWidth() {
+        val sps = h264Sps(width = 2520, height = 1680)
+        assertEquals(PictureDimensions(2520, 1680, codedWidth = 2528, codedHeight = 1680), H264Sps.dimensions(sps))
+        assertEquals(
+            PictureDimensions(1280, 720),
+            H264Sps.dimensions(h264Sps(1280, 720, highProfile = false)),
+        )
+    }
+
+    @Test fun hevcSpsDimensionsUseTheConformanceWindow() {
+        val sps = hevcSps(codedWidth = 2528, codedHeight = 1680, cropRight = 4)
+        assertEquals(PictureDimensions(2520, 1680, codedWidth = 2528, codedHeight = 1680), HevcSps.dimensions(sps))
+    }
+
+    @Test fun malformedOrTruncatedSpsIsRejected() {
+        assertEquals(null, H264Sps.dimensions(byteArrayOf(0x67.toByte(), 0x64, 0x00)))
+        assertEquals(null, HevcSps.dimensions(byteArrayOf(0x42, 0x01, 0x00)))
+        assertEquals(null, H264Sps.dimensions(byteArrayOf(0x68, 0x42, 0x00, 0x1f)))
+    }
+
+    private fun h264Sps(width: Int, height: Int, highProfile: Boolean = true): ByteArray {
+        val mbsWidth = (width + 15) / 16
+        val mbsHeight = (height + 15) / 16
+        val cropRight = (mbsWidth * 16 - width) / 2
+        val cropBottom = (mbsHeight * 16 - height) / 2
+        val w = BitWriter()
+        w.u(if (highProfile) 100 else 66, 8)
+        w.u(0, 8)
+        w.u(40, 8)
+        w.ue(0) // seq_parameter_set_id
+        if (highProfile) {
+            w.ue(1) // chroma_format_idc (4:2:0)
+            w.ue(0) // bit_depth_luma_minus8
+            w.ue(0) // bit_depth_chroma_minus8
+            w.u(0, 1) // qpprime_y_zero_transform_bypass_flag
+            w.u(0, 1) // seq_scaling_matrix_present_flag
+        }
+        w.ue(0) // log2_max_frame_num_minus4
+        w.ue(0) // pic_order_cnt_type
+        w.ue(0) // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1) // max_num_ref_frames
+        w.u(0, 1) // gaps_in_frame_num_value_allowed_flag
+        w.ue(mbsWidth - 1)
+        w.ue(mbsHeight - 1)
+        w.u(1, 1) // frame_mbs_only_flag
+        w.u(1, 1) // direct_8x8_inference_flag
+        if (cropRight != 0 || cropBottom != 0) {
+            w.u(1, 1)
+            w.ue(0)
+            w.ue(cropRight)
+            w.ue(0)
+            w.ue(cropBottom)
+        } else {
+            w.u(0, 1)
+        }
+        return byteArrayOf(0x67) + escape(w.finishRbsp())
+    }
+
+    private fun hevcSps(codedWidth: Int, codedHeight: Int, cropRight: Int): ByteArray {
+        val w = BitWriter()
+        w.u(0, 4) // sps_video_parameter_set_id
+        w.u(0, 3) // sps_max_sub_layers_minus1
+        w.u(1, 1) // sps_temporal_id_nesting_flag
+        repeat(12) { w.u(0, 8) } // general profile_tier_level
+        w.ue(0) // sps_seq_parameter_set_id
+        w.ue(1) // chroma_format_idc (4:2:0)
+        w.ue(codedWidth)
+        w.ue(codedHeight)
+        if (cropRight != 0) {
+            w.u(1, 1)
+            w.ue(0)
+            w.ue(cropRight)
+            w.ue(0)
+            w.ue(0)
+        } else {
+            w.u(0, 1)
+        }
+        return byteArrayOf(0x42, 0x01) + escape(w.finishRbsp())
+    }
+
+    private class BitWriter {
+        private val bytes = ArrayList<Byte>()
+        private var current = 0
+        private var bits = 0
+
+        fun u(value: Int, count: Int) {
+            for (i in count - 1 downTo 0) {
+                current = (current shl 1) or ((value ushr i) and 1)
+                bits++
+                if (bits == 8) {
+                    bytes += current.toByte()
+                    current = 0
+                    bits = 0
+                }
+            }
+        }
+
+        fun ue(value: Int) {
+            val code = value + 1
+            val length = 32 - Integer.numberOfLeadingZeros(code)
+            repeat(length - 1) { u(0, 1) }
+            u(code, length)
+        }
+
+        fun finishRbsp(): ByteArray {
+            u(1, 1)
+            while (bits != 0) u(0, 1)
+            return bytes.toByteArray()
+        }
+    }
+
+    private fun escape(rbsp: ByteArray): ByteArray {
+        val out = ArrayList<Byte>(rbsp.size + 4)
+        var zeros = 0
+        for (byte in rbsp) {
+            val value = byte.toInt() and 0xff
+            if (zeros >= 2 && value <= 3) {
+                out += 3
+                zeros = 0
+            }
+            out += byte
+            zeros = if (value == 0) zeros + 1 else 0
+        }
+        return out.toByteArray()
     }
 }

@@ -12,26 +12,23 @@ import java.nio.ByteBuffer
 
 /** HEVC Range Extensions decoder. The active codec and output worker share one lifetime. */
 class HevcVideoDecoder(
-    private val width: Int,
-    private val height: Int,
     private val surface: Surface,
     private val hdr: Boolean = false,
-    onDecoded: (MediaPicture) -> Unit = {},
+    onDecoded: (MediaPicture, Int, Int) -> Unit = { _, _, _ -> },
     onFailure: () -> Unit = {},
     onDelivered: () -> Unit = {},
 ) : AutoCloseable {
-    private val output = VideoOutputDrain(this, onDecoded, ::reset, onFailure, onDelivered)
+    private val output = VideoOutputDrain(this, onDecoded, ::reset, onFailure, onDelivered) {
+        configuredWidth to configuredHeight
+    }
     private var codec: MediaCodec? = null
     private var configuredCsd: ByteArray? = null
+    private var configuredWidth = 0
+    private var configuredHeight = 0
     private var awaitingKeyframe = true
     private var closed = false
     private var generationValue = 0L
     private val timestampClock = RtpTimestampClock()
-
-    init {
-        require(width in 1..8192 && height in 1..8192) { "HEVC dimensions are outside the decoder bound" }
-        require(width.toLong() * height <= 64_000_000L) { "HEVC picture exceeds the decoder pixel bound" }
-    }
 
     val generation: Long
         @Synchronized get() = generationValue
@@ -54,8 +51,24 @@ class HevcVideoDecoder(
                 return VideoDecoderResult.Rejected(generationValue, VideoDecoderError.MissingParameterSets)
             }
             val csd = H264Bitstream.annexBSample(parameters)
-            if (!configuredCsd.contentEquals(csd) && !configure(csd)) {
-                return recover(VideoDecoderError.CodecFailure("configure/start"))
+            if (!configuredCsd.contentEquals(csd)) {
+                val sps = parameters.first { nalType(it) == 33 }
+                val dimensions = HevcSps.dimensions(sps)
+                    ?: return VideoDecoderResult.Rejected(
+                        generationValue,
+                        VideoDecoderError.InvalidAccessUnit("Unreadable HEVC SPS"),
+                    )
+                if (dimensions.codedWidth !in 1..MAX_DIMENSION || dimensions.codedHeight !in 1..MAX_DIMENSION ||
+                    dimensions.codedWidth.toLong() * dimensions.codedHeight > MAX_PIXELS
+                ) {
+                    return VideoDecoderResult.Rejected(
+                        generationValue,
+                        VideoDecoderError.PictureTooLarge(dimensions.width, dimensions.height),
+                    )
+                }
+                if (!configure(csd, dimensions)) {
+                    return recover(VideoDecoderError.CodecFailure("configure/start"))
+                }
             }
         }
         val active = codec ?: return VideoDecoderResult.WaitingForKeyframe(generationValue)
@@ -94,13 +107,15 @@ class HevcVideoDecoder(
     }
 
     @SuppressLint("InlinedApi")
-    private fun configure(csd: ByteArray): Boolean {
+    private fun configure(csd: ByteArray, dimensions: PictureDimensions): Boolean {
         releaseCodec()
         generationValue += 1
         for (name in HevcCapability.names(hdr)) {
             var created: MediaCodec? = null
             try {
-                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height)
+                val format = MediaFormat.createVideoFormat(
+                    MediaFormat.MIMETYPE_VIDEO_HEVC, dimensions.codedWidth, dimensions.codedHeight,
+                )
                 format.setByteBuffer("csd-0", ByteBuffer.wrap(csd))
                 format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_ACCESS_UNIT_BYTES)
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -117,6 +132,8 @@ class HevcVideoDecoder(
                 created.start()
                 output.start(created)
                 codec = created
+                configuredWidth = dimensions.width
+                configuredHeight = dimensions.height
                 configuredCsd = csd
                 return true
             } catch (_: Exception) {
@@ -124,6 +141,8 @@ class HevcVideoDecoder(
                 created?.let(::releaseQuietly)
             }
         }
+        configuredWidth = 0
+        configuredHeight = 0
         return false
     }
 
@@ -137,6 +156,8 @@ class HevcVideoDecoder(
         codec?.let(::releaseQuietly)
         codec = null
         configuredCsd = null
+        configuredWidth = 0
+        configuredHeight = 0
         awaitingKeyframe = true
     }
 
@@ -149,5 +170,7 @@ class HevcVideoDecoder(
 
     private companion object {
         const val MAX_ACCESS_UNIT_BYTES = 8 shl 20
+        const val MAX_DIMENSION = 8192
+        const val MAX_PIXELS = 64_000_000L
     }
 }
