@@ -3,6 +3,7 @@
 
 package dev.luiginette
 
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -74,7 +75,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         installCrashRecorder()
         enableEdgeToEdge()
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Release builds keep the remote desktop out of screenshots and recents; debuggable builds
+        // allow capture so the UI can be inspected with `adb exec-out screencap`.
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         setContent {
             val colors = if (isSystemInDarkTheme()) luiginetteDarkColors() else luiginetteLightColors()
             MaterialTheme(colorScheme = colors, typography = luiginetteTypography()) {
