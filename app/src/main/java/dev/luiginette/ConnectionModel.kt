@@ -543,7 +543,10 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             val shortcut = dev.luiginette.interaction.ShortcutCatalog.byId(id) ?: return
             shortcut.strokes.forEach { stroke ->
                 stroke.forEach { keysym -> key(keysym, true) }
-                stroke.reversed().forEach { keysym -> key(keysym, false) }
+                viewModelScope.launch {
+                    delay(dev.luiginette.interaction.ShortcutCatalog.HOLD_MS)
+                    if (active === this@Attempt) stroke.reversed().forEach { keysym -> key(keysym, false) }
+                }
             }
         }
         override fun setAudioMuted(muted: Boolean) {

@@ -6,6 +6,7 @@ package dev.luiginette.desktop
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.view.Surface
 import android.hardware.input.InputManager
 import android.view.InputDevice
@@ -177,10 +178,7 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
             position = null
             pointer = null
             inset = second?.let {
-                PointerInput(Viewport(it.layout), thresholds, ::point).apply {
-                    onScroll = ::scroll
-                    onMagnify = ::magnify
-                }
+                wire(PointerInput(Viewport(it.layout), thresholds, ::point))
             }
         } else {
             primary = main
@@ -194,11 +192,7 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
             return
         }
         val initial = viewport.value?.resized(layout)
-        val input = pointer ?: PointerInput(initial ?: Viewport(layout), thresholds, ::point)
-            .apply {
-                onScroll = ::scroll
-                onMagnify = ::magnify
-            }
+        val input = pointer ?: wire(PointerInput(initial ?: Viewport(layout), thresholds, ::point))
             .also { created ->
                 position = position?.takeIf(created::remoteCursor)
                 pointer = created
@@ -283,8 +277,29 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         actions.scroll(x + (area?.left ?: 0), y + (area?.top ?: 0), deltaX, deltaY, phase, momentumPhase, flags)
     }
 
+    private fun wire(input: PointerInput) = input.apply {
+        onScroll = ::scroll
+        onMagnify = ::magnify
+        onRotate = ::rotate
+        onSmartMagnify = ::smartMagnify
+        onLookUp = ::lookUp
+        onShortcut = actions::performShortcut
+    }
+
     private fun magnify(x: Int, y: Int, delta: Double, phase: Long) {
         actions.gesture(3, x + (area?.left ?: 0), y + (area?.top ?: 0), value = delta, phase = phase)
+    }
+
+    private fun rotate(x: Int, y: Int, degrees: Double, phase: Long) {
+        actions.gesture(5, x + (area?.left ?: 0), y + (area?.top ?: 0), value = degrees, phase = phase)
+    }
+
+    private fun smartMagnify(x: Int, y: Int) {
+        actions.gesture(4, x + (area?.left ?: 0), y + (area?.top ?: 0))
+    }
+
+    private fun lookUp(x: Int, y: Int) {
+        actions.gesture(7, x + (area?.left ?: 0), y + (area?.top ?: 0))
     }
 
     fun reset() {
@@ -310,9 +325,13 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     private var showing = false
     private var first = -1
     private var second = -1
+    private var third = -1
+    private var triple = false
+    private var ignoring = false
     private var previousTick = 0L
     private var nativeTouch = false
     private val fingers = mutableMapOf<Int, Int>()
+    private var pendingTarget: PointerInput? = null
     private val tick = object : Runnable {
         override fun run() {
             val pointer = input.current ?: return
@@ -321,6 +340,20 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
             previousTick = drawingTime
             input.publish()
             postOnAnimation(this)
+        }
+    }
+    private val pendingTick = object : Runnable {
+        override fun run() {
+            val pointer = pendingTarget ?: return
+            val deadline = pointer.pendingDeadline ?: return
+            val now = SystemClock.uptimeMillis()
+            if (now < deadline) {
+                postDelayed(this, deadline - now)
+                return
+            }
+            pointer.advance(now)
+            input.publish()
+            syncPending(pointer)
         }
     }
 
@@ -411,13 +444,33 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         }
     }
 
-    private fun cancelInput(discardEditor: Boolean = true) {
-        removeCallbacks(tick)
-        fingers.clear()
+    private fun resetPointers() {
         first = -1
         second = -1
+        third = -1
+        triple = false
+        ignoring = false
+    }
+
+    private fun cancelInput(discardEditor: Boolean = true) {
+        removeCallbacks(tick)
+        removeCallbacks(pendingTick)
+        pendingTarget = null
+        fingers.clear()
+        resetPointers()
         if (discardEditor) editor?.invalidate()
         input.reset()
+    }
+
+    private fun syncPending(pointer: PointerInput) {
+        removeCallbacks(pendingTick)
+        val deadline = pointer.pendingDeadline
+        if (deadline == null) {
+            if (pendingTarget === pointer) pendingTarget = null
+            return
+        }
+        pendingTarget = pointer
+        postDelayed(pendingTick, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0))
     }
 
     override fun onCheckIsTextEditor() = showing
@@ -461,13 +514,14 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (input.pointer == null) return false
-        if (event.actionMasked == MotionEvent.ACTION_CANCEL || event.flags and MotionEvent.FLAG_CANCELED != 0) {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_CANCEL || event.flags and MotionEvent.FLAG_CANCELED != 0) {
             cancelInput(discardEditor = false)
             return true
         }
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) requestFocus()
+        if (action == MotionEvent.ACTION_DOWN) requestFocus()
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return mouse(event)
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+        if (action == MotionEvent.ACTION_DOWN) {
             val down = Point(event.x, event.y)
             input.select(down)
             if (input.dragTap?.invoke(down) == true) return true
@@ -479,40 +533,85 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         }
         fun at(index: Int) = input.local(Point(event.getX(index), event.getY(index)))
         val time = event.eventTime
-        when (event.actionMasked) {
+        p.advance(time)
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
+                resetPointers()
                 first = event.getPointerId(0)
-                second = -1
                 p.begin(at(0), time)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                val index = event.findPointerIndex(first)
-                if (event.pointerCount != 2 || index < 0) cancelInput(discardEditor = false) else {
-                    second = event.getPointerId(event.actionIndex)
-                    p.pair(at(index), at(event.actionIndex), time)
+                val id = event.getPointerId(event.actionIndex)
+                if (ignoring || triple) {
+                    // Ignore extra fingers until all current fingers lift.
+                } else if (event.pointerCount == 2 && first >= 0) {
+                    val a = event.findPointerIndex(first)
+                    if (a < 0) {
+                        ignoring = true
+                    } else {
+                        second = id
+                        p.pair(at(a), at(event.actionIndex), time)
+                    }
+                } else if (event.pointerCount == 3 && first >= 0 && second >= 0) {
+                    val a = event.findPointerIndex(first)
+                    val b = event.findPointerIndex(second)
+                    if (a >= 0 && b >= 0 && p.thirdDown(at(a), at(b), at(event.actionIndex), time)) {
+                        third = id
+                        triple = true
+                    }
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                val a = event.findPointerIndex(first)
-                val b = event.findPointerIndex(second)
-                if (a >= 0 && b >= 0) p.movePair(at(a), at(b))
-                else if (a >= 0) {
-                    val dragging = p.dragging
-                    p.move(at(a), time)
-                    if (!dragging && p.dragging) {
-                        previousTick = drawingTime
-                        removeCallbacks(tick)
-                        postOnAnimation(tick)
+                if (ignoring) {
+                    // Wait for every finger to lift after a completed gesture.
+                } else if (triple) {
+                    val a = event.findPointerIndex(first)
+                    val b = event.findPointerIndex(second)
+                    val c = event.findPointerIndex(third)
+                    if (a >= 0 && b >= 0 && c >= 0) p.moveTriple(at(a), at(b), at(c))
+                } else if (first >= 0 && second >= 0) {
+                    val a = event.findPointerIndex(first)
+                    val b = event.findPointerIndex(second)
+                    if (a >= 0 && b >= 0) p.movePair(at(a), at(b))
+                } else {
+                    val a = event.findPointerIndex(first)
+                    if (a >= 0) {
+                        val dragging = p.dragging
+                        p.move(at(a), time)
+                        if (!dragging && p.dragging) {
+                            previousTick = drawingTime
+                            removeCallbacks(tick)
+                            postOnAnimation(tick)
+                        }
                     }
                 }
             }
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
-                p.end(time)
-                first = -1
-                second = -1
+                val id = event.getPointerId(event.actionIndex)
+                val last = action == MotionEvent.ACTION_UP
+                when {
+                    triple -> {
+                        if (id == first || id == second || id == third) {
+                            p.endTriple(time)
+                            triple = false
+                            if (last) resetPointers() else ignoring = true
+                        }
+                    }
+                    ignoring -> if (last) resetPointers()
+                    id == first || id == second -> {
+                        p.end(time)
+                        if (last) resetPointers() else {
+                            first = -1
+                            second = -1
+                            ignoring = true
+                        }
+                    }
+                    else -> if (last) resetPointers()
+                }
             }
         }
         input.publish()
+        syncPending(p)
         return true
     }
 
