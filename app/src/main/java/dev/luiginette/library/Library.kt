@@ -207,7 +207,7 @@ private fun Toolbar(model: LibraryModel) {
 @Composable
 private fun EmptyLibrary(model: LibraryModel) {
     Column(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(18.dp))
             .padding(horizontal = 20.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -298,7 +298,7 @@ private fun NetworkHeader(model: LibraryModel, state: NetworkState, empty: Boole
         } else if (message != null || model.restricted || help) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -374,7 +374,7 @@ private fun ComputerCard(
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1.6f).clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         ) {
             Monitor(Modifier.size(48.dp, 38.dp).align(Alignment.Center))
             Box(Modifier.align(Alignment.TopEnd)) {

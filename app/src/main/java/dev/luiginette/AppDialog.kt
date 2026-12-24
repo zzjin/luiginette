@@ -55,9 +55,8 @@ internal fun AppDialog(
                 Surface(
                     Modifier.widthIn(max = if (maxWidth >= 640.dp) 860.dp else 620.dp).fillMaxWidth()
                         .heightIn(max = maxHeight).pointerInput(Unit) { detectTapGestures { } },
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    tonalElevation = 3.dp,
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 10.dp, bottom = 12.dp)) {
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
