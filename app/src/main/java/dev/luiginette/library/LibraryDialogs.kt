@@ -10,16 +10,12 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -143,7 +139,7 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
             val wide = maxWidth >= 600.dp
             val clipboard: @Composable () -> Unit = {
                 SettingsCard(stringResource(R.string.settings_clipboard_mode)) {
-                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (mode in dev.luiginette.ClipboardMode.entries) {
                             val label = stringResource(when (mode) {
                                 dev.luiginette.ClipboardMode.OFF -> R.string.clipboard_mode_off
@@ -151,21 +147,24 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
                                 dev.luiginette.ClipboardMode.AUTOMATIC -> R.string.clipboard_mode_automatic
                             })
                             val selected = prefs.clipboardMode == mode
-                            val shape = RoundedCornerShape(14.dp)
+                            val shape = RoundedCornerShape(12.dp)
                             Surface(
-                                Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
-                                    .testTag("clipboard-mode-" + mode.name.lowercase()).clip(shape)
+                                Modifier.weight(1f).testTag("clipboard-mode-" + mode.name.lowercase()).clip(shape)
                                     .selectable(selected, role = Role.RadioButton) {
                                         model.preferences.update { it.copy(clipboardMode = mode) }
                                     },
                                 shape = shape,
                                 color = if (selected) ProminentFill else MaterialTheme.colorScheme.surfaceContainerLow,
                                 contentColor = if (selected) OnProminent else MaterialTheme.colorScheme.onSurface,
-                                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             ) {
-                                Text(label, Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp),
-                                    style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Box(
+                                    Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(label, Modifier.fillMaxWidth(),
+                                        style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }

@@ -5,7 +5,6 @@ package dev.luiginette.desktop
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,7 +27,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.luiginette.AppDialog
+import dev.luiginette.AppTextField
 import dev.luiginette.R
 import dev.luiginette.transfer.TransferQueue
 import java.io.File
@@ -89,9 +88,9 @@ internal fun FilesDialog(actions: DesktopActions, close: () -> Unit, onSftpUploa
             val local: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Card(stringResource(R.string.files_fetch_title)) {
-                        OutlinedTextField(
-                            path, { path = it }, Modifier.fillMaxWidth().testTag("fetch-path"),
-                            label = { Text(stringResource(R.string.fetch_path_hint)) }, singleLine = true,
+                        AppTextField(
+                            path, { path = it }, stringResource(R.string.fetch_path_hint),
+                            Modifier.fillMaxWidth().testTag("fetch-path"), singleLine = true,
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             FilledTonalButton(
@@ -296,7 +295,6 @@ private fun Card(title: String, content: @Composable ColumnScope.() -> Unit) {
         Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,

@@ -9,7 +9,6 @@ import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
@@ -39,7 +38,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +60,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.luiginette.AppTextField
 import dev.luiginette.R
 import dev.luiginette.ssh.SshKeyAlgorithm
 import dev.luiginette.ssh.SshKeyType
@@ -329,7 +328,6 @@ private fun SshRow(keyTag: String, deleteTag: String, onDelete: () -> Unit, cont
         Modifier.fillMaxWidth().testTag(keyTag),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp).heightIn(min = 52.dp),
@@ -359,18 +357,18 @@ private fun PassphraseSection(
 ) {
     val (name, text) = pending
     var passphrase by remember(pending) { mutableStateOf("") }
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             stringResource(
                 R.string.ssh_key_passphrase_needed,
                 name.ifBlank { stringResource(R.string.ssh_key_unnamed) },
             ),
         )
-        OutlinedTextField(
+        AppTextField(
             value = passphrase,
             onValueChange = { passphrase = it },
+            label = stringResource(R.string.ssh_key_passphrase),
             modifier = Modifier.fillMaxWidth().testTag("key-passphrase"),
-            label = { Text(stringResource(R.string.ssh_key_passphrase)) },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             keyboardOptions = KeyboardOptions(
@@ -417,11 +415,11 @@ private fun NewKeyDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                OutlinedTextField(
+                AppTextField(
                     value = name,
                     onValueChange = { if (it.length <= 100) name = it },
+                    label = stringResource(R.string.ssh_key_name),
                     modifier = Modifier.fillMaxWidth().testTag("ssh-key-name"),
-                    label = { Text(stringResource(R.string.ssh_key_name)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Text),
                 )
@@ -550,21 +548,23 @@ private fun ImportKeyDialog(
                         if (outcome == LibraryModel.KeyImport.IMPORTED) onDone()
                     }
                 } else {
-                    OutlinedTextField(
+                    AppTextField(
                         value = name,
                         onValueChange = { if (it.length <= 100) name = it },
+                        label = stringResource(R.string.ssh_key_name),
                         modifier = Modifier.fillMaxWidth().testTag("ssh-key-name"),
-                        label = { Text(stringResource(R.string.ssh_key_name)) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Text),
                     )
-                    OutlinedTextField(
+                    Spacer(Modifier.height(8.dp))
+                    AppTextField(
                         value = text,
                         onValueChange = { text = it },
+                        label = stringResource(R.string.ssh_key_private),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).testTag("ssh-key-text"),
-                        label = { Text(stringResource(R.string.ssh_key_private)) },
-                        placeholder = { Text(stringResource(R.string.ssh_key_private_hint)) },
+                        placeholder = stringResource(R.string.ssh_key_private_hint),
                         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                        singleLine = false,
                         maxLines = 8,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Text),
                     )
