@@ -87,7 +87,8 @@ internal class MacEvents(private val cipher: InputCipher?, private val send: (By
                 in 256..65535 -> 0x01000000 or unit.code
                 else -> continue
             }
-            send(keyMessage(symbol, true) + keyMessage(symbol, false))
+            send(keyMessage(symbol, true))
+            send(keyMessage(symbol, false))
         }
     }
 

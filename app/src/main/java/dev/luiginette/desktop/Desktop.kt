@@ -230,8 +230,8 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                             // The keyboard covers part of the pane but doesn't resize the virtual desktop.
                             val pointsW = (safe.width / density.density).toInt()
                             val pointsH = (safe.height / density.density).toInt()
-                            LaunchedEffect(media, pointsW, pointsH) {
-                                if (media && pointsW > 0 && pointsH > 0) {
+                            LaunchedEffect(media, pointsW, pointsH, controls.keyboard, imeVisible) {
+                                if (media && !controls.keyboard && !imeVisible && pointsW > 0 && pointsH > 0) {
                                     delay(350)
                                     actions.resizeHighPerformance(pointsW, pointsH, actions.hpScale())
                                 }

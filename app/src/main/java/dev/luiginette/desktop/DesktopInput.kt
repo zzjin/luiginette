@@ -121,7 +121,14 @@ internal data class DisplayArea(val origin: Point, val layout: Layout, val left:
     fun contains(at: Point) = (at - origin).let { it.x >= 0 && it.y >= 0 && it.x < layout.width && it.y < layout.availableHeight }
     fun global(pixel: Pixel) = Pixel(pixel.x + left, pixel.y + top)
     fun local(pixel: Pixel) = Pixel(pixel.x - left, pixel.y - top)
+    fun sameRemoteDisplay(other: DisplayArea?): Boolean = other != null &&
+        left == other.left && top == other.top &&
+        layout.frameWidth == other.layout.frameWidth &&
+        layout.frameHeight == other.layout.frameHeight
 }
+
+private fun DisplayArea?.sameRemoteDisplayAs(other: DisplayArea?): Boolean =
+    if (this == null) other == null else sameRemoteDisplay(other)
 
 internal data class CursorOverlay(val point: Point, val scale: Float, val update: CursorUpdate)
 
@@ -166,7 +173,8 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
 
     fun configure(layout: Layout?, thresholds: Thresholds, relative: Boolean, enabled: Boolean,
                   main: DisplayArea?, second: DisplayArea?) {
-        if (main != primary || second != secondary) {
+        val remoteAreasChanged = !main.sameRemoteDisplayAs(primary) || !second.sameRemoteDisplayAs(secondary)
+        if (remoteAreasChanged) {
             reset()
             primary = main
             secondary = second
@@ -179,6 +187,9 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
                     onMagnify = ::magnify
                 }
             }
+        } else {
+            primary = main
+            secondary = second
         }
         if (layout == null) {
             reset()
@@ -187,7 +198,7 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
             cursor = null
             return
         }
-        val initial = if (main != null) null else viewport.value?.resized(layout)
+        val initial = viewport.value?.resized(layout)
         val input = pointer ?: PointerInput(initial ?: Viewport(layout), thresholds, ::point)
             .apply {
                 onScroll = ::scroll
@@ -197,18 +208,26 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
                 position = position?.takeIf(created::remoteCursor)
                 pointer = created
             }
-        if (writable != enabled || relative != input.trackpad || layout != input.view.layout) reset()
-        writable = enabled
         val previous = input.view.layout
+        val remoteFrameChanged = previous.frameWidth != layout.frameWidth || previous.frameHeight != layout.frameHeight
+        if (writable != enabled || relative != input.trackpad || remoteFrameChanged) {
+            reset()
+        } else if (layout != previous) {
+            // Local pane resizes (such as the soft keyboard or IME candidate bar opening) must not
+            // bump the session input epoch or discard committed text and latched modifiers.
+            pointer?.cancel()
+            inset?.cancel()
+        }
+        writable = enabled
         input.configure(layout, relative, enabled)
         input.naturalScrolling = naturalScrolling
         input.pointerSpeed = pointerSpeed
         inset?.let {
-            it.configure(it.view.layout, relative, enabled)
+            it.configure(second?.layout ?: it.view.layout, relative, enabled)
             it.naturalScrolling = naturalScrolling
             it.pointerSpeed = pointerSpeed
         }
-        if (previous.frameWidth != layout.frameWidth || previous.frameHeight != layout.frameHeight) {
+        if (remoteFrameChanged) {
             position = position?.takeIf(input::remoteCursor)
         }
         publish()
@@ -342,6 +361,13 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
                     ime.restartInput(this)
                 }
             }
+        } else if (showing && (!hasFocus() || editor?.isValid == false)) {
+            post {
+                if (isAttachedToWindow && showing) {
+                    requestFocus()
+                    if (editor?.isValid == false) ime.restartInput(this)
+                }
+            }
         }
     }
 
@@ -367,12 +393,27 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (!hasWindowFocus) cancelInput()
-        else if (showing) ime.restartInput(this)
+        else if (showing) {
+            requestFocus()
+            ime.restartInput(this)
+        }
     }
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
-        if (!gainFocus) cancelInput()
+        if (!gainFocus) {
+            if (showing && hasWindowFocus() && isAttachedToWindow) {
+                // Reclaim focus when sibling Compose buttons (e.g. KeyRow modifiers) take View focus,
+                // without invalidating the active InputConnection or releasing latched modifiers.
+                post {
+                    if (showing && isAttachedToWindow && hasWindowFocus() && !hasFocus()) {
+                        requestFocus()
+                    }
+                }
+            } else {
+                cancelInput()
+            }
+        }
     }
 
     private fun cancelInput(discardEditor: Boolean = true) {

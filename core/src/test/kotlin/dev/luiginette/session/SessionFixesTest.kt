@@ -3,6 +3,7 @@
 
 package dev.luiginette.session
 
+import dev.luiginette.crypto.InputCipher
 import dev.luiginette.display.DesktopFrame
 import dev.luiginette.interaction.Keys
 import java.io.ByteArrayInputStream
@@ -103,6 +104,19 @@ class SessionFixesTest {
             runBlocking {
                 session.upload("a.txt", 3L, ByteArrayInputStream(byteArrayOf(1, 2, 3)), {})
             }
+        }
+    }
+
+    @Test fun macEventsTextEmitsOneEncryptedMessagePerRecord() {
+        val sent = mutableListOf<ByteArray>()
+        val cipher = InputCipher(ByteArray(16) { (it + 1).toByte() })
+        val events = MacEvents(cipher) { sent += it }
+        events.text("a中") { true }
+        assertEquals(4, sent.size)
+        for (packet in sent) {
+            assertEquals(18, packet.size)
+            assertEquals(0x10, packet[0].toInt() and 0xff)
+            assertEquals(0x00, packet[1].toInt() and 0xff)
         }
     }
 
