@@ -3,6 +3,7 @@
 
 package dev.luiginette
 
+import android.app.Application
 import android.os.Looper
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -27,6 +28,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +38,7 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
+@Suppress("DEPRECATION")
 class LibraryTest {
     @get:Rule val app = createAndroidComposeRule<MainActivity>()
 
@@ -46,6 +49,8 @@ class LibraryTest {
             store.records().forEach { store.delete(it.computer.id) }
         }
         app.activity.deleteDatabase("ssh.db")
+        ViewModelProvider(app.activity)[ConnectionModel::class.java].getApplication<Application>()
+            .getSharedPreferences("session_preferences", 0).edit().clear().commit()
     }
 
     private fun waitFor(tag: String) {
@@ -59,6 +64,13 @@ class LibraryTest {
         app.waitUntil(10_000) {
             shadowOf(Looper.getMainLooper()).idle()
             app.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun waitUntilGone(tag: String) {
+        app.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()
         }
     }
 
@@ -102,6 +114,227 @@ class LibraryTest {
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
             peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun fullScreenToggleDrivesTheWindowAndSurvivesOtherDialogs() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 15_000
+                    val mac = ScriptedMac(offerSelect = true)
+                    mac.handshake(socket)
+                    mac.sendFrame()
+                    while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("Full screen desktop")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            waitForText("Full screen desktop")
+            app.onNodeWithText("Full screen desktop").performClick()
+            waitFor("login-account")
+            app.onNodeWithTag("login-account").performTextInput("dev")
+            app.onNodeWithTag("login-password").performTextInput("test-only")
+            app.onNodeWithTag("login-submit").performClick()
+            waitFor("session-ask")
+            app.onNodeWithTag("session-ask").performClick()
+            waitFor("remote-display")
+            // A new session follows the reference default and does not start full screen.
+            waitForFullScreen(false)
+            waitFor("session-toolbar")
+            app.onNodeWithTag("close-session").assertIsDisplayed()
+            app.onNodeWithTag("enter-full-screen").assertIsDisplayed()
+
+            // Quick disconnect asks before ending the session.
+            app.onNodeWithTag("close-session").performClick()
+            waitFor("confirm-disconnect")
+            app.onNodeWithTag("cancel-disconnect").performClick()
+            waitForFullScreen(false)
+
+            // Opening and closing a dialog window must not change the default non-full-screen state.
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("session-details").performScrollTo().performClick()
+            app.onNodeWithTag("close-session-details").performClick()
+            waitForFullScreen(false)
+
+            // Entering full screen hides the toolbar and puts Exit Full Screen on the control strip.
+            app.onNodeWithTag("enter-full-screen").performClick()
+            waitForFullScreen(true)
+            app.onAllNodesWithTag("session-toolbar").assertCountEquals(0)
+            waitFor("exit-full-screen")
+            app.onAllNodesWithTag("enter-full-screen").assertCountEquals(0)
+            val activeModel = ViewModelProvider(app.activity)[ConnectionModel::class.java]
+            assertEquals(true, activeModel.active?.preferences?.fullScreen)
+            assertEquals(true, SessionPreferences.load(activeModel.getApplication()).fullScreen)
+
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("session-details").performScrollTo().performClick()
+            app.onNodeWithTag("close-session-details").performClick()
+            waitForFullScreen(true)
+            app.onNodeWithTag("exit-full-screen").assertIsDisplayed()
+
+            // Zooming in full screen and then leaving it returns to the standard Fit view.
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("actual-size").performScrollTo().performClick()
+            waitUntilGone("actual-size")
+            waitFor("scale-to-fit")
+            app.onNodeWithTag("exit-full-screen").performClick()
+            waitForFullScreen(false)
+            waitFor("enter-full-screen")
+            waitUntilGone("scale-to-fit")
+            app.onAllNodesWithTag("exit-full-screen").assertCountEquals(0)
+            assertEquals(false, SessionPreferences.load(activeModel.getApplication()).fullScreen)
+
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun zoomLivesInMoreAndFitAppearsOnlyAfterLeavingFit() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 15_000
+                    val mac = ScriptedMac(offerSelect = true)
+                    mac.handshake(socket)
+                    mac.sendFrame()
+                    while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("Zoom desktop")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("mode-standard").performScrollTo().performClick()
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            waitForText("Zoom desktop")
+            app.onNodeWithText("Zoom desktop").performClick()
+            waitFor("login-account")
+            app.onNodeWithTag("login-account").performTextInput("dev")
+            app.onNodeWithTag("login-password").performTextInput("test-only")
+            app.onNodeWithTag("login-submit").performClick()
+            waitFor("session-ask")
+            app.onNodeWithTag("session-ask").performClick()
+            waitFor("remote-display")
+
+            // Both zoom actions live in More; the strip stays clean while Fit is active.
+            app.onAllNodesWithTag("actual-size").assertCountEquals(0)
+            app.onAllNodesWithTag("scale-to-fit").assertCountEquals(0)
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("scale-to-fit").performScrollTo().assertIsNotEnabled()
+            app.onNodeWithTag("actual-size").performScrollTo().performClick()
+            waitUntilGone("actual-size")
+            waitFor("scale-to-fit")
+
+            // Entering full screen keeps the current zoom; only leaving full screen resets it.
+            app.onNodeWithTag("enter-full-screen").performClick()
+            waitForFullScreen(true)
+            waitFor("scale-to-fit")
+            waitFor("exit-full-screen")
+            app.onNodeWithTag("scale-to-fit").performClick()
+            waitUntilGone("scale-to-fit")
+            app.onNodeWithTag("exit-full-screen").performClick()
+            waitForFullScreen(false)
+            waitFor("enter-full-screen")
+
+            // Leaving Fit reveals the contextual Fit button; tapping it returns to Fit and hides it.
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("actual-size").performScrollTo().performClick()
+            waitUntilGone("actual-size")
+            waitFor("scale-to-fit")
+            app.mainClock.autoAdvance = false
+            app.onNodeWithTag("scale-to-fit").performClick()
+            app.mainClock.advanceTimeByFrame()
+            app.mainClock.advanceTimeBy(80)
+            app.onAllNodesWithTag("scale-to-fit").assertCountEquals(1)
+            app.mainClock.advanceTimeBy(600)
+            app.onAllNodesWithTag("scale-to-fit").assertCountEquals(0)
+            app.mainClock.autoAdvance = true
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun theLastFullScreenChoiceIsRestoredByTheNextSession() {
+        ServerSocket(0, 2, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                repeat(2) {
+                    listener.accept().use { socket ->
+                        socket.soTimeout = 15_000
+                        val mac = ScriptedMac(offerSelect = true)
+                        mac.handshake(socket)
+                        mac.sendFrame()
+                        while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                    }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("Remember full screen")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("mode-standard").performScrollTo().performClick()
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            waitForText("Remember full screen")
+
+            fun connect() {
+                app.onNodeWithText("Remember full screen").performClick()
+                waitFor("login-account")
+                app.onNodeWithTag("login-account").performTextInput("dev")
+                app.onNodeWithTag("login-password").performTextInput("test-only")
+                app.onNodeWithTag("login-submit").performClick()
+                waitFor("session-ask")
+                app.onNodeWithTag("session-ask").performClick()
+                waitFor("remote-display")
+            }
+
+            connect()
+            waitForFullScreen(false)
+            app.onNodeWithTag("enter-full-screen").performClick()
+            waitForFullScreen(true)
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            waitFor("confirm-disconnect")
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+
+            connect()
+            waitForFullScreen(true)
+            waitFor("exit-full-screen")
+            app.onAllNodesWithTag("session-toolbar").assertCountEquals(0)
+            app.onNodeWithTag("exit-full-screen").performClick()
+            waitForFullScreen(false)
+            app.onNodeWithTag("close-session").performClick()
+            waitFor("confirm-disconnect")
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            peer.get(10, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun waitForFullScreen(enabled: Boolean) {
+        app.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            val exit = app.onAllNodes(hasTestTag("exit-full-screen")).fetchSemanticsNodes().isNotEmpty()
+            val enter = app.onAllNodes(hasTestTag("enter-full-screen")).fetchSemanticsNodes().isNotEmpty()
+            if (enabled) exit && !enter else enter && !exit
         }
     }
 

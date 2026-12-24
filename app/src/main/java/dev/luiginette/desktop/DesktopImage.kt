@@ -75,13 +75,22 @@ class DesktopImage {
     }
 
     @Synchronized
-    internal fun draw(canvas: Canvas, view: Viewport?) {
+    internal fun draw(canvas: Canvas, display: DisplayFrame?) {
         canvas.drawColor(Color.BLACK)
         val bitmap = frame ?: return
-        if (view == null || bitmap.width != view.layout.frameWidth || bitmap.height != view.layout.frameHeight) return
-        val (x, y) = view.origin
+        val view = display?.viewport ?: return
+        if (bitmap.width != view.layout.frameWidth || bitmap.height != view.layout.frameHeight) return
+        val area = display.area
+        val x = area.origin.x + view.origin.x
+        val y = area.origin.y + view.origin.y
+        canvas.save()
+        canvas.clipRect(
+            area.origin.x, area.origin.y,
+            area.origin.x + area.layout.width, area.origin.y + area.layout.height,
+        )
         paint.isFilterBitmap = view.scale != 1f
         canvas.drawBitmap(bitmap, null, RectF(x, y, x + view.width, y + view.height), paint)
+        canvas.restore()
     }
 }
 
@@ -102,8 +111,8 @@ internal class SurfaceCanvas(private val surface: Surface) {
         }
     }
 
-    fun render(image: DesktopImage, view: Viewport?) = render { canvas ->
-        image.draw(canvas, view)
+    fun render(image: DesktopImage, frame: DisplayFrame?) = render { canvas ->
+        image.draw(canvas, frame)
     }
 
     internal fun render(draw: (Canvas) -> Unit) {
@@ -139,7 +148,7 @@ internal class SurfaceCanvas(private val surface: Surface) {
 
 /** The surface owns its render job. A replacement surface also draws the last stationary frame. */
 @Composable
-internal fun DisplaySurface(image: DesktopImage, viewport: StateFlow<Viewport?>, modifier: Modifier) {
+internal fun DisplaySurface(image: DesktopImage, frames: StateFlow<DisplayFrame?>, modifier: Modifier) {
     AndroidExternalSurface(modifier = modifier, isSecure = true) {
         onSurface { surface, width, height ->
             val target = SurfaceCanvas(surface)
@@ -147,8 +156,8 @@ internal fun DisplaySurface(image: DesktopImage, viewport: StateFlow<Viewport?>,
             surface.onChanged { w, h -> dimensions.value = IntSize(w, h) }
             surface.onDestroyed { target.destroy() }
             withContext(Dispatchers.Default) {
-                combine(image.revision, viewport, dimensions) { _, view, _ -> view }.collect { view ->
-                    target.render(image, view)
+                combine(image.revision, frames, dimensions) { _, frame, _ -> frame }.collect { frame ->
+                    target.render(image, frame)
                 }
             }
         }

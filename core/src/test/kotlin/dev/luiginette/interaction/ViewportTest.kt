@@ -37,6 +37,44 @@ class ViewportTest {
         assertTrue(fit.pannable)
     }
 
+    @Test fun enlargingPaneKeepsZoomedModeAndCentredRemotePoint() {
+        val small = Layout(400, 700, 700, 1600, 1000)
+        val zoomed = Viewport(small).withZoom(Zoom.Actual).pan(Point(80f, -40f))
+        val centre = zoomed.pixel(small.centre)
+        val fullScreen = Layout(500, 900, 900, 1600, 1000)
+        val resized = zoomed.resized(fullScreen)
+        assertEquals(Zoom.Actual, resized.zoom)
+        assertEquals(1f, resized.scale, 0f)
+        assertEquals(centre, resized.pixel(fullScreen.centre))
+        val fit = Viewport(small).resized(fullScreen)
+        assertEquals(Zoom.Fit, fit.zoom)
+        assertEquals(fullScreen.fit, fit.scale, 0.0001f)
+        assertEquals(Point(0f, 293.75f), fit.origin)
+    }
+
+    @Test fun resizedWithExplicitAnchorKeepsZoomedContentAtTheSameViewPoint() {
+        val small = Layout(400, 700, 700, 1600, 1000)
+        val zoomed = Viewport(small).withZoom(Zoom.Actual).pan(Point(80f, -40f))
+        val centre = zoomed.pixel(small.centre)
+        val fullScreen = Layout(500, 900, 900, 1600, 1000)
+        // The caller converts the old safe-area centre into the new safe-area's local coordinates.
+        val oldCentreOnNewPane = Point(20f + 200f, 100f + 350f)
+        val resized = zoomed.resized(fullScreen, small.centre, oldCentreOnNewPane)
+        assertEquals(centre, resized.pixel(oldCentreOnNewPane))
+        assertEquals(oldCentreOnNewPane.y - centre.y, resized.origin.y)
+    }
+
+    @Test fun zoomTransitionInterpolatesScaleAndOriginBetweenFrames() {
+        val from = Viewport(window).withZoom(Zoom.Actual)
+        val to = from.withZoom(Zoom.Fit)
+        val mid = from.interpolatedTo(to, 0.5f)
+        assertEquals((from.scale + to.scale) / 2f, mid.scale, 0.0001f)
+        assertEquals((from.origin.x + to.origin.x) / 2f, mid.origin.x, 0.0001f)
+        assertEquals((from.origin.y + to.origin.y) / 2f, mid.origin.y, 0.0001f)
+        assertEquals(from.scale, from.interpolatedTo(to, 0f).scale, 0f)
+        assertEquals(to.scale, from.interpolatedTo(to, 1f).scale, 0f)
+    }
+
     @Test fun zoomPreservesTheRemotePointUnderTheMovingCentroid() {
         val view = Viewport(window).withZoom(Zoom.Actual)
         val from = Point(90f, 240f)

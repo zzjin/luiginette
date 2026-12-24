@@ -69,6 +69,37 @@ class InputTest {
         assertEquals(Zoom.Manual, pointer.view.zoom)
     }
 
+    @Test fun configuringInputUsesThePreparedAnchoredViewport() {
+        val small = Layout(400, 700, 700, 1600, 1000)
+        val zoomed = Viewport(small).withZoom(Zoom.Actual).pan(Point(80f, -40f))
+        val anchor = zoomed.pixel(small.centre)
+        val full = Layout(500, 900, 900, 1600, 1000)
+        val placed = Point(220f, 450f)
+        val resized = zoomed.resized(full, small.centre, placed)
+        val fresh = PointerInput(zoomed, Thresholds(1f, 8f, 450, 300)) { _, _, _ -> }
+        fresh.configure(full, false, true, resized)
+        assertEquals(anchor, fresh.view.pixel(placed))
+        assertEquals(resized.origin, fresh.view.origin)
+    }
+
+    @Test fun pinchingOutwardAtFitStaysFitWithoutAManualFlash() {
+        pointer.pair(Point(100f, 200f), Point(300f, 200f), 0)
+        pointer.movePair(Point(150f, 200f), Point(250f, 200f))
+        assertEquals(Zoom.Fit, pointer.view.zoom)
+        pointer.end(100)
+        assertEquals(Zoom.Fit, pointer.view.zoom)
+    }
+
+    @Test fun pinchBackToFitSnapsToFitWhenTheGestureEnds() {
+        pointer.pair(Point(100f, 200f), Point(300f, 200f), 0)
+        pointer.movePair(Point(50f, 200f), Point(350f, 200f))
+        assertEquals(Zoom.Manual, pointer.view.zoom)
+        pointer.movePair(Point(100f, 200f), Point(300f, 200f))
+        assertEquals(Zoom.Manual, pointer.view.zoom)
+        pointer.end(100)
+        assertEquals(Zoom.Fit, pointer.view.zoom)
+    }
+
     @Test fun trackpadTapsTargetTheCursorAndMovesFollowIt() {
         pointer.configure(layout, true, true)
         pointer.zoom(Zoom.Actual)

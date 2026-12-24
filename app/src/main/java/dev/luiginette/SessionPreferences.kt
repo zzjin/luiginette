@@ -21,6 +21,7 @@ data class SessionPreferences(
     val pointerSpeed: Float = 1f,
     val relativeByDefault: Boolean = false,
     val audioMutedByDefault: Boolean = false,
+    val fullScreen: Boolean = false,
 ) {
     fun save(context: Context) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
@@ -29,7 +30,8 @@ data class SessionPreferences(
             .putFloat(KEY_SPEED, pointerSpeed)
             .putBoolean(KEY_RELATIVE, relativeByDefault)
             .putBoolean(KEY_MUTED, audioMutedByDefault)
-            .apply()
+            .putBoolean(KEY_FULL_SCREEN, fullScreen)
+            .commit()
     }
 
     companion object {
@@ -39,6 +41,7 @@ data class SessionPreferences(
         private const val KEY_SPEED = "input.pointerSpeed"
         private const val KEY_RELATIVE = "input.relativeByDefault"
         private const val KEY_MUTED = "audio.muted"
+        private const val KEY_FULL_SCREEN = "session.fullScreen"
 
         fun load(context: Context): SessionPreferences {
             val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -50,6 +53,7 @@ data class SessionPreferences(
                 pointerSpeed = prefs.getFloat(KEY_SPEED, 1f).coerceIn(0.25f, 3f),
                 relativeByDefault = prefs.getBoolean(KEY_RELATIVE, false),
                 audioMutedByDefault = prefs.getBoolean(KEY_MUTED, false),
+                fullScreen = prefs.getBoolean(KEY_FULL_SCREEN, false),
             )
         }
     }

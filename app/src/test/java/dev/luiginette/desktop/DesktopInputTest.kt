@@ -96,6 +96,57 @@ class DesktopInputTest {
         assertEquals(Zoom.Actual, input.zoom)
     }
 
+    @Test fun renderSnapshotMatchesTheConfiguredAreaAndKeepsZoomOnResize() {
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val thresholds = Thresholds(2f, 8f, 450L, 300L)
+        val windowed = Layout(1080, 1800, 1800, 1920, 1080)
+        val windowedArea = DisplayArea(Point(0f, 105f), windowed, 0, 0)
+        input.configure(windowed, thresholds, false, true, windowedArea, null)
+        input.pointer?.zoom(Zoom.Actual)
+        input.publish()
+        val centre = input.pointer!!.view.pixel(windowed.centre)
+
+        val full = Layout(1080, 2000, 2000, 1920, 1080)
+        val fullArea = DisplayArea(Point(0f, 0f), full, 0, 0)
+        input.configure(full, thresholds, false, true, fullArea, null)
+
+        val frame = input.renderFrame.value!!
+        assertEquals(fullArea, frame.area)
+        assertEquals(full, frame.viewport.layout)
+        assertEquals(frame.viewport, input.renderViewport)
+        assertEquals(Zoom.Actual, frame.viewport.zoom)
+        assertEquals(centre, frame.viewport.pixel(full.centre))
+    }
+
+    @Test fun fullScreenInsetChangeKeepsPinchZoomedContentFixedOnScreen() {
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val thresholds = Thresholds(2f, 8f, 450L, 300L)
+        val windowed = Layout(1000, 480, 480, 1000, 600)
+        val windowedArea = DisplayArea(Point(0f, 100f), windowed, 0, 0)
+        input.configure(windowed, thresholds, false, true, windowedArea, null)
+        val pointer = input.pointer!!
+        pointer.zoom(Zoom.Actual)
+        pointer.pair(Point(450f, 240f), Point(550f, 240f), 0)
+        pointer.movePair(Point(400f, 240f), Point(600f, 240f))
+        pointer.end(100)
+        input.publish()
+        val before = input.pointer!!.view
+        assertEquals(Zoom.Manual, before.zoom)
+        val globalTop = windowedArea.origin.y + before.origin.y
+
+        val full = Layout(1000, 600, 600, 1000, 600)
+        val fullArea = DisplayArea(Point(0f, 0f), full, 0, 0)
+        input.configure(full, thresholds, false, true, fullArea, null)
+        val frame = input.renderFrame.value!!
+        assertEquals(fullArea, frame.area)
+        assertEquals(full, frame.viewport.layout)
+        assertEquals(Zoom.Manual, frame.viewport.zoom)
+        assertEquals(before.scale, frame.viewport.scale, 0.001f)
+        assertEquals(globalTop, fullArea.origin.y + frame.viewport.origin.y, 0.001f)
+    }
+
     @Test fun remoteEditorRemainsActiveWhenSiblingViewTakesFocusInSameWindow() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
