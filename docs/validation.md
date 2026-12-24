@@ -36,6 +36,12 @@ LUIGINETTE_LIVE_SSH=1 ./gradlew :core:test --rerun --tests 'dev.luiginette.ssh.*
 
 使用 Robolectric 在 API 36/37 上运行，覆盖电脑库持久化与界面状态、光标更新、输入层、显示 Surface、高性能尺寸协商、音频/视频解码适配器的可测部分等。测试不会发现或登录真实 Mac。
 
+### 本地 APK 预览与交互调试（apksim）
+
+需要在不启动模拟器或真机的情况下检查界面时，可使用 Android CLI 内置的实验性 `apksim`（`droidsim`）无头运行调试 APK：`ctl <instance> dump-views` 导出控件树识别元素，`screenshot` 截取画面，`input` 模拟点击/滑动/文本，`rotate`、`am`、`dumpsys`、`logcat` 辅助排查，`--profile` 切换手机、折叠屏、平板等配置。安装、命令和限制见 [README 的 apksim 章节](README.md#本地预览与交互调试apksim)。
+
+它运行 Android 17（API 37）框架但不含 Google Play 服务，也没有真实 Mac 会话与设备硬件；适合做布局、控件交互和崩溃日志的本地冒烟检查，不能替代下节的真实 Mac 与真机回归清单。截图与日志同样不得提交到仓库。
+
 ## 2. 真实 Mac 与真机回归清单
 
 在重大改动或发布前，建议用专门的测试 Mac 和非敏感测试桌面回归以下项目；不要提交真实账户、地址、密钥或桌面截图。
