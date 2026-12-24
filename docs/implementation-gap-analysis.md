@@ -38,8 +38,8 @@
 | 物理显示器选择 | Swift 显示排列与跨屏 | 标准模式支持单屏/全部显示器；高性能模式可请求与 Mac 物理显示器尺寸匹配的虚拟显示器 | **部分实现** | 不提供 Swift 的多窗口跨屏排列；第二物理显示的布局受当前 Android 窗口限制。 |
 | Android 外接显示器 | `ExternalDisplayController` | 无对应实现 | **未实现** | 未接入 Android 显示器选择、外接 Surface 归属和跨屏输入映射；当前为单窗口加画中画第二虚拟显示器。 |
 | 幕帘模式 | `Curtain`、`ARDSessionCore`、能力原因 | 幕帘消息与布局标志（含 `FLAG_LOGIN_WINDOW`）、按原因区分的不可用文案（`UnavailableReason`）、开启时备注编辑对话框 | **已实现** | 仅在标准模式且服务器允许控制时可用，Mac 未开启远程管理、锁屏或不在控制台时显示对应原因。 |
-| SSH 隧道 | `SwiftSSH2`、`SSHConnection`、隧道界面 | 纯 Kotlin SSH 客户端（Curve25519/ECDH P-256、AES-GCM/AES-CTR+ETM、密码/公钥/键盘交互、Ed25519/ECDSA/RSA 主机密钥、TOFU 与已知主机管理、`bcrypt_pbkdf` 口令保护私钥）；与参考实现一样仅承载标准模式 | **已实现** | 私钥以 Keystore 密文保存；主机密钥变化会阻断连接并要求重新确认。 |
-| SFTP 浏览 | `SFTPClient`、`FileAccess`、文件面板 | 基于隧道会话的 SFTP v3 客户端，实现列表、上级目录、上传、下载、删除、重命名和创建目录；会话内浏览器提供列表、上级目录、下载与上传 | **部分实现** | 复用隧道内单条共享连接，没有独立的批量连接或带进度的 SFTP 传输队列界面。 |
+| SSH 隧道 | `SwiftSSH2`、`SSHConnection`、隧道界面 | 基于 ConnectBot sshlib（cbssh，Kotlin/JVM 0.6.16）的薄封装：密码/公钥/键盘交互认证、OpenSSH/PEM 私钥与 `bcrypt_pbkdf` 口令、TOFU 与已知主机管理；与参考实现一样仅承载标准模式 | **已实现** | 协议与密码学由 cbssh 负责；`core/ssh` 只保留流桥接、提示回调与策略层。私钥以 Keystore 密文保存；主机密钥变化会阻断连接并要求重新确认。 |
+| SFTP 浏览 | `SFTPClient`、`FileAccess`、文件面板 | 基于 cbssh suspending SFTP v3 客户端的薄封装，实现列表、上级目录、上传、下载、删除、重命名和创建目录；会话内浏览器提供列表、上级目录、下载与上传 | **部分实现** | 支持独立文件登录、隧道内专用传输连接和带进度的队列；独立连接不可用时共享隧道。 |
 | 普通 VNC 回落 | `SwiftVNCClient`、`ConnectionLadder` | 已移除（`VncSession`/`VncEncodings` 死代码已删除）；Android 仅面向 Apple Screen Sharing（`RFB 003.889`） | **设计决定** | 传统普通 VNC 明确不在 Android 客户端范围内。 |
 | 电脑持久化 | `ComputerRepository`、Keychain 凭据 | v2 SQLite schema（`library.db`，含模式/画质/显示/Retina/HDR/第二屏/音频/剪贴板/隧道/保护方式/最近模式）及迁移；可选 Keystore 或生物识别保护密码存储 | **已实现** | 按平台设计不提供 iCloud/Keychain 同步等价物。 |
 | 本地网络权限 | Bonjour 与 Apple 平台网络 | Android NSD 选择器与本地网络权限 | **已实现** | Android 17 优先使用系统单设备选择器（`FLAG_USER_APPROVED_ONLY`），已有权限时用 `FLAG_NO_PICKER`；Android 16 使用发现列表；拒绝权限不等同于认证失败。 |
@@ -72,7 +72,7 @@
 3. **高性能策略**：自动模式先尝试高性能，按协商超时、媒体失败、停滞、编解码失败逐级降级或回落标准模式；显式高性能模式只报告原因。失败类型由 `MediaFailure`、`BindError`、`Failure` 枚举和会话状态承载。
 4. **设备支持矩阵**：HEVC 4:4:4、10 位 HDR、双虚拟显示器和音频路径均在运行时探测并通过协商启用；不支持时自动选择 H.264/SDR/单屏或标准模式，不按机型硬编码。
 5. **显示范围**：单个或两个虚拟显示器在同一 Android 窗口内呈现，第二显示器使用画中画 Surface 和独立输入映射；Android 外接显示器与多窗口跨屏排列不在当前实现范围内。
-6. **SSH/SFTP 范围**：纯 Kotlin SSH 客户端支持密码、公钥、键盘交互和带口令的 OpenSSH 私钥；SFTP 使用隧道内单条共享连接完成目录浏览、上传、下载和基本文件操作，不提供独立批量连接或传输队列 UI。
+6. **SSH/SFTP 范围**：采用 ConnectBot sshlib（cbssh）作为 SSH/SFTP 协议库，`core/ssh` 只保留轻量封装，支持密码、公钥、键盘交互和带口令的 OpenSSH 私钥；SFTP 支持直连桌面内独立登录或使用隧道的登录信息，传输接入文件面板队列。
 7. **分发方式**：仓库提供调试 APK 构建；正式签名、应用商店和发布合规属于独立发布流程，不影响客户端协议与功能实现。
 
 ## 当前版本定位

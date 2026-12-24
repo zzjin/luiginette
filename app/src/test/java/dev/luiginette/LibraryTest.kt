@@ -11,8 +11,10 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import dev.luiginette.library.ComputerStore
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import dev.luiginette.session.ScriptedMac
@@ -34,7 +36,9 @@ class LibraryTest {
     /** The library database is shared by this class's tests; each starts from an empty one. */
     @org.junit.After
     fun clearLibrary() {
-        app.activity.deleteDatabase("library.db")
+        ComputerStore(app.activity).use { store ->
+            store.records().forEach { store.delete(it.computer.id) }
+        }
         app.activity.deleteDatabase("ssh.db")
     }
 
@@ -70,6 +74,10 @@ class LibraryTest {
             waitFor("session-ask")
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("open-files").performScrollTo().performClick()
+            app.onNodeWithTag("sftp-sign-in").performScrollTo().assertIsEnabled()
+            app.onNodeWithTag("close-files").performClick()
             app.onNodeWithTag("more-menu").performClick()
             app.onNodeWithTag("session-details").performScrollTo().performClick()
             app.onNodeWithTag("close-session-details").performClick()
@@ -128,6 +136,30 @@ class LibraryTest {
         }
     }
 
+    @Test fun missingSshAccountIsAskedBeforeConnectingAndFailureAllowsDirectRetry() {
+        val port = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+        app.onNodeWithTag("add-computer").performClick()
+        app.onNodeWithTag("computer-name").performTextInput("Tunnel test")
+        app.onNodeWithTag("computer-host").performTextInput("localhost")
+        app.onNodeWithTag("computer-tunnel").performScrollTo().performClick()
+        app.onNodeWithTag("tunnel-port").performScrollTo().performTextReplacement("65536")
+        app.onNodeWithTag("save-computer").assertIsNotEnabled()
+        app.onNodeWithTag("tunnel-port").performTextReplacement(port.toString())
+        app.onNodeWithTag("save-computer").assertIsEnabled()
+        app.onNodeWithTag("save-computer").performClick()
+        waitFor("computer-library")
+        app.waitUntil(5000) { app.onAllNodes(hasText("Tunnel test")).fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithText("Tunnel test").performClick()
+        waitFor("login-account")
+        app.onNodeWithTag("login-account").performTextInput("dev")
+        app.onNodeWithTag("login-password").performTextInput("test-only")
+        app.onNodeWithTag("login-submit").performClick()
+        waitFor("ssh-error")
+        app.onNodeWithTag("retry-without-tunnel").assertIsEnabled()
+        app.onNodeWithTag("cancel-connection").performClick()
+        waitFor("computer-library")
+    }
+
     @Config(sdk = [36, 37])
     @Test fun theLauncherOpensTheEditorAndSavesAValidAddress() {
         app.onNodeWithTag("add-computer").assertIsDisplayed().performClick()
@@ -139,7 +171,7 @@ class LibraryTest {
         app.onNodeWithTag("computer-port").performTextReplacement("5900")
         app.onNodeWithTag("save-computer").assertIsEnabled().performClick()
         waitFor("computer-library")
-        app.waitUntil(5000) { app.onAllNodes(hasText("Saved display")).fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithTag("computer-library").performScrollToNode(hasText("Saved display"))
         app.onNodeWithText("Saved display").assertIsDisplayed()
     }
 }

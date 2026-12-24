@@ -14,6 +14,9 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -64,8 +67,18 @@ class SshLiveTest {
                     "parsed public blob differs from id.pub"
                 }
                 var fingerprint: String? = null
-                val socket = Socket()
-                socket.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 10_000)
+                // The process may not yet be listening when the client key was quick to parse.
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                val socket = generateSequence(0) { it + 1 }.firstNotNullOf {
+                    check(sshdProcess.isAlive) { "Local sshd failed to start" }
+                    try {
+                        Socket(InetAddress.getLoopbackAddress(), port)
+                    } catch (error: java.net.ConnectException) {
+                        if (System.nanoTime() >= deadline) throw error
+                        Thread.sleep(25)
+                        null
+                    }
+                }
                 val session = SshSession(
                     input = socket.getInputStream(),
                     output = socket.getOutputStream(),
@@ -81,8 +94,7 @@ class SshLiveTest {
                 session.connect()
                 check(fingerprint?.startsWith("SHA256:") == true) { "no host fingerprint captured" }
                 // SFTP round trip.
-                val sftpChannel = session.openSessionSubsystem("sftp")
-                val sftp = SftpClient(sftpChannel)
+                val sftp = session.openSftp()
                 val home = sftp.realpath(".")
                 check(home.startsWith("/")) { "bad realpath $home" }
                 val uploadPath = "/tmp/luiginette-sftp-${System.nanoTime()}.txt"
@@ -95,6 +107,44 @@ class SshLiveTest {
                 val listing = sftp.list("/tmp")
                 check(listing.any { it.name == uploadPath.substringAfterLast('/') }) { "uploaded file not listed" }
                 sftp.remove(uploadPath)
+
+                // Direct-tcpip tunnel stream round trip.
+                val echo = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+                val echoThread = Thread {
+                    try {
+                        echo.accept().use { client ->
+                            val buffer = ByteArray(64)
+                            val count = client.getInputStream().read(buffer)
+                            if (count > 0) client.getOutputStream().write(buffer, 0, count)
+                        }
+                    } catch (_: Exception) {
+                        // Test teardown may close the server first.
+                    }
+                }.apply { isDaemon = true; start() }
+                val channel = session.openDirectTcpip("127.0.0.1", echo.localPort)
+                val tunnelPayload = "tunnel-check".toByteArray(Charsets.UTF_8)
+                channel.outputStream().write(tunnelPayload)
+                val received = ByteArray(tunnelPayload.size)
+                val executor = Executors.newSingleThreadExecutor()
+                try {
+                    val read = executor.submit<Int> {
+                        var offset = 0
+                        while (offset < received.size) {
+                            val count = channel.inputStream().read(received, offset, received.size - offset)
+                            if (count < 0) break
+                            offset += count
+                        }
+                        offset
+                    }.get(10, TimeUnit.SECONDS)
+                    check(read == tunnelPayload.size && received.contentEquals(tunnelPayload)) { "tunnel echo mismatch" }
+                } catch (error: TimeoutException) {
+                    throw AssertionError("tunnel echo timed out", error)
+                } finally {
+                    executor.shutdownNow()
+                    channel.close()
+                    echo.close()
+                    echoThread.join(1_000)
+                }
                 session.close()
                 socket.close()
             } finally {

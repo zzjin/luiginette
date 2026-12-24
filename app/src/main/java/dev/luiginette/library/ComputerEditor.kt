@@ -79,7 +79,7 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
             )
             TextButton(
                 onClick = model::save, modifier = Modifier.testTag("save-computer"),
-                enabled = !model.writing && draft.endpoint != null && draft.validPort,
+                enabled = !model.writing && draft.endpoint != null && draft.validPort && draft.validTunnelPort,
             ) { Text(stringResource(R.string.lib_save)) }
         }
         Column(

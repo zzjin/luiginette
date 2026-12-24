@@ -10,7 +10,7 @@ Luiginette 是 Android 客户端，不包含 Mac 端程序、中转服务或云�
 
 | 模块 | 许可 | 职责 |
 |---|---|---|
-| `core` | `Apache-2.0` | 纯 Kotlin/JVM 实现：协议帧与分帧、Mac 账户认证、记录层与输入加密、显示器与 Adaptive 分块、输入/手势/键位、会话状态机、高性能媒体协商与 SRTP/RTP、文件传输、SSH/SFTP 客户端。`testFixtures` 提供仅监听本机回环地址的模拟 Mac。 |
+| `core` | `Apache-2.0` | 纯 Kotlin/JVM 实现：协议帧与分帧、Mac 账户认证、记录层与输入加密、显示器与 Adaptive 分块、输入/手势/键位、会话状态机、高性能媒体协商与 SRTP/RTP、文件传输、SSH/SFTP 客户端（基于 cbssh 的薄封装）。`testFixtures` 提供仅监听本机回环地址的模拟 Mac。 |
 | `app` | `GPL-3.0-or-later` | Android 集成：Compose 电脑库和会话界面、NSD 发现与权限、MediaCodec/Surface 视频输出、AudioTrack 音频输出、Keystore 凭据库、SSH 密钥与已知主机管理、剪贴板与系统文件访问。 |
 
 `core` 不依赖 Android API，协议解析不直接读写套接字；`testFixtures` 中的 `ScriptedMac` 可以按脚本回放握手、认证、画面与媒体流程，供 JVM 测试和 Robolectric 界面测试使用。
@@ -47,10 +47,11 @@ Luiginette 是 Android 客户端，不包含 Mac 端程序、中转服务或云�
 
 ### SSH 隧道与 SFTP
 
-- 纯 Kotlin SSH 客户端支持 `curve25519-sha256` / `ecdh-sha2-nistp256` 密钥交换、`aes256-gcm@openssh.com` / `aes128-gcm@openssh.com` / `aes256-ctr` 加密、密码、公钥和键盘交互认证，以及 Ed25519、ECDSA P-256、RSA SHA-2 密钥。
-- 支持导入未加密的 OpenSSH/PEM 私钥，以及用 `bcrypt_pbkdf` + AES-CTR 保护的 OpenSSH 私钥；私钥以 Keystore 密文保存在应用私有数据库。
-- 主机密钥采用首次信任（TOFU），密钥变化会阻断连接并要求重新确认；已知主机可在电脑库中删除。
-- 隧道只承载标准模式（无高性能音频），SFTP v3 客户端支持目录列表、上级目录、上传、下载、删除、重命名和创建目录（界面提供列表、上传和下载）。SFTP 复用同一隧道会话的单条连接。
+- SSH/SFTP 协议由 ConnectBot SSH 客户端库（cbssh `org.connectbot.sshlib:sshlib` 0.6.16，Apache-2.0）负责；`core/ssh` 仅保留 InputStream/OutputStream 传输桥接、提示回调、已知主机策略和 SFTP 文件流程的薄封装。
+- cbssh 负责密钥交换、加密/MAC、主机密钥验证机制，以及密码、公钥和键盘交互认证，支持现代算法与 OpenSSH/PEM 私钥（含口令保护）。
+- 支持导入未加密的 OpenSSH/PEM 私钥，以及带口令保护的 OpenSSH 私钥（包括 `bcrypt_pbkdf`）；私钥以 Keystore 密文保存在应用私有数据库。
+- 主机密钥仍由应用层采用首次信任（TOFU），密钥变化会阻断连接并要求重新确认；已知主机可在电脑库中删除。
+- 隧道只承载标准模式（无高性能音频），SFTP v3 客户端支持目录列表、上级目录、上传、下载、删除、重命名和创建目录（界面提供列表、上传和下载）。直连桌面时可以独立登录 SSH 访问文件；隧道模式优先对同一主机密钥重新认证并建立独立的 SFTP 连接，无法重复登录时共享隧道。键盘交互回答不重放。
 
 ## 4. 状态、并发与恢复
 

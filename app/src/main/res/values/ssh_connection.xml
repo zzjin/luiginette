@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright © 2026 Luiginette contributors; SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="ssh_error_identity">未信任 SSH 服务器的主机密钥，已停止连接。</string>
+    <string name="ssh_error_credentials">SSH 服务器未接受登录，请检查账户、密码或密钥。</string>
+    <string name="ssh_error_timeout">SSH 服务器未及时响应。</string>
+    <string name="ssh_error_connection">无法建立 SSH 连接，请检查服务器地址、端口和远程登录设置。</string>
+</resources>

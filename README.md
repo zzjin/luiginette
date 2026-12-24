@@ -14,9 +14,9 @@ Luiginette 是一个面向 Android 16 及以上版本的 Apple 屏幕共享（Ap
 - **高性能模式**：HEVC（支持时优先）与 H.264 视频、AAC-ELD 音频、HDR 协商、单个或两个虚拟显示器，以及周期性接收报告、带宽估计和丢包恢复。虚拟显示器可按设备窗口自适应并优先 Retina，也可匹配 Mac 的物理显示器。
 - **媒体实现**：纯 Kotlin/JCA 的 SRTP/SRTCP（RFC 3711 / RFC 6188，`AES_CM_256_HMAC_SHA1_80`）与 Android `MediaCodec` + `AudioTrack` 低延迟播放，无需 NDK 或原生媒体库。
 - **输入方式**：触控模拟指针、触控板模式、原生多点触控（服务器支持时）、物理键盘与鼠标、平滑滚动与捏合手势、中文输入法整句提交、修饰键锁定、屏幕辅助键条、Mac 键盘面板和组合键。
-- **文件与剪贴板**：原生文件上传、下载和拖放，带进度、取消和下载队列；文本/HTML 剪贴板手动或自动同步；支持 SSH 隧道下的 SFTP 目录浏览与传输。
+- **文件与剪贴板**：原生文件上传、下载和拖放，带进度、取消和下载队列；文本/HTML 剪贴板手动或自动同步；直连桌面可单独登录 SSH 浏览和传输文件，隧道模式则沿用 SSH 登录。
 - **发现与电脑库**：通过 DNS-SD 发现局域网中的 Mac，也支持手动添加主机名或地址；电脑配置保存在应用私有 SQLite 中，密码可选保存在 Android Keystore（支持生物识别保护）。
-- **SSH 隧道**：纯 Kotlin 实现，支持带口令的 OpenSSH 私钥（`bcrypt_pbkdf`）、未加密的 OpenSSH/PEM 私钥、密码和键盘交互认证，以及首次信任（TOFU）主机密钥校验和已知主机管理。
+- **SSH 隧道**：基于 ConnectBot SSH 客户端库（cbssh，Kotlin/JVM，Apache-2.0）的轻量封装，支持带口令的 OpenSSH 私钥（`bcrypt_pbkdf`）、未加密的 OpenSSH/PEM 私钥、密码、公钥和键盘交互认证，以及首次信任（TOFU）主机密钥校验和已知主机管理。
 - **显示与音频细节**：会话详情显示实际模式、编码、帧率、码率、丢包、控制模式、幕帘和声音状态；自动模式在失败时回落到标准模式并提示原因，显式高性能模式不会静默降级。
 
 ## 系统要求
@@ -52,7 +52,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 2. 打开 Luiginette，在电脑库中选择当前网络发现的 Mac，或点击“＋”手动添加主机名/地址（默认端口 `5900`）。
 3. 输入 Mac 本地账户的短名称和密码。密码默认每次询问，也可以在电脑编辑器中选择用 Android Keystore（或生物识别）保存。
 4. 连接后通过画面上的控制条使用键盘、剪贴板、文件、显示设置和断开等操作。
-5. 如需 SSH 隧道或 SFTP，在电脑编辑器开启 SSH 隧道。首次连接会提示核对 SSH 主机指纹，并询问隧道密码或密钥口令。
+5. 如需 SSH 隧道，在电脑编辑器开启隧道。只需 SFTP 时可直接在会话的文件面板登录 SSH。首次连接请核对服务器指纹；文件登录仅在 SSH 账户与桌面账户一致时尝试本次桌面密码。
 
 补充说明：
 
@@ -89,7 +89,7 @@ Adaptive 分块测试样本已随仓库放在 `core/src/test/resources/fixtures/
 
 ## 项目结构
 
-- `core/`：纯 Kotlin/JVM 核心（Apache-2.0），包含协议帧与认证、记录层与输入加密、标准模式显示与 Adaptive 分块、输入与会话状态机、纯 Kotlin/JCA SRTP 与高性能媒体管线、文件传输、SSH/SFTP 客户端，以及测试用的模拟 Mac 对端。
+- `core/`：纯 Kotlin/JVM 核心（Apache-2.0），包含协议帧与认证、记录层与输入加密、标准模式显示与 Adaptive 分块、输入与会话状态机、纯 Kotlin/JCA SRTP 与高性能媒体管线、文件传输、基于 cbssh 的 SSH/SFTP 客户端薄封装，以及测试用的模拟 Mac 对端。
 - `app/`：Android 客户端（GPL-3.0-or-later），包含 Compose 电脑库与会话界面、NSD 发现、系统权限、触摸与键盘/IME、MediaCodec/Surface 视频、AudioTrack 低延迟音频、Keystore 密码与 SSH 密钥存储。
 - `docs/`：架构、界面与输入、测试验证以及上游对照文档。
 - `reference/`：上游 Marionette 基线与按需拉取参考源码的说明。

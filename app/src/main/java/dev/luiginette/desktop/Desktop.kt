@@ -146,11 +146,12 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         if (uri != null) actions.selectedDocument(uri)
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val dir = sftpUploadDir
-            sftpUploadDir = null
-            if (dir != null) actions.sftpUpload(uri, dir) else actions.selectedDocument(uri)
-        }
+        if (uri != null) actions.selectedDocument(uri)
+    }
+    val sftpPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val dir = sftpUploadDir
+        sftpUploadDir = null
+        if (dir != null && uris.isNotEmpty()) actions.sftpUpload(uris, dir)
     }
     key(image, actions) {
         val input = remember { DesktopInput(actions, image.viewport) }
@@ -289,7 +290,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                 }
                 if (active) SessionDialogs(name, controls, size, viewing, actions, options) { dir ->
                     sftpUploadDir = dir
-                    picker.launch(arrayOf("*/*"))
+                    sftpPicker.launch(arrayOf("*/*"))
                 }
             }
         }

@@ -14,5 +14,8 @@ java {
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+    implementation("org.connectbot.sshlib:sshlib:0.6.16")
+    implementation("io.ktor:ktor-io:3.6.2")
+    runtimeOnly("org.slf4j:slf4j-nop:2.0.20")
     testImplementation("junit:junit:4.13.2")
 }
