@@ -55,6 +55,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -147,6 +149,7 @@ internal fun MoreMenu(
                             ui = ui,
                             actions = actions,
                             options = options,
+                            enabled = enabled,
                             readOnly = readOnly,
                             dismiss = dismiss,
                             onPage = openPage,
@@ -177,6 +180,7 @@ private fun RootPage(
     ui: Controls,
     actions: DesktopActions,
     options: SessionState,
+    enabled: Boolean,
     readOnly: Boolean,
     dismiss: () -> Unit,
     onPage: (MorePage) -> Unit,
@@ -208,8 +212,8 @@ private fun RootPage(
         MenuRow("more-display", stringResource(R.string.menu_more_display)) { onPage(MorePage.Display) }
         MenuRow("more-input", stringResource(R.string.menu_more_input)) { onPage(MorePage.Input) }
         MenuRow("more-clipboard", stringResource(R.string.menu_section_clipboard)) { onPage(MorePage.Files) }
-        if (!readOnly) {
-            MenuRow("keyboard-shortcuts", stringResource(R.string.shortcuts)) { onPage(MorePage.Shortcuts) }
+        MenuRow("keyboard-shortcuts", stringResource(R.string.shortcuts), enabled = enabled && !readOnly) {
+            onPage(MorePage.Shortcuts)
         }
         MenuRow("session-details", stringResource(R.string.desk_details)) { onPage(MorePage.Details) }
     }
@@ -355,7 +359,7 @@ private fun FilesPage(
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (entries.isNotEmpty()) Tiles(entries, dismiss)
-        MenuRow("open-files", stringResource(R.string.files_title), onOpenFiles)
+        MenuRow("open-files", stringResource(R.string.files_title), onClick = onOpenFiles)
     }
 }
 
@@ -414,7 +418,8 @@ private fun ShortcutKey(
     val shape = RoundedCornerShape(10.dp)
     Surface(
         modifier = modifier.heightIn(min = 54.dp).testTag("shortcut-" + shortcut.id.replace('.', '-')).clip(shape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "$fullTitle  ${shortcut.symbols}" },
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -427,6 +432,7 @@ private fun ShortcutKey(
         ) {
             Text(
                 shortcut.symbols,
+                Modifier.clearAndSetSemantics {},
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -434,6 +440,7 @@ private fun ShortcutKey(
             )
             Text(
                 label,
+                Modifier.clearAndSetSemantics {},
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -522,15 +529,17 @@ private fun PageHeader(title: String, onBack: () -> Unit) {
 private fun MenuRow(
     tag: String,
     label: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
+    val ink = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
     Surface(
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag).clip(shape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentColor = ink,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
     ) {
         Row(
@@ -540,7 +549,7 @@ private fun MenuRow(
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else ink)
         }
     }
 }

@@ -6,11 +6,13 @@ package dev.luiginette
 import android.app.Application
 import android.os.Looper
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -74,6 +76,13 @@ class LibraryTest {
         }
     }
 
+    private fun waitForEnabled(tag: String) {
+        app.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            app.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     private fun closeMoreSheet() {
         app.waitForIdle()
         androidx.test.espresso.Espresso.pressBack()
@@ -114,8 +123,11 @@ class LibraryTest {
             app.onNodeWithTag("sftp-sign-in").performScrollTo().assertIsEnabled()
             app.onNodeWithTag("more-back").performClick()
             app.onNodeWithTag("more-back").performClick()
+            waitForEnabled("keyboard-shortcuts")
             app.onNodeWithTag("keyboard-shortcuts").performClick()
-            app.onNodeWithTag("shortcut-system-spotlight").assertIsDisplayed()
+            app.onNodeWithTag("shortcut-system-spotlight")
+                .assertIsDisplayed()
+                .assertContentDescriptionContains("聚焦搜索", substring = true)
             app.onNodeWithTag("more-back").performClick()
             app.onNodeWithTag("session-details").performScrollTo().performClick()
             app.onNodeWithTag("more-back").performClick()

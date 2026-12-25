@@ -71,7 +71,7 @@
     <string name="shortcut_short_system_spotlight">聚焦</string>
     <string name="shortcut_short_system_appSwitcher">切应用</string>
     <string name="shortcut_short_system_missionControl">调度</string>
-    <string name="shortcut_short_system_appWindows">应用窗</string>
+    <string name="shortcut_short_system_appWindows">窗口</string>
     <string name="shortcut_short_system_spaceLeft">左空间</string>
     <string name="shortcut_short_system_spaceRight">右空间</string>
     <string name="shortcut_short_system_forceQuit">强退</string>
@@ -98,7 +98,7 @@
     <string name="shortcut_short_editing_save">保存</string>
     <string name="shortcut_short_screenshots_screen">截全屏</string>
     <string name="shortcut_short_screenshots_selection">截选区</string>
-    <string name="shortcut_short_screenshots_toolbar">选项</string>
+    <string name="shortcut_short_screenshots_toolbar">截屏栏</string>
     <string name="desk_mode_hp">高性能模式（H.264）</string>
     <string name="desk_mode_hp_hevc">高性能模式（HEVC）</string>
     <string name="desk_audio_on">声音：已开启</string>
