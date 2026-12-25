@@ -71,7 +71,7 @@ internal class MediaPlayback(
 
     private fun start() {
         val output = surface ?: return
-        val channel = Channel<MediaPicture>(6)
+        val channel = Channel<MediaPicture>(16)
         queue = channel
         val decodedAny = java.util.concurrent.atomic.AtomicBoolean(false)
         val stall = DecodeStallDetector()
@@ -101,7 +101,7 @@ internal class MediaPlayback(
                             onDelivered = stall::noteDelivered,
                         )
                     }
-                    when (decoder.submit(picture)) {
+                    when (decoder.submit(picture, INPUT_WAIT_US)) {
                         is VideoDecoderResult.Submitted -> stall.noteSubmitted()
                         is VideoDecoderResult.Rejected, is VideoDecoderResult.Closed -> {
                             failure()
@@ -126,5 +126,10 @@ internal class MediaPlayback(
                 decoder?.close()
             }
         }
+    }
+
+    private companion object {
+        /** Wait briefly on the dedicated decode worker before declaring the codec overrun. */
+        const val INPUT_WAIT_US = 15_000L
     }
 }

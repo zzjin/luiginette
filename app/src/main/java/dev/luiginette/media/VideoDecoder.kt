@@ -93,11 +93,15 @@ class VideoDecoder(
     val generation: Long
         @Synchronized get() = generationValue
 
-    /** Offers one complete access unit to the codec without waiting for codec buffers. */
-    fun submit(accessUnit: H264AccessUnit): VideoDecoderResult = submit(accessUnit, null)
+    /** Offers one complete access unit to the codec without waiting for codec buffers by default. */
+    fun submit(accessUnit: H264AccessUnit): VideoDecoderResult = submit(accessUnit, null, NO_WAIT_US)
 
     @Synchronized
-    internal fun submit(accessUnit: H264AccessUnit, picture: H264Picture?): VideoDecoderResult {
+    internal fun submit(
+        accessUnit: H264AccessUnit,
+        picture: H264Picture?,
+        inputTimeoutUs: Long = NO_WAIT_US,
+    ): VideoDecoderResult {
         if (closed) return VideoDecoderResult.Closed(generationValue)
 
         val analysis = analyse(accessUnit) ?: return VideoDecoderResult.Rejected(
@@ -146,7 +150,7 @@ class VideoDecoder(
         val activeCodec = codec ?: return VideoDecoderResult.WaitingForKeyframe(generationValue)
 
         val inputIndex = try {
-            activeCodec.dequeueInputBuffer(NO_WAIT_US)
+            activeCodec.dequeueInputBuffer(inputTimeoutUs.coerceAtLeast(0L))
         } catch (_: RuntimeException) {
             return recover(VideoDecoderError.CodecFailure("dequeueInputBuffer"))
         }
@@ -224,33 +228,41 @@ class VideoDecoder(
         // Configure with the coded size the SPS describes. Qualcomm's c2 AVC decoder accepts
         // input but renders no frames when a non-macroblock width (2520 for a 2528 coded
         // picture) is configured; the decoded picture is still the cropped display size.
-        val format = MediaFormat.createVideoFormat(
+        fun buildFormat(includeVendorHints: Boolean): MediaFormat = MediaFormat.createVideoFormat(
             MediaFormat.MIMETYPE_VIDEO_AVC, dimensions.codedWidth, dimensions.codedHeight,
-        )
-        format.setByteBuffer("csd-0", ByteBuffer.wrap(H264Bitstream.annexBParameterSet(sps)))
-        format.setByteBuffer("csd-1", ByteBuffer.wrap(H264Bitstream.annexBParameterSet(pps)))
-        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_ACCESS_UNIT_BYTES)
-        format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-
-        var created: MediaCodec? = null
-        return try {
-            created = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            created.configure(format, surface, null, 0)
-            created.start()
-            codec = created
-            configuredWidth = dimensions.width
-            configuredHeight = dimensions.height
-            output.start(created)
-            configuredSps = sps.copyOf()
-            configuredPps = pps.copyOf()
-            null
-        } catch (_: Exception) {
-            configuredWidth = 0
-            configuredHeight = 0
-            created?.let(::release)
-            codec = null
-            VideoDecoderError.CodecFailure("configure/start")
+        ).apply {
+            setByteBuffer("csd-0", ByteBuffer.wrap(H264Bitstream.annexBParameterSet(sps)))
+            setByteBuffer("csd-1", ByteBuffer.wrap(H264Bitstream.annexBParameterSet(pps)))
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_ACCESS_UNIT_BYTES)
+            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            setInteger(MediaFormat.KEY_PRIORITY, 0) // 0 = realtime priority
+            if (includeVendorHints) {
+                setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+                applyVendorLowLatencyHints(this)
+            }
         }
+
+        for (includeVendorHints in booleanArrayOf(true, false)) {
+            var created: MediaCodec? = null
+            try {
+                created = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                created.configure(buildFormat(includeVendorHints), surface, null, 0)
+                created.start()
+                codec = created
+                configuredWidth = dimensions.width
+                configuredHeight = dimensions.height
+                output.start(created)
+                configuredSps = sps.copyOf()
+                configuredPps = pps.copyOf()
+                return null
+            } catch (_: Exception) {
+                configuredWidth = 0
+                configuredHeight = 0
+                created?.let(::release)
+                codec = null
+            }
+        }
+        return VideoDecoderError.CodecFailure("configure/start")
     }
 
     private fun recover(error: VideoDecoderError): VideoDecoderResult.Rejected {
@@ -300,7 +312,7 @@ class VideoDecoder(
             when (type) {
                 H264_SPS -> {
                     if (unit.size > MAX_PARAMETER_SET_SIZE) return null
-                    if (sps == null) sps = unit
+                    if (sps == null) sps = H264Sps.withZeroReorderLatency(unit)
                 }
                 H264_PPS -> {
                     if (unit.size > MAX_PARAMETER_SET_SIZE) return null
@@ -342,6 +354,17 @@ class VideoDecoder(
 }
 
 /** Pure H.264 byte-layout helpers shared by [VideoDecoder] and JVM tests. */
+internal fun applyVendorLowLatencyHints(format: MediaFormat) {
+    // Best-effort SoC C2 low-latency extensions (Qualcomm, MediaTek/RTC, HiSilicon, Exynos/Amlogic).
+    // Unknown keys are ignored by MediaCodec; callers still fall back cleanly if configure() objects.
+    format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+    format.setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
+    format.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
+    format.setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
+    format.setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-rdy", -1)
+    format.setInteger("vdec-lowlatency", 1)
+}
+
 internal object H264Bitstream {
     private const val START_CODE_SIZE = 4
 
