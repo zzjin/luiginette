@@ -75,40 +75,6 @@ class ComputerStoreTest {
         }
     }
 
-    @Test fun existingV2DatabaseMigratesAndKeepsRecords() {
-        val database = context.openOrCreateDatabase("library.db", Context.MODE_PRIVATE, null)
-        database.execSQL(
-            """CREATE TABLE computers (
-                id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL,
-                port INTEGER NOT NULL, account TEXT NOT NULL, read_only INTEGER NOT NULL,
-                service TEXT, last_connected INTEGER,
-                mode TEXT NOT NULL DEFAULT 'AUTOMATIC', quality TEXT NOT NULL DEFAULT 'ADAPTIVE',
-                display_kind TEXT NOT NULL DEFAULT 'FIT_TO_DEVICE', prefers_retina INTEGER NOT NULL DEFAULT 1,
-                hdr_enabled INTEGER NOT NULL DEFAULT 1,
-                secondary_display INTEGER NOT NULL DEFAULT 0, audio_enabled INTEGER NOT NULL DEFAULT 1,
-                clipboard_enabled INTEGER NOT NULL DEFAULT 1, protection TEXT NOT NULL DEFAULT 'NONE',
-                password_cipher TEXT, tunnel_enabled INTEGER NOT NULL DEFAULT 0,
-                tunnel_host TEXT NOT NULL DEFAULT '', tunnel_port INTEGER NOT NULL DEFAULT 22,
-                tunnel_username TEXT NOT NULL DEFAULT '', tunnel_password_cipher TEXT, tunnel_key_name TEXT,
-                last_mode TEXT
-            )""",
-        )
-        database.execSQL(
-            "INSERT INTO computers (id, name, host, port, account, read_only) VALUES (?, ?, ?, ?, ?, ?)",
-            arrayOf<Any?>("existing", "Studio", "192.0.2.10", 5900, "dev", 0),
-        )
-        database.version = 2
-        database.close()
-
-        ComputerStore(context).use { store ->
-            val loaded = store.records().single()
-            assertEquals("Studio", loaded.computer.name)
-            assertNull(loaded.thumbnail)
-            store.setThumbnail("existing", byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
-            assertTrue(store.records().single().thumbnail!!.contentEquals(byteArrayOf(0xFF.toByte(), 0xD8.toByte())))
-        }
-    }
-
     @Test fun thumbnailsForMissingRecordsDoNotCreateOrModifyRecords() {
         saveThumbnail(context, "missing", byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
         ComputerStore(context).use { store -> assertTrue(store.records().isEmpty()) }

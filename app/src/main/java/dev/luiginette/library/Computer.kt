@@ -145,30 +145,8 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            for (column in listOf(
-                "mode TEXT NOT NULL DEFAULT 'AUTOMATIC'",
-                "quality TEXT NOT NULL DEFAULT 'ADAPTIVE'",
-                "display_kind TEXT NOT NULL DEFAULT 'FIT_TO_DEVICE'",
-                "prefers_retina INTEGER NOT NULL DEFAULT 1",
-                "hdr_enabled INTEGER NOT NULL DEFAULT 1",
-                "secondary_display INTEGER NOT NULL DEFAULT 0",
-                "audio_enabled INTEGER NOT NULL DEFAULT 1",
-                "clipboard_enabled INTEGER NOT NULL DEFAULT 1",
-                "protection TEXT NOT NULL DEFAULT 'NONE'",
-                "password_cipher TEXT",
-                "tunnel_enabled INTEGER NOT NULL DEFAULT 0",
-                "tunnel_host TEXT NOT NULL DEFAULT ''",
-                "tunnel_port INTEGER NOT NULL DEFAULT 22",
-                "tunnel_username TEXT NOT NULL DEFAULT ''",
-                "tunnel_password_cipher TEXT",
-                "tunnel_key_name TEXT",
-                "last_mode TEXT",
-            )) db.execSQL("ALTER TABLE computers ADD COLUMN $column")
-        }
-        if (oldVersion < 3) db.execSQL("ALTER TABLE computers ADD COLUMN thumbnail BLOB")
-    }
+    // Pre-release schema: the database stays at version 1 and has no migrations.
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
     fun records(): List<SavedComputer> {
         val sql = """SELECT id, name, host, port, account, read_only, service, last_connected, mode, quality,
@@ -256,7 +234,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
         return writableDatabase.update("computers", values, "id = ?", arrayOf(id))
     }
 
-    private companion object { const val DATABASE_VERSION = 3 }
+    private companion object { const val DATABASE_VERSION = 1 }
 }
 
 private inline fun <reified T : Enum<T>> android.database.Cursor.enumAt(index: Int, fallback: T): T =

@@ -54,34 +54,24 @@ internal class MediaPlayback(
             onResult(null)
             return
         }
+        val (scaledWidth, scaledHeight) = ThumbnailEncoder.fit(width, height, maximumPixelDimension)
         val bitmap = try {
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            Bitmap.createBitmap(scaledWidth, scaledHeight, Bitmap.Config.ARGB_8888)
         } catch (_: Exception) {
             onResult(null)
             return
         }
         try {
+            // PixelCopy scales the source Surface into the destination bitmap and reads our own last
+            // queued buffer, so secure surfaces and FLAG_SECURE windows still work; only DRM-protected
+            // buffers are rejected.
             PixelCopy.request(output, bitmap, { status ->
-                if (status != PixelCopy.SUCCESS) {
+                if (status == PixelCopy.SUCCESS) {
+                    onResult(bitmap)
+                } else {
                     bitmap.recycle()
                     onResult(null)
-                    return@request
                 }
-                val (scaledWidth, scaledHeight) = ThumbnailEncoder.fit(width, height, maximumPixelDimension)
-                val scaled = try {
-                    if (scaledWidth == width && scaledHeight == height) {
-                        bitmap
-                    } else {
-                        Bitmap.createScaledBitmap(bitmap, scaledWidth, scaledHeight, true).also {
-                            bitmap.recycle()
-                        }
-                    }
-                } catch (_: Exception) {
-                    bitmap.recycle()
-                    onResult(null)
-                    return@request
-                }
-                onResult(scaled)
             }, Handler(Looper.getMainLooper()))
         } catch (_: RuntimeException) {
             bitmap.recycle()
