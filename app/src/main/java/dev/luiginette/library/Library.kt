@@ -33,7 +33,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
@@ -86,10 +85,11 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import dev.luiginette.CardShape
+import dev.luiginette.CardShapeLarge
+import dev.luiginette.InsetShape
 import dev.luiginette.LuiginetteCard
+import dev.luiginette.MenuShape
 import dev.luiginette.PrimaryCapsule
-import dev.luiginette.ProminentFill
 import dev.luiginette.QuietCapsule
 import dev.luiginette.R
 import dev.luiginette.SectionLabel
@@ -230,7 +230,7 @@ private fun Toolbar(model: LibraryModel, savedCount: Int, nearbyCount: Int) {
         SoftIconButton(
             onClick = { model.add() },
             modifier = Modifier.testTag("add-computer"),
-            contentColor = ProminentFill,
+            contentColor = MaterialTheme.colorScheme.primary,
         ) {
             Icon(Icons.Default.Add, stringResource(R.string.lib_add), Modifier.size(25.dp))
         }
@@ -241,7 +241,7 @@ private fun Toolbar(model: LibraryModel, savedCount: Int, nearbyCount: Int) {
             }
             DropdownMenu(
                 expanded, onDismissRequest = { expanded = false },
-                shape = RoundedCornerShape(18.dp),
+                shape = MenuShape,
                 containerColor = cardColor(),
                 tonalElevation = 0.dp,
                 shadowElevation = 8.dp,
@@ -275,7 +275,7 @@ private fun EmptyLibrary(model: LibraryModel) {
             Box(
                 Modifier
                     .size(140.dp, 104.dp)
-                    .clip(RoundedCornerShape(28.dp))
+                    .clip(CardShapeLarge)
                     .background(
                         Brush.verticalGradient(
                             if (dark) listOf(Color(0xFF26314A), Color(0xFF1B2233))
@@ -439,7 +439,7 @@ private fun ComputerCard(
         LuiginetteCard(Modifier.fillMaxWidth()) {
             Box(Modifier.fillMaxWidth().padding(10.dp)) {
                 Box(
-                    Modifier.fillMaxWidth().aspectRatio(1.6f).clip(RoundedCornerShape(16.dp))
+                    Modifier.fillMaxWidth().aspectRatio(1.6f).clip(InsetShape)
                         .background(
                             Brush.linearGradient(
                                 if (isDarkColors()) listOf(Color(0xFF2A3448), Color(0xFF1D2433))
@@ -506,7 +506,7 @@ private fun ComputerCard(
                         }
                         DropdownMenu(
                             expanded, onDismissRequest = { expanded = false },
-                            shape = RoundedCornerShape(18.dp),
+                            shape = MenuShape,
                             containerColor = cardColor(),
                             tonalElevation = 0.dp,
                             shadowElevation = 8.dp,

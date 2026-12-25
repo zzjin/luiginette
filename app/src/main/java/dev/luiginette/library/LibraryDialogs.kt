@@ -14,25 +14,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,22 +32,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import dev.luiginette.AppAlertDialog
 import dev.luiginette.AppDialog
-import dev.luiginette.CardShapeLarge
+import dev.luiginette.CardSection
+import dev.luiginette.DestructiveCapsule
 import dev.luiginette.HairlineDivider
-import dev.luiginette.LuiginetteCard
-import dev.luiginette.ProminentFill
+import dev.luiginette.PrimaryCapsule
+import dev.luiginette.QuietCapsule
 import dev.luiginette.R
-import dev.luiginette.SectionLabel
 import dev.luiginette.StatusCapsule
-import dev.luiginette.cardColor
+import dev.luiginette.TonalCapsule
 import dev.luiginette.insetColor
+import dev.luiginette.luiginetteSliderColors
 import dev.luiginette.luiginetteSwitchColors
-import dev.luiginette.trackColor
 
 @Composable
 internal fun LibraryDialogs(model: LibraryModel) {
@@ -64,15 +54,13 @@ internal fun LibraryDialogs(model: LibraryModel) {
     val dismiss = { model.prompt = null }
     when (val prompt = model.prompt) {
         null -> if (model.checking) {
-            AlertDialog(
+            AppAlertDialog(
                 onDismissRequest = model::cancelLookup,
-                shape = CardShapeLarge,
-                containerColor = cardColor(),
-                title = { Text(stringResource(R.string.lib_resolving), style = MaterialTheme.typography.titleLarge) },
-                text = { LinearProgressIndicator() },
-                confirmButton = {
-                    TextButton(onClick = model::cancelLookup, modifier = Modifier.testTag("cancel-lookup")) {
-                        Text(stringResource(R.string.lib_cancel))
+                title = stringResource(R.string.lib_resolving),
+                content = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
+                actions = {
+                    QuietCapsule(onClick = model::cancelLookup, modifier = Modifier.testTag("cancel-lookup")) {
+                        Text(stringResource(R.string.lib_cancel), style = MaterialTheme.typography.labelLarge)
                     }
                 },
             )
@@ -105,24 +93,22 @@ internal fun LibraryDialogs(model: LibraryModel) {
             stringResource(R.string.lib_reselect), dismiss, R.string.lib_pick,
             message = stringResource(R.string.lib_reselect_message),
         ) { model.pick() }
-        is Prompt.Choose -> AlertDialog(
+        is Prompt.Choose -> AppAlertDialog(
             onDismissRequest = dismiss,
-            shape = CardShapeLarge,
-            containerColor = cardColor(),
-            title = { Text(stringResource(R.string.lib_choose), style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+            title = stringResource(R.string.lib_choose),
+            content = {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (service in prompt.services) {
-                        TextButton(
-                            modifier = Modifier.testTag("choose-${service.instance.id}"),
+                        TonalCapsule(
                             onClick = { dismiss(); model.connect(prompt.record, service) },
-                        ) { Text(service.computer.address()) }
+                            modifier = Modifier.fillMaxWidth().testTag("choose-${service.instance.id}"),
+                        ) { Text(service.computer.address(), style = MaterialTheme.typography.labelLarge) }
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = dismiss, modifier = Modifier.testTag("cancel-choice")) {
-                    Text(stringResource(R.string.lib_cancel))
+            actions = {
+                QuietCapsule(onClick = dismiss, modifier = Modifier.testTag("cancel-choice")) {
+                    Text(stringResource(R.string.lib_cancel), style = MaterialTheme.typography.labelLarge)
                 }
             },
         )
@@ -146,7 +132,7 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
         BoxWithConstraints(modifier) {
             val wide = maxWidth >= 600.dp
             val clipboard: @Composable () -> Unit = {
-                SettingsCard(stringResource(R.string.settings_clipboard_mode)) {
+                CardSection(stringResource(R.string.settings_clipboard_mode)) {
                     ChoicePills(dev.luiginette.ClipboardMode.entries.map { mode ->
                         val label = stringResource(when (mode) {
                             dev.luiginette.ClipboardMode.OFF -> R.string.clipboard_mode_off
@@ -162,7 +148,7 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
                 }
             }
             val touch: @Composable () -> Unit = {
-                SettingsCard(stringResource(R.string.settings_section_input)) {
+                CardSection(stringResource(R.string.settings_section_input)) {
                     SettingsSwitch(stringResource(R.string.settings_natural_scrolling), prefs.naturalScrolling, "natural-scrolling") { value ->
                         model.preferences.update { it.copy(naturalScrolling = value) }
                     }
@@ -185,17 +171,13 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
                         value = prefs.pointerSpeed,
                         onValueChange = { value -> model.preferences.update { it.copy(pointerSpeed = value) } },
                         valueRange = 0.25f..3f, steps = 10,
-                        colors = SliderDefaults.colors(
-                            thumbColor = ProminentFill,
-                            activeTrackColor = ProminentFill,
-                            inactiveTrackColor = trackColor(),
-                        ),
+                        colors = luiginetteSliderColors(),
                         modifier = Modifier.fillMaxWidth().testTag("pointer-speed"),
                     )
                 }
             }
             val audio: @Composable () -> Unit = {
-                SettingsCard(stringResource(R.string.settings_section_audio)) {
+                CardSection(stringResource(R.string.settings_section_audio)) {
                     SettingsSwitch(stringResource(R.string.settings_muted_default), prefs.audioMutedByDefault, "muted-default") { value ->
                         model.preferences.update { it.copy(audioMutedByDefault = value) }
                     }
@@ -217,29 +199,6 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
 }
 
 @Composable
-internal fun SettingsCard(
-    title: String,
-    trailing: (@Composable () -> Unit)? = null,
-    content: @Composable () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SectionLabel(title, Modifier.weight(1f))
-            trailing?.invoke()
-        }
-        LuiginetteCard(Modifier.fillMaxWidth()) {
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) { content() }
-        }
-    }
-}
-
-@Composable
 private fun SettingsSwitch(title: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
@@ -253,17 +212,13 @@ private fun SettingsSwitch(title: String, checked: Boolean, tag: String, onChang
 
 @Composable
 private fun Notice(title: Int, message: Int, dismiss: () -> Unit) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = dismiss,
-        shape = CardShapeLarge,
-        containerColor = cardColor(),
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        title = { Text(stringResource(title), style = MaterialTheme.typography.titleLarge) },
-        text = { Text(stringResource(message), Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium) },
-        confirmButton = {
-            TextButton(onClick = dismiss, modifier = Modifier.testTag("library-notice-close")) {
-                Text(stringResource(R.string.lib_close))
+        title = stringResource(title),
+        content = { Text(stringResource(message)) },
+        actions = {
+            QuietCapsule(onClick = dismiss, modifier = Modifier.testTag("library-notice-close")) {
+                Text(stringResource(R.string.lib_close), style = MaterialTheme.typography.labelLarge)
             }
         },
     )
@@ -278,25 +233,24 @@ private fun Question(
     destructive: Boolean = false,
     confirm: () -> Unit,
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = dismiss,
-        shape = CardShapeLarge,
-        containerColor = cardColor(),
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        title = { Text(title, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.titleLarge) },
-        text = if (message == null) null else ({
-            Text(message, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium)
-        }),
-        confirmButton = {
-            TextButton(onClick = confirm, modifier = Modifier.testTag("library-confirm")) {
-                Text(stringResource(action), color = if (destructive) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.primary)
+        title = title,
+        content = if (message != null) {
+            { Text(message) }
+        } else null,
+        actions = {
+            QuietCapsule(onClick = dismiss, modifier = Modifier.testTag("library-cancel")) {
+                Text(stringResource(R.string.lib_cancel), style = MaterialTheme.typography.labelLarge)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = dismiss, modifier = Modifier.testTag("library-cancel")) {
-                Text(stringResource(R.string.lib_cancel))
+            if (destructive) {
+                DestructiveCapsule(onClick = confirm, modifier = Modifier.testTag("library-confirm")) {
+                    Text(stringResource(action), style = MaterialTheme.typography.labelLarge)
+                }
+            } else {
+                PrimaryCapsule(onClick = confirm, modifier = Modifier.testTag("library-confirm")) {
+                    Text(stringResource(action), style = MaterialTheme.typography.labelLarge)
+                }
             }
         },
     )

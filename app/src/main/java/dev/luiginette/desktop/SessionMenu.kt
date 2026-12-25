@@ -25,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -64,16 +63,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import dev.luiginette.CardSection
 import dev.luiginette.HairlineDivider
+import dev.luiginette.InsetShape
+import dev.luiginette.InsetSurface
 import dev.luiginette.LuiginetteCard
-import dev.luiginette.OnProminent
-import dev.luiginette.ProminentFill
 import dev.luiginette.R
 import dev.luiginette.SectionLabel
+import dev.luiginette.SheetShape
 import dev.luiginette.SoftIconButton
 import dev.luiginette.cardColor
 import dev.luiginette.hairlineColor
 import dev.luiginette.insetColor
+import dev.luiginette.overlaySafeInsets
 import dev.luiginette.interaction.Shortcut
 import dev.luiginette.interaction.ShortcutCatalog
 import dev.luiginette.interaction.Zoom
@@ -126,7 +128,7 @@ internal fun MoreMenu(
     ModalBottomSheet(
         onDismissRequest = dismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = SheetShape,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = {
@@ -359,10 +361,8 @@ private fun InputPage(
     } else if (options.curtain != null) {
         Section(stringResource(R.string.menu_section_computer)) {
             curtainUnavailableString(options.curtainUnavailable)?.let { reason ->
-                Surface(
-                    Modifier.fillMaxWidth().testTag("curtain-mode-unavailable"),
-                    shape = RoundedCornerShape(16.dp),
-                    color = insetColor(),
+                InsetSurface(
+                    modifier = Modifier.fillMaxWidth().testTag("curtain-mode-unavailable"),
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ) {
                     Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -460,7 +460,7 @@ private fun ShortcutKey(
     val fullTitle = if (fullRes != 0) stringResource(fullRes) else shortcut.id
     val shortRes = context.resources.getIdentifier("shortcut_short_$resSuffix", "string", context.packageName)
     val label = if (shortRes != 0) stringResource(shortRes) else fullTitle
-    val shape = RoundedCornerShape(14.dp)
+    val shape = InsetShape
     Surface(
         modifier = modifier.heightIn(min = 58.dp).testTag("shortcut-" + shortcut.id.replace('.', '-')).clip(shape)
             .clickable(role = Role.Button, onClick = onClick)
@@ -505,84 +505,76 @@ private fun DetailsPage(
     options: SessionState,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Section(stringResource(R.string.desk_section_session)) {
-            LuiginetteCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(name, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        stringResource(
-                            when {
-                                !options.highPerformance -> R.string.desk_mode
-                                options.statistics?.videoCodec == "hevc" -> R.string.desk_mode_hp_hevc
-                                else -> R.string.desk_mode_hp
-                            },
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(stringResource(R.string.desk_encryption), style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    val stats = options.statistics
-                    if (stats != null) {
-                        Text(stringResource(R.string.desk_stats, stats.framesPerSecond,
-                            stats.bitrateBitsPerSecond / 1_000_000.0, stats.packetLoss * 100.0),
-                            style = MaterialTheme.typography.bodyMedium)
-                        val codec = stats.videoCodec
-                        if (codec != null) {
-                            Text(stringResource(R.string.desk_codec, codec.uppercase()),
-                                style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    val stats2 = options.secondStatistics
-                    if (stats2 != null) {
-                        Text(stringResource(R.string.desk_stats_leg, 2, stats2.framesPerSecond,
-                            stats2.bitrateBitsPerSecond / 1_000_000.0, stats2.packetLoss * 100.0),
-                            style = MaterialTheme.typography.bodyMedium)
-                    }
-                    val shownSize = if (options.highPerformance && options.mediaWidth > 0) {
-                        IntSize(options.mediaWidth, options.mediaHeight)
-                    } else size
-                    Text(stringResource(R.string.desk_screen_size, shownSize.width, shownSize.height),
+        CardSection(stringResource(R.string.desk_section_session), contentSpacing = 6.dp) {
+            Text(name, style = MaterialTheme.typography.titleMedium)
+            Text(
+                stringResource(
+                    when {
+                        !options.highPerformance -> R.string.desk_mode
+                        options.statistics?.videoCodec == "hevc" -> R.string.desk_mode_hp_hevc
+                        else -> R.string.desk_mode_hp
+                    },
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(stringResource(R.string.desk_encryption), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val stats = options.statistics
+            if (stats != null) {
+                Text(stringResource(R.string.desk_stats, stats.framesPerSecond,
+                    stats.bitrateBitsPerSecond / 1_000_000.0, stats.packetLoss * 100.0),
+                    style = MaterialTheme.typography.bodyMedium)
+                val codec = stats.videoCodec
+                if (codec != null) {
+                    Text(stringResource(R.string.desk_codec, codec.uppercase()),
                         style = MaterialTheme.typography.bodyMedium)
                 }
             }
+            val stats2 = options.secondStatistics
+            if (stats2 != null) {
+                Text(stringResource(R.string.desk_stats_leg, 2, stats2.framesPerSecond,
+                    stats2.bitrateBitsPerSecond / 1_000_000.0, stats2.packetLoss * 100.0),
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+            val shownSize = if (options.highPerformance && options.mediaWidth > 0) {
+                IntSize(options.mediaWidth, options.mediaHeight)
+            } else size
+            Text(stringResource(R.string.desk_screen_size, shownSize.width, shownSize.height),
+                style = MaterialTheme.typography.bodyMedium)
         }
-        Section(stringResource(R.string.desk_section_controls)) {
-            LuiginetteCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(stringResource(if (viewing) R.string.desk_read_only else R.string.desk_control),
-                        style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(when (options.controlMode) {
-                        ControlMode.OBSERVE -> R.string.control_observe
-                        ControlMode.CONTROL -> R.string.control_control
-                        ControlMode.EXCLUSIVE -> R.string.control_exclusive
-                    }), style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(when {
-                        !options.highPerformance -> R.string.desk_audio_standard
-                        !actions.audioEnabled() || actions.isAudioMuted() -> R.string.desk_audio_off
-                        else -> R.string.desk_audio_on
-                    }), style = MaterialTheme.typography.bodyMedium)
-                    if (options.curtain != null) {
-                        Text(stringResource(if (options.isCurtained) R.string.desk_curtain_on else R.string.desk_curtain_off),
-                            style = MaterialTheme.typography.bodyMedium)
-                        if (!options.canCurtain) {
-                            curtainUnavailableString(options.curtainUnavailable)?.let {
-                                Text(stringResource(it), style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                    if (options.secureInput) {
-                        Text(stringResource(R.string.desk_secure_input), style = MaterialTheme.typography.bodySmall,
+        CardSection(stringResource(R.string.desk_section_controls), contentSpacing = 6.dp) {
+            Text(stringResource(if (viewing) R.string.desk_read_only else R.string.desk_control),
+                style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(when (options.controlMode) {
+                ControlMode.OBSERVE -> R.string.control_observe
+                ControlMode.CONTROL -> R.string.control_control
+                ControlMode.EXCLUSIVE -> R.string.control_exclusive
+            }), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(when {
+                !options.highPerformance -> R.string.desk_audio_standard
+                !actions.audioEnabled() || actions.isAudioMuted() -> R.string.desk_audio_off
+                else -> R.string.desk_audio_on
+            }), style = MaterialTheme.typography.bodyMedium)
+            if (options.curtain != null) {
+                Text(stringResource(if (options.isCurtained) R.string.desk_curtain_on else R.string.desk_curtain_off),
+                    style = MaterialTheme.typography.bodyMedium)
+                if (!options.canCurtain) {
+                    curtainUnavailableString(options.curtainUnavailable)?.let {
+                        Text(stringResource(it), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (options.remoteDisplaysAsleep) {
-                        Text(stringResource(R.string.desk_displays_asleep), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    options.mediaError?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
+            }
+            if (options.secureInput) {
+                Text(stringResource(R.string.desk_secure_input), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (options.remoteDisplaysAsleep) {
+                Text(stringResource(R.string.desk_displays_asleep), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            options.mediaError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
     }
@@ -631,7 +623,7 @@ private fun MenuRow(
 
 @Composable
 private fun DisconnectButton(onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = InsetShape
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 20.dp)
             .testTag("disconnect").clip(shape).clickable(role = Role.Button, onClick = onClick),
@@ -680,11 +672,11 @@ private fun Tiles(entries: List<MenuEntry>, onDismiss: () -> Unit) {
 
 @Composable
 private fun Tile(entry: MenuEntry, modifier: Modifier, onDismiss: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = InsetShape
     val selected = entry.selected == true
-    val background = if (selected) ProminentFill else cardColor()
+    val background = if (selected) MaterialTheme.colorScheme.primary else cardColor()
     val ink = when {
-        selected -> OnProminent
+        selected -> MaterialTheme.colorScheme.onPrimary
         !entry.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         else -> MaterialTheme.colorScheme.onSurface
     }
@@ -727,8 +719,8 @@ private fun Pill(
         modifier = modifier.heightIn(min = 44.dp).testTag(tag).clip(shape)
             .selectable(selected, role = Role.RadioButton, onClick = onClick),
         shape = shape,
-        color = if (selected) ProminentFill else cardColor(),
-        contentColor = if (selected) OnProminent else MaterialTheme.colorScheme.onSurface,
+        color = if (selected) MaterialTheme.colorScheme.primary else cardColor(),
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
         border = if (selected) null else BorderStroke(0.75.dp, hairlineColor()),
     ) {
         Row(

@@ -3,7 +3,6 @@
 
 package dev.luiginette.desktop
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -13,21 +12,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,9 +48,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.luiginette.OnProminent
-import dev.luiginette.ProminentFill
+import dev.luiginette.DeckShape
 import dev.luiginette.R
+import dev.luiginette.bottomOverlaySafeInsets
 import dev.luiginette.interaction.Auxiliary
 import dev.luiginette.interaction.Keyboard
 import dev.luiginette.interaction.Latch
@@ -65,40 +62,47 @@ import kotlinx.coroutines.launch
 /** Compact in-session Mac keyboard deck; wide windows show typing and control keys side by side. */
 @Composable
 internal fun MacKeyboardDeck(input: DesktopInput, close: () -> Unit) {
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().background(DeckSurface, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-            .windowInsetsPadding(bottomOverlaySafeInsets())
-            .padding(horizontal = 8.dp, vertical = 6.dp).testTag("mac-keyboard-deck"),
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("mac-keyboard-deck"),
+        shape = DeckShape,
+        color = Chrome,
+        contentColor = Color.White,
+        border = Rim,
     ) {
-        val wide = maxWidth >= 600.dp
-        val rows = MacKeyboardLayout.rows
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Box(
-                Modifier.align(Alignment.CenterHorizontally).padding(top = 2.dp).size(36.dp, 4.dp)
-                    .background(Color.White.copy(alpha = 0.22f), CircleShape),
-            )
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.desk_mac_deck), Modifier.weight(1f).padding(start = 6.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().windowInsetsPadding(bottomOverlaySafeInsets())
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+        ) {
+            val wide = maxWidth >= 600.dp
+            val rows = MacKeyboardLayout.rows
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(
+                    Modifier.align(Alignment.CenterHorizontally).padding(top = 2.dp).size(36.dp, 4.dp)
+                        .background(Color.White.copy(alpha = 0.22f), CircleShape),
                 )
-                IconButton(onClick = close, modifier = Modifier.testTag("hide-mac-deck").semantics {
-                    contentDescription = "Hide Mac keyboard"
-                }) { Icon(Icons.Default.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurface) }
-            }
-            if (wide) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        for (row in rows.filter { it.id in 1..4 }) DeckRow(row, input, 33f)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        for (row in rows.filter { it.id == 0 || it.id == 5 }) DeckRow(row, input, 33f)
-                    }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.desk_mac_deck), Modifier.weight(1f).padding(start = 6.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.72f),
+                    )
+                    IconButton(onClick = close, modifier = Modifier.testTag("hide-mac-deck").semantics {
+                        contentDescription = "Hide Mac keyboard"
+                    }) { Icon(Icons.Default.KeyboardArrowDown, null, tint = Color.White) }
                 }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (row in rows) DeckRow(row, input, 36f)
+                if (wide) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            for (row in rows.filter { it.id in 1..4 }) DeckRow(row, input, 33f)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            for (row in rows.filter { it.id == 0 || it.id == 5 }) DeckRow(row, input, 33f)
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (row in rows) DeckRow(row, input, 36f)
+                    }
                 }
             }
         }
@@ -128,13 +132,15 @@ private fun DeckRow(row: MacKeyboardLayout.Row, input: DesktopInput, baseHeight:
                     if (currentInput.keyboard.onScreenUp(pressId)) currentInput.publish()
                 }
             }
+            val accent = MaterialTheme.colorScheme.primary
+            val activeInk = MaterialTheme.colorScheme.onPrimary
             Box(
-                Modifier.weight(key.weight).height(rowHeight).clip(RoundedCornerShape(7.dp))
+                Modifier.weight(key.weight).height(rowHeight).clip(MaterialTheme.shapes.extraSmall)
                     .background(
                         androidx.compose.ui.graphics.Brush.verticalGradient(
                             when {
-                                active -> listOf(ProminentFill, ProminentFill.copy(alpha = 0.88f))
-                                pressed -> listOf(ProminentFill.copy(alpha = 0.85f), ProminentFill.copy(alpha = 0.68f))
+                                active -> listOf(accent, accent.copy(alpha = 0.88f))
+                                pressed -> listOf(accent.copy(alpha = 0.85f), accent.copy(alpha = 0.68f))
                                 character -> listOf(KeyCharacterFace, KeyCharacterFace.copy(alpha = 0.86f))
                                 else -> listOf(KeyControlFace, KeyControlFace.copy(alpha = 0.86f))
                             },
@@ -195,7 +201,7 @@ private fun DeckRow(row: MacKeyboardLayout.Row, input: DesktopInput, baseHeight:
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    label, color = if (active) OnProminent else Color.White,
+                    label, color = if (active) activeInk else Color.White,
                     fontSize = when {
                         character -> 16.sp
                         label.length == 1 -> 15.sp
@@ -206,7 +212,7 @@ private fun DeckRow(row: MacKeyboardLayout.Row, input: DesktopInput, baseHeight:
                     maxLines = 1,
                 )
                 if (latch == Latch.Locked) {
-                    Icon(Icons.Default.Lock, null, tint = OnProminent,
+                    Icon(Icons.Default.Lock, null, tint = activeInk,
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp).size(8.dp))
                 }
             }
