@@ -1277,7 +1277,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         }
 
         override fun frame(frame: DesktopFrame) {
-            image.update(frame.width, frame.height, frame.pixels)
+            image.update(frame.width, frame.height, frame.pixels, frame.dirty)
         }
 
         override fun clipboardContent(content: ClipboardContent?) {

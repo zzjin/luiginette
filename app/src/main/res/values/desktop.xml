@@ -38,6 +38,8 @@
     <string name="desk_enter_full">全屏</string>
     <string name="desk_exit_full">退出全屏</string>
     <string name="desk_details">会话详情</string>
+    <string name="desk_section_session">会话状态</string>
+    <string name="desk_section_controls">控制与声音</string>
     <string name="desk_mode">标准模式</string>
     <string name="desk_encryption">连接已加密</string>
     <string name="desk_screen_size">显示器：%1$d × %2$d 像素</string>

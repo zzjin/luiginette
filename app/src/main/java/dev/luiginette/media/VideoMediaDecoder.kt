@@ -21,7 +21,7 @@ class VideoMediaDecoder(
         HevcVideoDecoder(surface, hdr, onDecoded, onFailure, onDelivered)
     } else null
 
-    fun submit(picture: MediaPicture): VideoDecoderResult = when (picture) {
+    fun submit(picture: MediaPicture, inputTimeoutUs: Long = 0L): VideoDecoderResult = when (picture) {
         is H264Picture -> h264Decoder?.submit(
             H264AccessUnit(
                 timestamp = picture.unit.timestamp,
@@ -29,11 +29,12 @@ class VideoMediaDecoder(
                 isKeyframe = picture.unit.isKeyframe,
             ),
             picture,
+            inputTimeoutUs,
         ) ?: VideoDecoderResult.Rejected(
             0L,
             VideoDecoderError.InvalidAccessUnit("H.264 picture arrived on an HEVC decoder"),
         )
-        is HevcPicture -> hevcDecoder?.submit(picture) ?: VideoDecoderResult.Rejected(
+        is HevcPicture -> hevcDecoder?.submit(picture, inputTimeoutUs) ?: VideoDecoderResult.Rejected(
             0L,
             VideoDecoderError.InvalidAccessUnit("HEVC picture arrived on an H.264 decoder"),
         )

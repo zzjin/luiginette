@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +70,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
@@ -210,7 +213,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         val viewing = readOnly || controls.viewOnly
         val media = options.highPerformance && options.mediaWidth > 0 && options.mediaHeight > 0
         val enabled = active && !viewing && inputReady && (media || size != IntSize.Zero)
-        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val imeVisible = rememberPlatformImeVisible() || WindowInsets.ime.getBottom(LocalDensity.current) > 0
         var hadIme by remember { mutableStateOf(false) }
         LaunchedEffect(enabled, controls.keyboard, imeVisible) {
             if (!enabled || (hadIme && !imeVisible)) controls.keyboard = false
@@ -287,7 +290,10 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                             } else {
                                 DisplaySurface(image, input.renderFrame, Modifier.fillMaxSize())
                             }
-                            RemoteDisplay(name, image, input, layout, controls, enabled, main, second)
+                            RemoteDisplay(name, image, input, layout, controls, enabled, options.canTouch, main, second)
+                            if (enabled && input.composingText.isNotEmpty()) {
+                                ComposingPreEditOverlay(input.composingText, input.cursor?.point, available)
+                            }
                             // High Performance always negotiates the device's real display
                             // resolution. Full screen, window mode and the IME only change the
                             // local scale/mapping, never the Mac display request.
@@ -415,16 +421,72 @@ private fun SessionBars(fullScreen: Boolean) {
 }
 
 @Composable
+private fun rememberPlatformImeVisible(): Boolean {
+    val view = LocalView.current
+    var visible by remember(view) {
+        mutableStateOf(view.rootWindowInsets?.isVisible(PlatformInsets.Type.ime()) == true)
+    }
+    DisposableEffect(view) {
+        val listener = android.view.View.OnApplyWindowInsetsListener { v, insets ->
+            visible = insets.isVisible(PlatformInsets.Type.ime())
+            v.onApplyWindowInsets(insets)
+        }
+        view.setOnApplyWindowInsetsListener(listener)
+        visible = view.rootWindowInsets?.isVisible(PlatformInsets.Type.ime()) == true
+        onDispose { view.setOnApplyWindowInsetsListener(null) }
+    }
+    return visible
+}
+
+@Composable
+private fun ComposingPreEditOverlay(text: String, cursorPoint: Point?, bounds: IntSize) {
+    val density = LocalDensity.current
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val verticalGapPx = with(density) { 28.dp.roundToPx() }
+    var pillSize by remember { mutableStateOf(IntSize.Zero) }
+    Box(Modifier.fillMaxSize().windowInsetsPadding(overlaySafeInsets())) {
+        val modifier = if (cursorPoint != null && bounds.width > 0 && bounds.height > 0) {
+            val maxX = (bounds.width - pillSize.width - marginPx).coerceAtLeast(marginPx)
+            val maxY = (bounds.height - pillSize.height - marginPx).coerceAtLeast(marginPx)
+            val x = cursorPoint.x.roundToInt().coerceIn(marginPx, maxX)
+            val preferredY = cursorPoint.y.roundToInt() - pillSize.height - verticalGapPx / 2
+            val y = (if (preferredY >= marginPx) preferredY else cursorPoint.y.roundToInt() + verticalGapPx)
+                .coerceIn(marginPx, maxY)
+            Modifier.onSizeChanged { pillSize = it }
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) { placeable.place(x, y) }
+                }
+        } else {
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp)
+        }
+        Surface(
+            modifier = modifier.testTag("ime-composing-preview"),
+            shape = RoundedCornerShape(10.dp),
+            color = Chrome,
+            contentColor = Color.White,
+            border = Rim,
+        ) {
+            Text(
+                text = text,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodyMedium.copy(textDecoration = TextDecoration.Underline),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 private fun RemoteDisplay(
     name: String, image: DesktopImage, input: DesktopInput, layout: Layout?, controls: Controls, enabled: Boolean,
-    main: DisplayArea?, second: DisplayArea?,
+    canTouch: Boolean, main: DisplayArea?, second: DisplayArea?,
 ) {
     LaunchedEffect(image, input) { image.remoteCursor.collect { input.remoteCursor(it) } }
     val label = stringResource(R.string.desk_display, name)
     val click = stringResource(R.string.desk_click)
     val rightClick = stringResource(R.string.desk_right_click)
     val interactive = enabled && controls.panel == Panel.None
-    val options by input.actions.options.collectAsState()
     AndroidView(
         factory = { InputView(it, input) },
         modifier = Modifier.fillMaxSize().testTag("remote-display").semantics {
@@ -437,7 +499,7 @@ private fun RemoteDisplay(
                 }
             }
         },
-        update = { it.update(layout, controls.relative, interactive, controls.keyboard, controls.nativeTouch && options.canTouch, main, second) },
+        update = { it.update(layout, controls.relative, interactive, controls.keyboard, controls.nativeTouch && canTouch, main, second) },
     )
     Canvas(Modifier.fillMaxSize()) {
         val cursor = input.cursor ?: return@Canvas

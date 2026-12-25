@@ -17,7 +17,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,6 +50,12 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +68,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -65,6 +76,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntSize
@@ -73,9 +86,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.luiginette.R
 import dev.luiginette.interaction.Auxiliary
+import dev.luiginette.interaction.Keyboard
 import dev.luiginette.interaction.Keys
 import dev.luiginette.interaction.Latch
 import dev.luiginette.interaction.Zoom
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun ControlStrip(
@@ -120,6 +137,7 @@ internal fun ControlStrip(
         val strip: @Composable () -> Unit = {
             if (!ui.collapsed) {
                 Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+                    shadowElevation = 6.dp,
                     modifier = Modifier.testTag("control-strip")) {
                     val buttons: @Composable () -> Unit = {
                         if (!readOnly && slots >= 4) {
@@ -197,7 +215,8 @@ internal fun ControlStrip(
                     else Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
                 }
             }
-            Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim) {
+            Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+                shadowElevation = 6.dp) {
                 Tool(
                     if (ui.collapsed) "expand-controls" else "collapse-controls",
                     if (ui.collapsed) R.string.desk_expand else R.string.desk_collapse,
@@ -231,6 +250,7 @@ internal fun SessionToolbar(onClose: () -> Unit, onEnterFullScreen: () -> Unit) 
         Surface(
             Modifier.align(Alignment.TopCenter).testTag("session-toolbar"),
             shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+            shadowElevation = 6.dp,
         ) {
             Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Tool("close-session", R.string.desk_disconnect, onClick = onClose) {
@@ -276,7 +296,7 @@ private fun StripDivider(vertical: Boolean) {
 internal fun KeyRow(input: DesktopInput, close: () -> Unit) {
     Box(Modifier.fillMaxWidth().windowInsetsPadding(bottomOverlaySafeInsets()).padding(horizontal = 6.dp, vertical = 4.dp)) {
         Surface(shape = RoundedCornerShape(22.dp), color = Chrome, contentColor = Color.White, border = Rim,
-            modifier = Modifier.fillMaxWidth()) {
+            shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).testTag("modifier-row"),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -294,11 +314,12 @@ internal fun KeyRow(input: DesktopInput, close: () -> Unit) {
                         Triple(Keys.Up, R.string.desk_up, "↑"), Triple(Keys.Right, R.string.desk_right, "→"),
                     )
                     for ((symbol, title, glyph) in special) {
-                        Cap(glyph, stringResource(title), "key-$symbol") { input.keyboard.stroke(symbol); input.publish() }
+                        KeySymbolCap(glyph, stringResource(title), "key-$symbol", symbol, input)
                     }
                     for (n in 1..12) {
                         val title = stringResource(R.string.desk_function_key, n)
-                        Cap(title, title, "key-f$n") { input.keyboard.stroke(Keys.F1 + n - 1); input.publish() }
+                        val symbol = Keys.F1 + n - 1
+                        KeySymbolCap(title, title, "key-f$n", symbol, input)
                     }
                 }
                 Tool("hide-keyboard", R.string.desk_hide_keyboard, onClick = close) {
@@ -310,19 +331,81 @@ internal fun KeyRow(input: DesktopInput, close: () -> Unit) {
 }
 
 @Composable
-private fun Cap(glyph: String, title: String, tag: String, latch: Latch? = null, press: () -> Unit) {
+private fun KeySymbolCap(glyph: String, title: String, tag: String, symbol: Int, input: DesktopInput) {
+    val pressId = remember(tag) { 0x20000 or (tag.hashCode() and 0xffff) }
+    val currentInput by rememberUpdatedState(input)
+    var held by remember(tag) { mutableStateOf(false) }
+    DisposableEffect(tag) {
+        onDispose {
+            if (currentInput.keyboard.onScreenUp(pressId)) currentInput.publish()
+        }
+    }
+    val tap: () -> Unit = {
+        currentInput.keyboard.stroke(symbol)
+        currentInput.publish()
+    }
+    Cap(
+        glyph = glyph,
+        title = title,
+        tag = tag,
+        pressed = held,
+        gesture = Modifier
+            .semantics { onClick { tap(); true } }
+            .pointerInput(tag, symbol) {
+                coroutineScope {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        held = true
+                        currentInput.keyboard.onScreenDown(pressId, symbol)
+                        currentInput.publish()
+                        val repeater = launch {
+                            delay(Keyboard.REPEAT_DELAY_MS)
+                            while (currentInput.keyboard.onScreenRepeat(pressId)) {
+                                delay(Keyboard.REPEAT_INTERVAL_MS)
+                            }
+                        }
+                        try {
+                            waitForUpOrCancellation()
+                        } finally {
+                            repeater.cancel()
+                            held = false
+                            if (currentInput.keyboard.onScreenUp(pressId)) currentInput.publish()
+                        }
+                    }
+                }
+            },
+        press = tap,
+    )
+}
+
+@Composable
+private fun Cap(
+    glyph: String,
+    title: String,
+    tag: String,
+    latch: Latch? = null,
+    pressed: Boolean = false,
+    gesture: Modifier? = null,
+    press: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
     val state = when (latch) {
         Latch.Off -> stringResource(R.string.desk_off)
         Latch.Once -> stringResource(R.string.desk_once)
         Latch.Locked -> stringResource(R.string.desk_locked)
         null -> null
     }
-    val active = latch == Latch.Once || latch == Latch.Locked
+    val active = latch == Latch.Once || latch == Latch.Locked || pressed
     Box(Modifier.size(50.dp).testTag(tag).semantics {
         contentDescription = title
+        role = Role.Button
         if (state != null) stateDescription = state
-    }.clickable(role = Role.Button, onClick = press).padding(2.dp).clip(RoundedCornerShape(6.dp))
-        .background(if (active) KeyActiveFace else KeyControlFace), contentAlignment = Alignment.Center) {
+    }.then(gesture ?: Modifier.clickable(interactionSource = interactionSource, indication = null,
+        role = Role.Button, onClick = press))
+        .padding(2.dp).clip(RoundedCornerShape(8.dp))
+        .background(
+            if (active) KeyActiveFace else KeyControlFace,
+        ), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text(glyph, color = Color.White, fontSize = if (glyph.length > 1) 14.sp else 20.sp,
                 maxLines = 1)

@@ -8,6 +8,7 @@ import android.text.Selection
 import android.view.KeyEvent
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import dev.luiginette.interaction.Keyboard
 import dev.luiginette.interaction.Keys
 
@@ -16,10 +17,13 @@ internal class RemoteEditor(
     private val view: InputView,
     attributes: EditorInfo,
     private val input: DesktopInput,
+    private val ime: InputMethodManager? = view.context.getSystemService(InputMethodManager::class.java),
 ) : BaseInputConnection(view, true) {
     internal var isValid = true
         private set
     private val active get() = isValid && view.hasWindowFocus() && input.writable
+    private var batchDepth = 0
+    private var dirtyInBatch = false
 
     init {
         attributes.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -32,7 +36,10 @@ internal class RemoteEditor(
 
     fun invalidate() {
         isValid = false
+        batchDepth = 0
+        dirtyInBatch = false
         editable?.clear()
+        input.composingText = ""
     }
 
     override fun closeConnection() {
@@ -40,8 +47,74 @@ internal class RemoteEditor(
         super.closeConnection()
     }
 
-    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
-        active && super.setComposingText(text ?: "", newCursorPosition)
+    override fun beginBatchEdit(): Boolean {
+        if (!isValid) return false
+        batchDepth++
+        return true
+    }
+
+    override fun endBatchEdit(): Boolean {
+        if (batchDepth > 0) batchDepth--
+        if (batchDepth == 0 && dirtyInBatch) {
+            dirtyInBatch = false
+            syncSelectionAndPublish()
+        }
+        return batchDepth > 0
+    }
+
+    private fun updateComposingPreview() {
+        val current = editable
+        if (current.isNullOrEmpty()) {
+            input.composingText = ""
+            return
+        }
+        val candStart = getComposingSpanStart(current)
+        val candEnd = getComposingSpanEnd(current)
+        input.composingText = if (candStart >= 0 && candEnd > candStart && candEnd <= current.length) {
+            current.subSequence(candStart, candEnd).toString()
+        } else {
+            current.toString()
+        }
+    }
+
+    private fun notifyStateChanged() {
+        updateComposingPreview()
+        if (batchDepth > 0) {
+            dirtyInBatch = true
+        } else {
+            syncSelectionAndPublish()
+        }
+    }
+
+    private fun syncSelectionAndPublish() {
+        if (isValid) {
+            val current = editable
+            val length = current?.length ?: 0
+            val selStart = if (current != null) Selection.getSelectionStart(current).coerceIn(0, length) else 0
+            val selEnd = if (current != null) Selection.getSelectionEnd(current).coerceIn(0, length) else 0
+            val candStart = if (current != null) getComposingSpanStart(current) else -1
+            val candEnd = if (current != null) getComposingSpanEnd(current) else -1
+            ime?.updateSelection(view, selStart, selEnd, candStart, candEnd)
+        }
+        input.publish()
+    }
+
+    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        if (!active) return false
+        val applied = super.setComposingText(text ?: "", newCursorPosition)
+        if (applied) notifyStateChanged()
+        return applied
+    }
+
+    override fun setComposingRegion(start: Int, end: Int): Boolean {
+        if (!active) return false
+        val length = editable?.length ?: 0
+        val clampedStart = start.coerceIn(0, length)
+        val clampedEnd = end.coerceIn(0, length)
+        val applied = super.setComposingRegion(clampedStart, clampedEnd)
+        if (applied) notifyStateChanged()
+        return applied
+    }
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         if (!active) return false
@@ -51,12 +124,21 @@ internal class RemoteEditor(
             removeComposingSpans(it)
             Selection.setSelection(it, 0)
         }
+        input.composingText = ""
         input.keyboard.commit(value)
-        input.publish()
+        notifyStateChanged()
         return true
     }
 
-    override fun finishComposingText(): Boolean = commitText(editable, 1)
+    override fun finishComposingText(): Boolean {
+        if (!active) return false
+        if (editable.isNullOrEmpty()) {
+            editable?.let(::removeComposingSpans)
+            notifyStateChanged()
+            return true
+        }
+        return commitText(editable, 1)
+    }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) = delete(beforeLength, afterLength)
     override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int) = delete(beforeLength, afterLength)
@@ -72,7 +154,7 @@ internal class RemoteEditor(
         }
         repeat(before.coerceIn(0, 256)) { input.keyboard.stroke(Keys.Backspace) }
         repeat(after.coerceIn(0, 256)) { input.keyboard.stroke(Keys.Delete) }
-        input.publish()
+        notifyStateChanged()
         return true
     }
 

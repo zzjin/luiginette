@@ -224,4 +224,78 @@ class SessionFixesTest {
             }
         }
     }
+
+    @Test fun clickReleaseDoesNotTriggerNudgeWhilePureMoveNudgesOnce() = runBlocking {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 5_000
+            val pointerEvents = CompletableDeferred<List<Triple<Int, Int, Int>>>()
+            val observer = object : SessionObserver {
+                override suspend fun login() = Login("dev", "test-only".toCharArray())
+                override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+                override fun frame(frame: DesktopFrame) {}
+            }
+            val session = StandardSession(
+                observer,
+                timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0, pointerNudgeDelayMs = 40),
+            )
+            coroutineScope {
+                val peer = async(Dispatchers.IO) {
+                    listener.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val mac = ScriptedMac(highPerformance = true)
+                        mac.handshake(socket)
+                        mac.sendFrame()
+                        mac.nextMessage(0x1d)
+                        val (audioPort, videoPort) = java.net.DatagramSocket(0).use { a ->
+                            java.net.DatagramSocket(0).use { v -> a.localPort to v.localPort }
+                        }
+                        mac.sendMediaPorts(audio = audioPort, video = videoPort)
+                        mac.sendLayout(200, 100)
+                        mac.readMediaOffer()
+                        mac.sendMediaAnswer(videoLegs = 1)
+                        // Expect: click down (50,50,1), click up (50,50,0), pure move (60,50,0),
+                        // then one nudge (61,50,0) and return (60,50,0).
+                        val decoded = List(5) {
+                            val block = ByteBuffer.wrap(mac.readInput())
+                            val mask = block.get(11).toInt() and 0xff
+                            val x = block.getShort(12).toInt() and 0xffff
+                            val y = block.getShort(14).toInt() and 0xffff
+                            Triple(x, y, mask)
+                        }
+                        pointerEvents.complete(decoded)
+                        while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+                    }
+                }
+                val client = async {
+                    session.run(Socket()) {
+                        InetSocketAddress(listener.inetAddress, listener.localPort)
+                    }
+                }
+                try {
+                    session.state.first { it.inputReady }
+                    assertTrue(session.startHighPerformance(200, 100, 1, audio = false))
+                    withTimeout(5_000) { while (!session.mediaAnswered()) delay(10) }
+                    session.pointer(50, 50, 1)
+                    session.pointer(50, 50, 0)
+                    // Wait longer than pointerNudgeDelayMs (40 ms): no post-click nudge may fire.
+                    delay(100)
+                    session.pointer(60, 50, 0)
+                    assertEquals(
+                        listOf(
+                            Triple(50, 50, 1),
+                            Triple(50, 50, 0),
+                            Triple(60, 50, 0),
+                            Triple(61, 50, 0),
+                            Triple(60, 50, 0),
+                        ),
+                        withTimeout(5_000) { pointerEvents.await() },
+                    )
+                    session.disconnect()
+                    peer.await()
+                } finally {
+                    client.cancel()
+                }
+            }
+        }
+    }
 }

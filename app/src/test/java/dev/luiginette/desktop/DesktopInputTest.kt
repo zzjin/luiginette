@@ -22,6 +22,7 @@ import dev.luiginette.session.SessionState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,9 +31,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36, 37])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DesktopInputTest {
     private class RecordingActions : DesktopActions {
         override val options: StateFlow<SessionState> = MutableStateFlow(SessionState())
@@ -187,11 +190,39 @@ class DesktopInputTest {
 
         // Pre-edit stays local; committing while or after reclaiming focus delivers text once.
         assertTrue(connection.setComposingText("ni", 1))
+        assertEquals("ni", input.composingText)
         assertTrue(actions.texts.isEmpty())
+        assertTrue(connection.beginBatchEdit())
         assertTrue(connection.commitText("你好", 1))
+        assertFalse(connection.endBatchEdit())
+        assertEquals("", input.composingText)
         assertEquals(listOf("你好"), actions.texts)
         shadowOf(activity.mainLooper).idle()
         assertTrue(connection.isValid)
         assertTrue(inputView.hasFocus())
+    }
+
+    @Test fun desktopImageDirtyBoundsUpdatesOnlyChangedSubregion() {
+        val image = DesktopImage()
+        val red = 0xffff0000.toInt()
+        val green = 0xff00ff00.toInt()
+        val blue = 0xff0000ff.toInt()
+        val pixels = IntArray(4 * 4) { red }
+        image.update(4, 4, pixels)
+
+        // Mutate the whole backing buffer to blue, except the dirty 2×2 patch at (1, 1) which is green,
+        // so we can verify outside pixels were not re-copied when dirty bounds are supplied.
+        pixels.fill(blue)
+        for (y in 1..2) for (x in 1..2) pixels[y * 4 + x] = green
+        image.update(4, 4, pixels, dev.luiginette.display.Bounds(1, 1, 3, 3))
+
+        val out = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
+        val layout = Layout(4, 4, 4, 4, 4)
+        val frame = DisplayFrame(DisplayArea(Point(0f, 0f), layout, 0, 0), Viewport(layout))
+        image.draw(android.graphics.Canvas(out), frame)
+        assertEquals(red, out.getPixel(0, 0))
+        assertEquals(red, out.getPixel(3, 3))
+        assertEquals(green, out.getPixel(1, 1))
+        assertEquals(green, out.getPixel(2, 2))
     }
 }

@@ -5,13 +5,15 @@ package dev.luiginette.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,19 +27,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,9 +64,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.luiginette.AppTextField
+import dev.luiginette.HairlineDivider
+import dev.luiginette.InsetShape
+import dev.luiginette.LuiginetteCard
 import dev.luiginette.OnProminent
 import dev.luiginette.ProminentFill
 import dev.luiginette.R
+import dev.luiginette.SectionLabel
+import dev.luiginette.SoftIconButton
+import dev.luiginette.insetColor
+import dev.luiginette.isDarkColors
+import dev.luiginette.luiginetteSwitchColors
+import dev.luiginette.prominentButtonColors
 
 @Composable
 internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
@@ -70,30 +83,47 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
     var hostFocused by remember { mutableStateOf(false) }
     var hostTouched by remember { mutableStateOf(false) }
     val badHost = draft.endpoint == null && (hostTouched || draft.host.isNotEmpty())
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding().imePadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Row(
-            Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+            Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            IconButton(onClick = model::closeEditor, modifier = Modifier.testTag("cancel-edit")) {
-                Icon(Icons.Default.Close, stringResource(R.string.lib_cancel))
+            SoftIconButton(onClick = model::closeEditor, modifier = Modifier.testTag("cancel-edit")) {
+                Icon(Icons.Default.Close, stringResource(R.string.lib_cancel), Modifier.size(21.dp))
             }
-            Text(
-                stringResource(if (draft.isNew) R.string.lib_add else R.string.lib_edit),
-                Modifier.weight(1f).semantics { heading() },
-                style = MaterialTheme.typography.titleLarge,
-            )
-            TextButton(
-                onClick = model::save, modifier = Modifier.testTag("save-computer"),
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(if (draft.isNew) R.string.lib_add else R.string.lib_edit),
+                    Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Text(
+                    stringResource(if (draft.isNew) R.string.lib_editor_subtitle_new else R.string.lib_editor_subtitle_edit),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = model::save,
+                modifier = Modifier.testTag("save-computer").heightIn(min = 48.dp),
                 enabled = !model.writing && draft.endpoint != null && draft.validPort && draft.validTunnelPort,
-            ) { Text(stringResource(R.string.lib_save)) }
+                shape = CircleShape,
+                colors = prominentButtonColors(),
+            ) { Text(stringResource(R.string.lib_save), style = MaterialTheme.typography.labelLarge) }
         }
         Column(
-            Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.widthIn(max = 680.dp).fillMaxWidth().weight(1f)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            EditorCard(stringResource(R.string.lib_section_address)) {
+            EditorSection(stringResource(R.string.lib_section_address)) {
                 AppTextField(
                     draft.name, { if (it.length <= 128) model.draft = draft.copy(name = it) },
                     stringResource(R.string.lib_name),
@@ -149,7 +179,7 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
                     singleLine = true,
                 )
             }
-            EditorCard(stringResource(R.string.lib_section_security)) {
+            EditorSection(stringResource(R.string.lib_section_security)) {
                 Text(stringResource(R.string.lib_protection_label), style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -160,10 +190,14 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
                     ChoiceRow(stringResource(R.string.lib_protection_biometric), draft.protection == SecretProtection.BIOMETRIC,
                         "protection-biometric") { model.draft = draft.copy(protection = SecretProtection.BIOMETRIC) }
                 }
+                Text(stringResource(R.string.lib_protection_hint), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HairlineDivider()
                 SwitchRow(stringResource(R.string.lib_read_only), draft.readOnly, "computer-read-only",
                     description = stringResource(R.string.lib_read_only_hint)) {
                     model.draft = draft.copy(readOnly = it)
                 }
+                HairlineDivider()
                 Text(stringResource(R.string.lib_section_connection), style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ChoicePills(listOf(
@@ -187,7 +221,7 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
                         draft.quality == QualityMode.FULL) { model.draft = draft.copy(quality = QualityMode.FULL) },
                 ))
             }
-            EditorCard(stringResource(R.string.lib_section_display)) {
+            EditorSection(stringResource(R.string.lib_section_display)) {
                 ChoicePills(listOf(
                     PillOption("display-remote", stringResource(R.string.lib_display_remote),
                         draft.displayKind == DisplayKind.REMOTE_DISPLAYS) {
@@ -199,6 +233,7 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
                     },
                 ))
                 if (draft.displayKind == DisplayKind.FIT_TO_DEVICE) {
+                    HairlineDivider()
                     SwitchRow(stringResource(R.string.lib_retina), draft.prefersRetina, "computer-retina") {
                         model.draft = draft.copy(prefersRetina = it)
                     }
@@ -209,6 +244,7 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
                         model.draft = draft.copy(secondaryDisplay = it)
                     }
                 }
+                HairlineDivider()
                 SwitchRow(stringResource(R.string.lib_audio), draft.audioEnabled, "computer-audio") {
                     model.draft = draft.copy(audioEnabled = it)
                 }
@@ -216,21 +252,12 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
                     model.draft = draft.copy(clipboardEnabled = it)
                 }
             }
-            EditorCard(stringResource(R.string.lib_section_tunnel)) {
+            EditorSection(stringResource(R.string.lib_section_tunnel), footer = stringResource(R.string.lib_tunnel_hint)) {
                 SwitchRow(stringResource(R.string.lib_tunnel_enable), draft.tunnelEnabled, "computer-tunnel") {
                     model.draft = draft.copy(tunnelEnabled = it)
                 }
                 if (draft.tunnelEnabled) {
-                    Surface(
-                        color = Color.Transparent,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Text(stringResource(R.string.lib_tunnel_hint),
-                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    HairlineDivider()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         AppTextField(
                             draft.tunnelHost, { if (it.length <= 256) model.draft = draft.copy(tunnelHost = it) },
@@ -281,15 +308,23 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
 }
 
 @Composable
-private fun EditorCard(title: String, content: @Composable () -> Unit) {
-    Surface(
-        Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-            content()
+private fun EditorSection(title: String, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SectionLabel(title, Modifier.padding(start = 4.dp))
+        LuiginetteCard(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = content,
+            )
+        }
+        if (footer != null) {
+            Text(
+                footer,
+                Modifier.padding(horizontal = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -304,30 +339,36 @@ internal data class PillOption(
 
 @Composable
 internal fun ChoicePills(options: List<PillOption>) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (option in options) {
-            val shape = RoundedCornerShape(12.dp)
-            Surface(
-                Modifier.weight(1f).fillMaxHeight().testTag(option.tag).clip(shape)
-                    .selectable(option.selected, enabled = option.enabled, role = Role.RadioButton, onClick = option.onClick),
-                shape = shape,
-                color = if (option.selected) ProminentFill else Color.Transparent,
-                contentColor = if (option.selected) OnProminent
-                else if (option.enabled) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                border = if (option.selected) null
-                else BorderStroke(1.dp, if (option.enabled) MaterialTheme.colorScheme.outline
-                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.38f)),
-            ) {
-                Box(
-                    Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 8.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = insetColor(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(3.dp).height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            for (option in options) {
+                val shape = RoundedCornerShape(13.dp)
+                Surface(
+                    Modifier.weight(1f).fillMaxHeight().testTag(option.tag).clip(shape)
+                        .selectable(option.selected, enabled = option.enabled, role = Role.RadioButton, onClick = option.onClick),
+                    shape = shape,
+                    color = if (option.selected) ProminentFill else Color.Transparent,
+                    contentColor = if (option.selected) OnProminent
+                    else if (option.enabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                 ) {
-                    Text(
-                        option.label, Modifier.fillMaxWidth(),
-                        style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 8.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            option.label, Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -337,11 +378,16 @@ internal fun ChoicePills(options: List<PillOption>) {
 @Composable
 private fun ChoiceRow(label: String, selected: Boolean, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp).testTag(tag)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag)
             .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected, onClick = null, enabled = enabled)
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            enabled = enabled,
+            colors = RadioButtonDefaults.colors(selectedColor = ProminentFill),
+        )
         Spacer(Modifier.width(10.dp))
         Text(label, style = MaterialTheme.typography.bodyLarge,
             color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -357,9 +403,9 @@ private fun SwitchRow(
     onChange: (Boolean) -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag(tag)
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
             .toggleable(checked, role = Role.Switch, onValueChange = onChange)
-            .padding(vertical = 6.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -370,6 +416,6 @@ private fun SwitchRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, colors = luiginetteSwitchColors())
     }
 }

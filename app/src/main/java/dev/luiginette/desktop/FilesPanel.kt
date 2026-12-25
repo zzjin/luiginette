@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -46,7 +47,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.luiginette.AppTextField
+import dev.luiginette.LuiginetteCard
 import dev.luiginette.R
+import dev.luiginette.SectionLabel
 import dev.luiginette.transfer.TransferQueue
 import java.io.File
 
@@ -91,7 +94,8 @@ internal fun FilesContent(
                         FilledTonalButton(
                             onClick = { actions.fetchMacFile(path.trim()); path = "" },
                             enabled = path.isNotBlank() && download == null,
-                            modifier = Modifier.testTag("fetch-mac-file"),
+                            shape = CircleShape,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("fetch-mac-file"),
                         ) { Text(stringResource(R.string.fetch_file)) }
                     }
                 }
@@ -177,7 +181,8 @@ internal fun FilesContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FilledTonalButton(
                         onClick = { actions.sftpOpen(".") }, enabled = !actions.sftpBusy,
-                        modifier = Modifier.fillMaxWidth().testTag("sftp-open"),
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sftp-open"),
                     ) { Text(stringResource(R.string.sftp_title)) }
                 } else {
                     if (actions.canSignOutFiles) SignOutFiles(actions)
@@ -187,12 +192,14 @@ internal fun FilesContent(
                         if (current != "/") {
                             OutlinedButton(
                                 onClick = { actions.sftpParent() }, enabled = !actions.sftpBusy,
-                                modifier = Modifier.weight(1f).testTag("sftp-parent"),
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sftp-parent"),
                             ) { Text("..  " + stringResource(R.string.sftp_parent), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                         FilledTonalButton(
                             onClick = { onSftpUpload(current) }, enabled = !actions.sftpBusy,
-                            modifier = Modifier.weight(1f).testTag("sftp-upload"),
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sftp-upload"),
                         ) { Text(stringResource(R.string.sftp_upload_here), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                     if (actions.sftpBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -260,7 +267,8 @@ private fun FileLogin(actions: DesktopActions) {
     }
     FilledTonalButton(
         onClick = { actions.signInFiles() },
-        modifier = Modifier.fillMaxWidth().testTag("sftp-sign-in"),
+        shape = CircleShape,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sftp-sign-in"),
     ) { Text(stringResource(if (error != null) R.string.retry else R.string.ssh_files_sign_in)) }
 }
 
@@ -284,15 +292,12 @@ private fun transferState(state: TransferQueue.State): String = stringResource(w
 
 @Composable
 private fun Card(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface)
-            content()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SectionLabel(title, Modifier.padding(start = 4.dp))
+        LuiginetteCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                content()
+            }
         }
     }
 }

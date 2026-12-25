@@ -11,22 +11,37 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -40,6 +55,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -47,6 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
@@ -189,7 +213,7 @@ private fun ConnectionScreen(
     BackHandler(onBack = cancelConnection)
     val density = LocalDensity.current
     val context = LocalContext.current
-    Surface(Modifier.fillMaxSize()) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(
             Modifier.fillMaxSize().onSizeChanged { size ->
                 if (size.width > 0 && size.height > 0 && density.density > 0f) {
@@ -204,68 +228,197 @@ private fun ConnectionScreen(
                 }
             },
         ) {
-            Box(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
-                Column(Modifier.widthIn(max = 400.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(computer.displayName, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-                    when {
-                        failure != null -> {
-                            val title = if (stage == Stage.LIVE) R.string.disconnected_title else R.string.failure_title
-                            Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
-                            Text(stringResource(failure.message()), Modifier.testTag("connection-error")
-                                .semantics { liveRegion = LiveRegionMode.Assertive }, textAlign = TextAlign.Center)
-                            val sshFailure = attempt.sshFailure
-                            if (sshFailure != null) {
-                                Text(
-                                    sshFailure,
-                                    Modifier.testTag("ssh-error").semantics { liveRegion = LiveRegionMode.Assertive },
-                                    color = MaterialTheme.colorScheme.error,
-                                    textAlign = TextAlign.Center,
-                                )
-                                if (computer.tunnelEnabled) {
-                                    Button(
-                                        onClick = { attempt.retryWithoutTunnel() },
-                                        modifier = Modifier.fillMaxWidth().testTag("retry-without-tunnel"),
-                                    ) {
-                                        Text(stringResource(R.string.ssh_retry_without_tunnel))
-                                    }
-                                }
-                            }
-                            if (failure in listOf(
-                                    Failure.NETWORK,
-                                    Failure.TIMEOUT,
-                                    Failure.AUTHENTICATION,
-                                    Failure.OVERLOAD,
-                                    Failure.CONNECTION_LOST_AFTER_STALL,
-                                ) && (computer.network == null || failure == Failure.AUTHENTICATION)) {
-                                Button(onClick = { model.stop(); model.connect(computer) }, modifier = Modifier.testTag("retry-connection")) {
-                                    Text(stringResource(R.string.retry))
-                                }
-                            }
-                        }
-                        prompt != null -> PromptContent(attempt, prompt)
-                        else -> {
-                            CircularProgressIndicator()
-                            val status = when (stage) {
-                                Stage.CONNECTING -> R.string.connecting
-                                Stage.VERIFYING -> R.string.verifying
-                                Stage.WAITING_PERMISSION -> R.string.permission_wait
-                                Stage.ENCRYPTING -> R.string.encrypting
-                                Stage.PREPARING -> R.string.preparing
-                                Stage.STARTING_MEDIA -> R.string.starting_media
-                                Stage.LIVE -> R.string.reconnecting
-                            }
-                            Text(stringResource(if (attempt.reconnecting) R.string.reconnecting else status),
-                                Modifier.testTag("connection-status").semantics { liveRegion = LiveRegionMode.Polite })
-                        }
+            ConnectionCardFrame {
+                when {
+                    failure != null -> ConnectionFailure(model, attempt, stage, failure, cancelConnection)
+                    prompt != null -> {
+                        ConnectionBadge(ConnectionGlyph.Security)
+                        Text(computer.displayName, style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                        PromptContent(attempt, prompt)
+                        CancelButton(R.string.cancel, cancelConnection)
                     }
-                    TextButton(onClick = cancelConnection, modifier = Modifier.testTag("cancel-connection")) {
-                        Text(stringResource(if (failure == null) R.string.cancel else R.string.return_library))
+                    else -> {
+                        ConnectionBadge(ConnectionGlyph.Monitor)
+                        Text(computer.displayName, style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                        ConnectionProgress(stage, attempt.reconnecting)
+                        CancelButton(R.string.cancel, cancelConnection)
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ConnectionFailure(
+    model: ConnectionModel,
+    attempt: ConnectionModel.Attempt,
+    stage: Stage,
+    failure: Failure,
+    cancelConnection: () -> Unit,
+) {
+    val computer = attempt.computer
+    val title = if (stage == Stage.LIVE) R.string.disconnected_title else R.string.failure_title
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ConnectionBadge(ConnectionGlyph.Error, dimension = 52.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                computer.displayName,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                stringResource(title),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+    Text(
+        stringResource(failure.message()), Modifier.testTag("connection-error")
+            .semantics { liveRegion = LiveRegionMode.Assertive },
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.error,
+        textAlign = TextAlign.Center,
+    )
+    val sshFailure = attempt.sshFailure
+    if (sshFailure != null) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ) {
+            Text(
+                sshFailure,
+                Modifier.fillMaxWidth().padding(12.dp).testTag("ssh-error")
+                    .semantics { liveRegion = LiveRegionMode.Assertive },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (computer.tunnelEnabled) {
+            TonalCapsule(
+                onClick = { attempt.retryWithoutTunnel() },
+                modifier = Modifier.fillMaxWidth().testTag("retry-without-tunnel"),
+            ) { Text(stringResource(R.string.ssh_retry_without_tunnel), style = MaterialTheme.typography.labelLarge) }
+        }
+    }
+    if (failure in listOf(
+            Failure.NETWORK,
+            Failure.TIMEOUT,
+            Failure.AUTHENTICATION,
+            Failure.OVERLOAD,
+            Failure.CONNECTION_LOST_AFTER_STALL,
+        ) && (computer.network == null || failure == Failure.AUTHENTICATION)) {
+        PrimaryCapsule(
+            onClick = { model.stop(); model.connect(computer) },
+            modifier = Modifier.fillMaxWidth().testTag("retry-connection"),
+        ) { Text(stringResource(R.string.retry), style = MaterialTheme.typography.labelLarge) }
+    }
+    CancelButton(R.string.return_library, cancelConnection)
+}
+
+@Composable
+private fun ConnectionProgress(stage: Stage, reconnecting: Boolean) {
+    if (reconnecting) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Text(
+                stringResource(R.string.reconnecting),
+                Modifier.testTag("connection-status").semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    val (current, status) = when (stage) {
+        Stage.CONNECTING -> 0 to R.string.connecting
+        Stage.VERIFYING -> 1 to R.string.verifying
+        Stage.WAITING_PERMISSION -> 1 to R.string.permission_wait
+        Stage.ENCRYPTING -> 2 to R.string.encrypting
+        Stage.PREPARING -> 3 to R.string.preparing
+        Stage.STARTING_MEDIA -> 3 to R.string.starting_media
+        Stage.LIVE -> 3 to R.string.reconnecting
+    }
+    ConnectionSteps(current)
+    Text(
+        stringResource(status),
+        Modifier.testTag("connection-status").semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+    )
+}
+
+@Composable
+private fun ConnectionSteps(current: Int) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val steps = listOf(
+            R.string.conn_step_connect,
+            R.string.conn_step_verify,
+            R.string.conn_step_encrypt,
+            R.string.conn_step_prepare,
+        )
+        steps.forEachIndexed { index, step ->
+            val done = index < current
+            val active = index == current
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.size(22.dp).clip(CircleShape).background(
+                        if (done) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    ).then(
+                        if (done) Modifier else Modifier.border(
+                            1.5.dp,
+                            if (active) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline,
+                            CircleShape,
+                        ),
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (done) {
+                        Icon(Icons.Default.Check, null, tint = OnProminent, modifier = Modifier.size(14.dp))
+                    } else if (active) {
+                        CircularProgressIndicator(
+                            Modifier.size(14.dp), strokeWidth = 1.8.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Text(
+                    stringResource(step),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (done || active) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CancelButton(label: Int, onClick: () -> Unit) {
+    QuietCapsule(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().testTag("cancel-connection"),
+    ) { Text(stringResource(label), style = MaterialTheme.typography.labelLarge) }
 }
 
 /** The independent SSH file login can ask while the desktop stays live; it covers the desktop. */
@@ -279,17 +432,82 @@ private fun FileLoginDialog(attempt: ConnectionModel.Attempt, prompt: Prompt, on
             dismissOnClickOutside = false,
         ),
     ) {
-        Surface(Modifier.fillMaxSize()) {
-            Box(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
-                Column(Modifier.widthIn(max = 400.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(attempt.computer.displayName, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-                    PromptContent(attempt, prompt)
-                    TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel-connection")) {
-                        Text(stringResource(R.string.cancel))
-                    }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            ConnectionCardFrame {
+                ConnectionBadge(ConnectionGlyph.Security)
+                Text(attempt.computer.displayName, style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                PromptContent(attempt, prompt)
+                CancelButton(R.string.cancel, onCancel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionCardFrame(content: @Composable ColumnScope.() -> Unit) {
+    val dark = isDarkColors()
+    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val minHeight = maxHeight
+            Box(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .heightIn(min = minHeight).padding(horizontal = 16.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                LuiginetteCard(
+                    Modifier.widthIn(max = 440.dp).fillMaxWidth(),
+                    shape = CardShapeLarge,
+                    elevation = if (dark) 0.dp else 8.dp,
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        content = content,
+                    )
                 }
             }
+        }
+    }
+}
+
+private enum class ConnectionGlyph { Monitor, Security, Error }
+
+@Composable
+private fun ConnectionBadge(glyph: ConnectionGlyph, dimension: androidx.compose.ui.unit.Dp = 68.dp) {
+    val container = when (glyph) {
+        ConnectionGlyph.Error -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val ink = when (glyph) {
+        ConnectionGlyph.Error -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val small = dimension <= 56.dp
+    Box(
+        Modifier.size(dimension).clip(RoundedCornerShape(if (small) 17.dp else 22.dp)).background(container),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (glyph) {
+            ConnectionGlyph.Monitor -> Canvas(Modifier.size(if (small) 26.dp else 36.dp, if (small) 22.dp else 30.dp)) {
+                val stroke = Stroke(2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val w = size.width
+                val h = size.height
+                drawRoundRect(
+                    ink,
+                    Offset(w * 0.06f, h * 0.08f),
+                    Size(w * 0.88f, h * 0.62f),
+                    CornerRadius(h * 0.10f),
+                    style = stroke,
+                )
+                drawLine(ink, Offset(w * 0.5f, h * 0.70f), Offset(w * 0.5f, h * 0.88f), 2.2.dp.toPx(), StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.30f, h * 0.90f), Offset(w * 0.70f, h * 0.90f), 2.2.dp.toPx(), StrokeCap.Round)
+            }
+            ConnectionGlyph.Security -> Icon(Icons.Default.Lock, null, tint = ink,
+                modifier = Modifier.size(if (small) 24.dp else 30.dp))
+            ConnectionGlyph.Error -> Icon(Icons.Default.Warning, null, tint = ink,
+                modifier = Modifier.size(if (small) 24.dp else 30.dp))
         }
     }
 }
@@ -317,13 +535,13 @@ private fun SelectPrompt(attempt: ConnectionModel.Attempt, request: Prompt.Selec
         )
     }
     for (choice in request.choices) {
-        OutlinedButton(onClick = { attempt.select(request, choice) },
+        TonalCapsule(onClick = { attempt.select(request, choice) },
             modifier = Modifier.fillMaxWidth().testTag("session-${choice.name.lowercase()}")) {
             Text(stringResource(when (choice) {
                 Choice.ASK -> R.string.session_ask
                 Choice.CONSOLE -> R.string.session_console
                 Choice.OWN -> R.string.session_own
-            }))
+            }), style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -365,39 +583,45 @@ private fun HostKeyPrompt(attempt: ConnectionModel.Attempt, request: Prompt.Host
     }
     if (changed) {
         // The safe choice comes first so it never needs scrolling to reach.
-        Button(onClick = { attempt.acceptHostKey(request, false) },
+        PrimaryCapsule(onClick = { attempt.acceptHostKey(request, false) },
             modifier = Modifier.fillMaxWidth().testTag("hostkey-reject")) {
-            Text(stringResource(R.string.ssh_hostkey_cancel_connection))
+            Text(stringResource(R.string.ssh_hostkey_cancel_connection), style = MaterialTheme.typography.labelLarge)
         }
-        OutlinedButton(onClick = { attempt.acceptHostKey(request, true, remember = true) },
+        QuietCapsule(onClick = { attempt.acceptHostKey(request, true, remember = true) },
             modifier = Modifier.fillMaxWidth().testTag("hostkey-trust")) {
-            Text(stringResource(R.string.ssh_hostkey_connect_anyway))
+            Text(stringResource(R.string.ssh_hostkey_connect_anyway), style = MaterialTheme.typography.labelLarge)
         }
     } else {
-        Button(onClick = { attempt.acceptHostKey(request, true, remember = true) },
+        PrimaryCapsule(onClick = { attempt.acceptHostKey(request, true, remember = true) },
             modifier = Modifier.fillMaxWidth().testTag("hostkey-trust")) {
-            Text(stringResource(R.string.ssh_hostkey_trust_remember))
+            Text(stringResource(R.string.ssh_hostkey_trust_remember), style = MaterialTheme.typography.labelLarge)
         }
-        OutlinedButton(onClick = { attempt.acceptHostKey(request, true, remember = false) },
+        QuietCapsule(onClick = { attempt.acceptHostKey(request, true, remember = false) },
             modifier = Modifier.fillMaxWidth().testTag("hostkey-once")) {
-            Text(stringResource(R.string.ssh_hostkey_trust_once))
+            Text(stringResource(R.string.ssh_hostkey_trust_once), style = MaterialTheme.typography.labelLarge)
         }
-        OutlinedButton(onClick = { attempt.acceptHostKey(request, false) },
+        QuietCapsule(onClick = { attempt.acceptHostKey(request, false) },
             modifier = Modifier.fillMaxWidth().testTag("hostkey-reject")) {
-            Text(stringResource(R.string.ssh_reject))
+            Text(stringResource(R.string.ssh_reject), style = MaterialTheme.typography.labelLarge)
         }
     }
 }
 
 @Composable
 private fun Fingerprint(value: String, tag: String) {
-    Text(
-        value,
-        style = MaterialTheme.typography.bodyMedium,
-        fontFamily = FontFamily.Monospace,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.testTag(tag),
-    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = insetColor(),
+    ) {
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp).testTag(tag),
+        )
+    }
 }
 
 @Composable
@@ -410,7 +634,7 @@ private fun KeyPassphrasePrompt(attempt: ConnectionModel.Attempt, request: Promp
         value = ""
         attempt.submitKeyPassphrase(request, entered)
     }
-    Text(stringResource(R.string.ssh_key_passphrase_title), style = MaterialTheme.typography.titleMedium)
+    Text(stringResource(R.string.ssh_key_passphrase_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
     Text(
         stringResource(R.string.ssh_key_passphrase_instruction, request.keyName),
         style = MaterialTheme.typography.bodyMedium,
@@ -438,13 +662,13 @@ private fun KeyPassphrasePrompt(attempt: ConnectionModel.Attempt, request: Promp
         keyboardActions = KeyboardActions(onDone = { submit() }),
         singleLine = true,
     )
-    Button(onClick = ::submit, enabled = value.isNotEmpty(),
+    PrimaryCapsule(onClick = ::submit, enabled = value.isNotEmpty(),
         modifier = Modifier.fillMaxWidth().testTag("passphrase-submit")) {
-        Text(stringResource(R.string.ssh_key_passphrase_submit))
+        Text(stringResource(R.string.ssh_key_passphrase_submit), style = MaterialTheme.typography.labelLarge)
     }
-    OutlinedButton(onClick = { attempt.submitKeyPassphrase(request, null) },
+    QuietCapsule(onClick = { attempt.submitKeyPassphrase(request, null) },
         modifier = Modifier.fillMaxWidth().testTag("passphrase-cancel")) {
-        Text(stringResource(R.string.ssh_key_passphrase_cancel))
+        Text(stringResource(R.string.ssh_key_passphrase_cancel), style = MaterialTheme.typography.labelLarge)
     }
 }
 
@@ -480,11 +704,11 @@ private fun KeyboardInteractive(attempt: ConnectionModel.Attempt, request: Promp
             singleLine = true,
         )
     }
-    Button(
+    PrimaryCapsule(
         onClick = { attempt.submitKeyboardInteractive(request, answers) },
         enabled = answers.none { it.isEmpty() },
         modifier = Modifier.fillMaxWidth().testTag("kbd-submit"),
-    ) { Text(stringResource(R.string.ssh_interactive_submit)) }
+    ) { Text(stringResource(R.string.ssh_interactive_submit), style = MaterialTheme.typography.labelLarge) }
 }
 
 @Composable
@@ -571,12 +795,12 @@ private fun Credentials(attempt: ConnectionModel.Attempt, request: Prompt.Creden
             modifier = Modifier.testTag("prompt-error").semantics { liveRegion = LiveRegionMode.Assertive },
         )
     }
-    Button(onClick = ::submit, enabled = valid, modifier = Modifier.fillMaxWidth().testTag("login-submit")) {
-        Text(stringResource(R.string.login_action))
+    PrimaryCapsule(onClick = ::submit, enabled = valid, modifier = Modifier.fillMaxWidth().testTag("login-submit")) {
+        Text(stringResource(R.string.login_action), style = MaterialTheme.typography.labelLarge)
     }
     if (request.biometricCipher != null) {
-        OutlinedButton(onClick = ::unlockBiometric, modifier = Modifier.fillMaxWidth().testTag("login-biometric")) {
-            Text(stringResource(R.string.login_unlock_biometric))
+        QuietCapsule(onClick = ::unlockBiometric, modifier = Modifier.fillMaxWidth().testTag("login-biometric")) {
+            Text(stringResource(R.string.login_unlock_biometric), style = MaterialTheme.typography.labelLarge)
         }
     }
 }

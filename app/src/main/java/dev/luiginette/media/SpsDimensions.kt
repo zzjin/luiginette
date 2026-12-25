@@ -90,6 +90,176 @@ internal object H264Sps {
         return PictureDimensions(width, height, codedWidth, codedHeight)
     }
 
+    /**
+     * Rewrites an H.264 SPS NAL unit so its VUI declares `bitstream_restriction_flag = 1` and
+     * `max_num_reorder_frames = 0`.
+     *
+     * Apple's High Performance H.264 encoder emits High Profile without B-frames, but leaves VUI
+     * `bitstream_restriction` unset. Several Android C2 hardware decoders allocate a multi-frame
+     * DPB reorder queue unless `max_num_reorder_frames = 0` is explicit in the SPS, which traps
+     * single-frame desktop updates (such as typing on a static screen) inside the decoder for
+     * 0.5–1.0 s until later frames push them out. Returns [nal] unchanged if the SPS is truncated
+     * or uses syntax outside the standard H.264 VUI layout.
+     */
+    fun withZeroReorderLatency(nal: ByteArray): ByteArray {
+        if (nal.isEmpty() || (nal[0].toInt() and 0x1f) != 7) return nal
+        val rbsp = RbspReader.createPayload(nal, startByte = 1) ?: return nal
+        val profileIdc = rbsp.u(8) ?: return nal
+        rbsp.u(8) ?: return nal // constraint flags + reserved
+        rbsp.u(8) ?: return nal // level_idc
+        rbsp.ue() ?: return nal // seq_parameter_set_id
+
+        if (profileIdc in HIGH_PROFILES) {
+            val chromaFormatIdc = rbsp.ue() ?: return nal
+            if (chromaFormatIdc !in 0..3) return nal
+            if (chromaFormatIdc == 3) rbsp.u(1) ?: return nal
+            rbsp.ue() ?: return nal
+            rbsp.ue() ?: return nal
+            rbsp.u(1) ?: return nal
+            val scalingMatrixPresent = rbsp.u(1) ?: return nal
+            if (scalingMatrixPresent == 1) {
+                val lists = if (chromaFormatIdc != 3) 8 else 12
+                for (i in 0 until lists) {
+                    val present = rbsp.u(1) ?: return nal
+                    if (present == 1 && !skipScalingList(rbsp, if (i < 6) 16 else 64)) return nal
+                }
+            }
+        }
+
+        rbsp.ue() ?: return nal // log2_max_frame_num_minus4
+        when (rbsp.ue() ?: return nal) { // pic_order_cnt_type
+            0 -> rbsp.ue() ?: return nal
+            1 -> {
+                rbsp.u(1) ?: return nal
+                rbsp.se() ?: return nal
+                rbsp.se() ?: return nal
+                val cycle = rbsp.ue() ?: return nal
+                if (cycle > 255) return nal
+                repeat(cycle) { rbsp.se() ?: return nal }
+            }
+            2 -> Unit
+            else -> return nal
+        }
+        val maxNumRefFrames = rbsp.ue() ?: return nal
+        rbsp.u(1) ?: return nal // gaps_in_frame_num_value_allowed_flag
+        rbsp.ue() ?: return nal // pic_width_in_mbs_minus1
+        rbsp.ue() ?: return nal // pic_height_in_map_units_minus1
+        val frameMbsOnly = rbsp.u(1) ?: return nal
+        if (frameMbsOnly == 0) rbsp.u(1) ?: return nal
+        rbsp.u(1) ?: return nal // direct_8x8_inference_flag
+        val cropping = rbsp.u(1) ?: return nal
+        if (cropping == 1) {
+            repeat(4) { rbsp.ue() ?: return nal }
+        }
+
+        val beforeVuiBit = rbsp.bitPosition
+        val vuiPresent = rbsp.u(1) ?: return nal
+        val minDecBuffering = maxOf(1, maxNumRefFrames)
+        val out = RbspWriter()
+
+        if (vuiPresent == 0) {
+            out.copyFrom(rbsp, 0, beforeVuiBit)
+            out.u(1, 1) // vui_parameters_present_flag = 1
+            out.u(0, 8) // aspect_ratio, overscan, video_signal, chroma_loc, timing, nal_hrd, vcl_hrd, pic_struct = 0
+            out.u(1, 1) // bitstream_restriction_flag = 1
+            out.writeBitstreamRestriction(
+                motionVectorsOverPicBoundaries = 1,
+                maxBytesPerPicDenom = 0,
+                maxBitsPerMbDenom = 0,
+                log2MaxMvLengthHorizontal = 16,
+                log2MaxMvLengthVertical = 16,
+                maxNumReorderFrames = 0,
+                maxDecFrameBuffering = minDecBuffering,
+            )
+            return out.toNal(nal[0])
+        }
+
+        // Preserve existing VUI fields (aspect ratio, colour/range, timing, HRD, pic_struct).
+        val aspectRatioPresent = rbsp.u(1) ?: return nal
+        if (aspectRatioPresent == 1) {
+            val aspectRatioIdc = rbsp.u(8) ?: return nal
+            if (aspectRatioIdc == 255) {
+                rbsp.u(16) ?: return nal
+                rbsp.u(16) ?: return nal
+            }
+        }
+        val overscanPresent = rbsp.u(1) ?: return nal
+        if (overscanPresent == 1) rbsp.u(1) ?: return nal
+        val videoSignalPresent = rbsp.u(1) ?: return nal
+        if (videoSignalPresent == 1) {
+            rbsp.u(3) ?: return nal // video_format
+            rbsp.u(1) ?: return nal // video_full_range_flag
+            val colourPresent = rbsp.u(1) ?: return nal
+            if (colourPresent == 1) {
+                rbsp.u(8) ?: return nal
+                rbsp.u(8) ?: return nal
+                rbsp.u(8) ?: return nal
+            }
+        }
+        val chromaLocPresent = rbsp.u(1) ?: return nal
+        if (chromaLocPresent == 1) {
+            rbsp.ue() ?: return nal
+            rbsp.ue() ?: return nal
+        }
+        val timingPresent = rbsp.u(1) ?: return nal
+        if (timingPresent == 1) {
+            rbsp.skipBits(65) || return nal // num_units_in_tick (32) + time_scale (32) + fixed_frame_rate (1)
+        }
+        val nalHrdPresent = rbsp.u(1) ?: return nal
+        if (nalHrdPresent == 1 && !skipHrdParameters(rbsp)) return nal
+        val vclHrdPresent = rbsp.u(1) ?: return nal
+        if (vclHrdPresent == 1 && !skipHrdParameters(rbsp)) return nal
+        if (nalHrdPresent == 1 || vclHrdPresent == 1) rbsp.u(1) ?: return nal // low_delay_hrd_flag
+        rbsp.u(1) ?: return nal // pic_struct_present_flag
+
+        val beforeRestrictionBit = rbsp.bitPosition
+        val restrictionPresent = rbsp.u(1) ?: return nal
+        out.copyFrom(rbsp, 0, beforeRestrictionBit)
+        out.u(1, 1) // bitstream_restriction_flag = 1
+        if (restrictionPresent == 0) {
+            out.writeBitstreamRestriction(
+                motionVectorsOverPicBoundaries = 1,
+                maxBytesPerPicDenom = 0,
+                maxBitsPerMbDenom = 0,
+                log2MaxMvLengthHorizontal = 16,
+                log2MaxMvLengthVertical = 16,
+                maxNumReorderFrames = 0,
+                maxDecFrameBuffering = minDecBuffering,
+            )
+        } else {
+            val mvOverPic = rbsp.u(1) ?: return nal
+            val maxBytesDenom = rbsp.ue() ?: return nal
+            val maxBitsDenom = rbsp.ue() ?: return nal
+            val log2MvH = rbsp.ue() ?: return nal
+            val log2MvV = rbsp.ue() ?: return nal
+            val existingReorder = rbsp.ue() ?: return nal
+            val existingBuffering = rbsp.ue() ?: return nal
+            if (existingReorder == 0 && existingBuffering >= minDecBuffering) return nal
+            out.writeBitstreamRestriction(
+                motionVectorsOverPicBoundaries = mvOverPic,
+                maxBytesPerPicDenom = maxBytesDenom,
+                maxBitsPerMbDenom = maxBitsDenom,
+                log2MaxMvLengthHorizontal = log2MvH,
+                log2MaxMvLengthVertical = log2MvV,
+                maxNumReorderFrames = 0,
+                maxDecFrameBuffering = maxOf(minDecBuffering, existingBuffering),
+            )
+        }
+        return out.toNal(nal[0])
+    }
+
+    private fun skipHrdParameters(rbsp: RbspReader): Boolean {
+        val cpbCntMinus1 = rbsp.ue() ?: return false
+        if (cpbCntMinus1 > 31) return false
+        if (!rbsp.skipBits(8)) return false // bit_rate_scale (4) + cpb_size_scale (4)
+        repeat(cpbCntMinus1 + 1) {
+            rbsp.ue() ?: return false // bit_rate_value_minus1
+            rbsp.ue() ?: return false // cpb_size_value_minus1
+            rbsp.u(1) ?: return false // cbr_flag
+        }
+        return rbsp.skipBits(20) // 4 × u(5) delay/offset lengths
+    }
+
     private fun skipScalingList(rbsp: RbspReader, size: Int): Boolean {
         var lastScale = 8
         var nextScale = 8
@@ -161,9 +331,15 @@ internal object HevcSps {
 }
 
 /** Reads RBSP bits from one NAL unit, dropping emulation-prevention bytes and the NAL header. */
-private class RbspReader private constructor(private val bytes: ByteArray) {
+private class RbspReader private constructor(
+    private val bytes: ByteArray,
+    private val bitCount: Int = bytes.size * 8,
+) {
     private var bit = 0
-    private val bitCount: Int = bytes.size * 8
+
+    val bitPosition: Int get() = bit
+
+    fun bitAt(index: Int): Int = (bytes[index ushr 3].toInt() ushr (7 - (index and 7))) and 1
 
     fun u(count: Int): Int? {
         if (count !in 0..31) return null
@@ -202,7 +378,7 @@ private class RbspReader private constructor(private val bytes: ByteArray) {
     }
 
     companion object {
-        fun create(nal: ByteArray, startByte: Int): RbspReader? {
+        private fun unescape(nal: ByteArray, startByte: Int): ByteArray? {
             if (startByte !in 0..nal.size) return null
             val payload = ByteArray(nal.size - startByte)
             var length = 0
@@ -216,7 +392,89 @@ private class RbspReader private constructor(private val bytes: ByteArray) {
                 payload[length++] = value.toByte()
                 zeros = if (value == 0) zeros + 1 else 0
             }
-            return RbspReader(if (length == payload.size) payload else payload.copyOf(length))
+            return if (length == payload.size) payload else payload.copyOf(length)
         }
+
+        fun create(nal: ByteArray, startByte: Int): RbspReader? {
+            val rbsp = unescape(nal, startByte) ?: return null
+            return RbspReader(rbsp)
+        }
+
+        /** Stops strictly before `rbsp_stop_one_bit` so trailing padding is never misread as syntax. */
+        fun createPayload(nal: ByteArray, startByte: Int): RbspReader? {
+            val rbsp = unescape(nal, startByte) ?: return null
+            var lastNonZero = rbsp.size - 1
+            while (lastNonZero >= 0 && rbsp[lastNonZero].toInt() == 0) lastNonZero--
+            if (lastNonZero < 0) return null
+            val trailingZeros = Integer.numberOfTrailingZeros(rbsp[lastNonZero].toInt() and 0xff)
+            val payloadBits = lastNonZero * 8 + (7 - trailingZeros)
+            return RbspReader(rbsp, payloadBits)
+        }
+    }
+}
+
+private class RbspWriter {
+    private val bytes = ArrayList<Byte>(64)
+    private var current = 0
+    private var bits = 0
+
+    fun u(value: Int, count: Int) {
+        for (i in count - 1 downTo 0) {
+            current = (current shl 1) or ((value ushr i) and 1)
+            if (++bits == 8) {
+                bytes += current.toByte()
+                current = 0
+                bits = 0
+            }
+        }
+    }
+
+    fun ue(value: Int) {
+        require(value >= 0)
+        val code = value + 1
+        val length = 32 - Integer.numberOfLeadingZeros(code)
+        repeat(length - 1) { u(0, 1) }
+        u(code, length)
+    }
+
+    fun copyFrom(reader: RbspReader, startBit: Int, endBit: Int) {
+        for (index in startBit until endBit) u(reader.bitAt(index), 1)
+    }
+
+    fun writeBitstreamRestriction(
+        motionVectorsOverPicBoundaries: Int,
+        maxBytesPerPicDenom: Int,
+        maxBitsPerMbDenom: Int,
+        log2MaxMvLengthHorizontal: Int,
+        log2MaxMvLengthVertical: Int,
+        maxNumReorderFrames: Int,
+        maxDecFrameBuffering: Int,
+    ) {
+        u(motionVectorsOverPicBoundaries, 1)
+        ue(maxBytesPerPicDenom)
+        ue(maxBitsPerMbDenom)
+        ue(log2MaxMvLengthHorizontal)
+        ue(log2MaxMvLengthVertical)
+        ue(maxNumReorderFrames)
+        ue(maxDecFrameBuffering)
+    }
+
+    fun toNal(header: Byte): ByteArray {
+        // rbsp_trailing_bits: stop bit '1' followed by zero alignment bits.
+        u(1, 1)
+        while (bits != 0) u(0, 1)
+        val out = ArrayList<Byte>(bytes.size + 8)
+        out += header
+        var zeros = 0
+        for (byte in bytes) {
+            val value = byte.toInt() and 0xff
+            if (zeros >= 2 && value <= 3) {
+                out += 3
+                zeros = 0
+            }
+            out += byte
+            zeros = if (value == 0) zeros + 1 else 0
+        }
+        return out.toByteArray()
     }
 }

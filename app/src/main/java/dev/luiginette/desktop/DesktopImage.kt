@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.createBitmap
+import dev.luiginette.display.Bounds
 import dev.luiginette.display.CursorState
 import dev.luiginette.interaction.Viewport
 import kotlinx.coroutines.Dispatchers
@@ -52,15 +53,27 @@ class DesktopImage {
         remoteCursor.value = CursorUpdate(state, if (moved) previous.moves + 1 else previous.moves, bitmap)
     }
 
-    /** Copies a tightly packed frame before returning the array to its producer. */
+    /** Copies a tightly packed frame (or only its [dirty] bounds) before returning the array to its producer. */
     @Synchronized
-    fun update(width: Int, height: Int, pixels: IntArray) {
+    fun update(width: Int, height: Int, pixels: IntArray, dirty: Bounds? = null) {
         require(width > 0 && height > 0 && width.toLong() * height == pixels.size.toLong())
         val dimensions = IntSize(width, height)
-        if (size.value != dimensions) {
-            frame = createBitmap(width, height)
+        val bitmap = frame
+        if (size.value != dimensions || bitmap == null) {
+            val created = createBitmap(width, height)
+            created.setPixels(pixels, 0, width, 0, 0, width, height)
+            frame = created
+        } else if (dirty != null) {
+            val left = dirty.left.coerceIn(0, width)
+            val top = dirty.top.coerceIn(0, height)
+            val right = dirty.right.coerceIn(left, width)
+            val bottom = dirty.bottom.coerceIn(top, height)
+            if (right > left && bottom > top) {
+                bitmap.setPixels(pixels, top * width + left, width, left, top, right - left, bottom - top)
+            }
+        } else {
+            bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
         }
-        frame?.setPixels(pixels, 0, width, 0, 0, width, height)
         size.value = dimensions
         revision.value++
     }

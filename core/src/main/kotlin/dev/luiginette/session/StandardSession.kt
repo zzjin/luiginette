@@ -192,6 +192,10 @@ class StandardSession(
     private var displayChangeHoldUntilNanos = 0L
     private val heldInput = ArrayDeque<Event>()
     private var pendingPointerMove: Event.Pointer? = null
+    private var inFlightInputs = 0
+    private var lastSubmittedButtons = 0
+    private var restingPointer: Event.Pointer? = null
+    private var restingMovedAtNanos = 0L
     private var pointerNudgeJob: Job? = null
     private var sessionScope: kotlinx.coroutines.CoroutineScope? = null
     private var layoutGeneration = 0L
@@ -263,6 +267,9 @@ class StandardSession(
             synchronized(this@StandardSession) {
                 heldInput.clear()
                 pendingPointerMove = null
+                inFlightInputs = 0
+                lastSubmittedButtons = 0
+                restingPointer = null
             }
             highPerformance?.close()
             highPerformance = null
@@ -433,10 +440,40 @@ class StandardSession(
         }
         val writer = launch {
             try {
-                val output = connection.getOutputStream()
+                val output = connection.getOutputStream().buffered(64 * 1024)
                 val send: (ByteArray) -> Unit = { bytes -> session.records.write(output, bytes) }
                 val events = MacEvents(session.input, send)
-                for (item in outgoing) {
+                fun dispatchInput(event: Event, itemEpoch: Long) {
+                    if (itemEpoch != epoch || stopping) return
+                    when (event) {
+                        is Event.Key -> events.key(event.symbol, event.down)
+                        is Event.Pointer -> events.pointer(event)
+                        is Event.Scroll -> events.scroll(event)
+                        is Event.Touch -> events.touch(event)
+                        is Event.Gesture -> events.gesture(event)
+                        is Event.Text -> events.text(event.value) { itemEpoch == epoch && !stopping }
+                        is Event.Fetch -> {
+                            val timeoutJob = launch(start = CoroutineStart.LAZY) {
+                                delay(10_000)
+                                if (clipboardRequests.remove(event.token) != null) observer.clipboardContent(null)
+                            }
+                            clipboardRequests[event.token] = timeoutJob
+                            send(MacClipboard.fetch(event.token))
+                            timeoutJob.start()
+                        }
+                        is Event.Clipboard -> {
+                            val message = MacClipboard.send(event.value)
+                            if (itemEpoch == epoch && !stopping) send(message)
+                        }
+                        is Event.FileDrag -> {
+                            if (itemEpoch != epoch || stopping) return
+                            events.pointer(Event.Pointer(event.x, event.y, 0))
+                            send(dev.luiginette.transfer.DragPasteboard.filesMessage(event.token, event.names))
+                            events.pointer(Event.Pointer(event.x, event.y, 1))
+                        }
+                    }
+                }
+                fun handleItem(item: Outgoing): Boolean {
                     when (item) {
                         is Outgoing.Message -> send(item.bytes)
                         is Outgoing.File -> {
@@ -444,6 +481,7 @@ class StandardSession(
                                 item.sent.completeExceptionally(IOException())
                             } else try {
                                 send(item.data)
+                                output.flush()
                                 item.sent.complete(Unit)
                             } catch (error: Exception) {
                                 item.sent.completeExceptionally(IOException())
@@ -451,46 +489,35 @@ class StandardSession(
                             }
                         }
                         is Outgoing.Input -> {
-                            if (item.epoch != epoch || stopping) continue
-                            when (val event = item.event) {
-                                is Event.Key -> events.key(event.symbol, event.down)
-                                is Event.Pointer -> events.pointer(event)
-                                is Event.Scroll -> events.scroll(event)
-                                is Event.Touch -> events.touch(event)
-                                is Event.Gesture -> events.gesture(event)
-                                is Event.Text -> events.text(event.value) { item.epoch == epoch && !stopping }
-                                is Event.Fetch -> {
-                                    val timeoutJob = launch(start = CoroutineStart.LAZY) {
-                                        delay(10_000)
-                                        if (clipboardRequests.remove(event.token) != null) observer.clipboardContent(null)
-                                    }
-                                    clipboardRequests[event.token] = timeoutJob
-                                    send(MacClipboard.fetch(event.token))
-                                    timeoutJob.start()
-                                }
-                                is Event.Clipboard -> {
-                                    val message = MacClipboard.send(event.value)
-                                    if (item.epoch == epoch && !stopping) send(message)
-                                }
-                                is Event.FileDrag -> {
-                                    if (item.epoch != epoch || stopping) continue
-                                    events.pointer(Event.Pointer(event.x, event.y, 0))
-                                    send(dev.luiginette.transfer.DragPasteboard.filesMessage(event.token, event.names))
-                                    events.pointer(Event.Pointer(event.x, event.y, 1))
+                            try {
+                                dispatchInput(item.event, item.epoch)
+                            } finally {
+                                synchronized(this@StandardSession) {
+                                    if (inFlightInputs > 0) inFlightInputs--
                                 }
                             }
                         }
                         Outgoing.Release -> events.release()
                         Outgoing.Stop -> {
                             events.release()
-                            break
+                            output.flush()
+                            return false
                         }
                     }
-                    // Drain the newest coalesced pointer move if the channel had backed up.
+                    return true
+                }
+                loop@ for (first in outgoing) {
+                    if (!handleItem(first)) break@loop
+                    // Batch-drain immediately queued items so multi-key strokes and bursts share one socket flush.
+                    while (true) {
+                        val next = outgoing.tryReceive().getOrNull() ?: break
+                        if (!handleItem(next)) break@loop
+                    }
                     val coalesced = synchronized(this@StandardSession) {
                         if (stopping) null else pendingPointerMove.also { pendingPointerMove = null }
                     }
                     if (coalesced != null) events.pointer(coalesced)
+                    output.flush()
                 }
             } finally {
                 clipboardRequests.values.forEach { it.cancel() }
@@ -700,7 +727,10 @@ class StandardSession(
         if (stopping || !visible || state.value.readOnly || isInputHeldLocked()) return
         while (heldInput.isNotEmpty()) {
             val event = heldInput.removeFirst()
+            if (event is Event.Pointer) lastSubmittedButtons = event.mask
+            inFlightInputs++
             if (outgoing.trySend(Outgoing.Input(event, epoch)).isFailure) {
+                inFlightInputs--
                 abort(Failure.OVERLOAD)
                 return
             }
@@ -715,18 +745,38 @@ class StandardSession(
                 if (heldInput.size < 256) heldInput.addLast(event)
                 return
             }
+            val pureMove = event is Event.Pointer && event.mask == 0 && lastSubmittedButtons == 0
+            if (!pureMove) {
+                restingPointer = null
+                // A waiting coalesced move goes out ahead of presses, releases, keys, scrolls and gestures.
+                val waitingMove = pendingPointerMove
+                if (waitingMove != null) {
+                    pendingPointerMove = null
+                    inFlightInputs++
+                    if (outgoing.trySend(Outgoing.Input(waitingMove, epoch)).isFailure) {
+                        inFlightInputs--
+                    }
+                }
+            }
+            if (event is Event.Pointer) {
+                lastSubmittedButtons = event.mask
+            }
+            if (pureMove && inFlightInputs >= COALESCE_IN_FLIGHT_LIMIT) {
+                // Coalesce unpressed pointer moves while the writer is busy so stale moves never pile up ahead of keys.
+                pendingPointerMove = event
+                armPointerNudgeLocked(event)
+                return
+            }
+            inFlightInputs++
             if (outgoing.trySend(Outgoing.Input(event, epoch)).isFailure) {
+                inFlightInputs--
                 if (event is Event.Pointer && event.mask == 0) {
-                    // Coalesce unpressed pointer moves instead of failing the session on a temporary backlog.
                     pendingPointerMove = event
                 } else {
                     abort(Failure.OVERLOAD)
                 }
-            } else if (event is Event.Pointer && event.mask == 0) {
-                schedulePointerNudgeLocked(event)
-            } else if (event is Event.Pointer && event.mask != 0) {
-                pointerNudgeJob?.cancel()
-                pointerNudgeJob = null
+            } else if (pureMove) {
+                armPointerNudgeLocked(event)
             }
         } else if (visible && current.stage == Stage.LIVE && !current.readOnly && isInputHeldLocked()) {
             // Match Swift: hold input made during login settling or display changes and replay it in order.
@@ -734,25 +784,80 @@ class StandardSession(
         }
     }
 
-    private fun schedulePointerNudgeLocked(last: Event.Pointer) {
+    private fun computeNudgeTarget(last: Event.Pointer): Event.Pointer? {
+        val layout = display.layout ?: return null
+        val screen = layout.screens.firstOrNull {
+            last.x in it.pixels.left until it.pixels.right && last.y in it.pixels.top until it.pixels.bottom
+        }
+        val step = maxOf(1, kotlin.math.round(screen?.density ?: 1.0).toInt())
+        val left = screen?.pixels?.left ?: 0
+        val right = screen?.pixels?.right ?: layout.width
+        val top = screen?.pixels?.top ?: 0
+        val bottom = screen?.pixels?.bottom ?: layout.height
+        if (right - left > 2 && last.x in (left + 1) until (right - 1)) {
+            when {
+                last.x + step < right - 1 -> return Event.Pointer(last.x + step, last.y, 0)
+                last.x - step > left -> return Event.Pointer(last.x - step, last.y, 0)
+            }
+        }
+        if (bottom - top > 2 && last.y in (top + 1) until (bottom - 1)) {
+            when {
+                last.y + step < bottom - 1 -> return Event.Pointer(last.x, last.y + step, 0)
+                last.y - step > top -> return Event.Pointer(last.x, last.y - step, 0)
+            }
+        }
+        return null
+    }
+
+    /** Single reusable resting-pointer nudge worker, mirroring Swift ARDSessionCore.schedulePointerNudge. */
+    private fun armPointerNudgeLocked(last: Event.Pointer) {
         val delayMs = timing.pointerNudgeDelayMs
         if (delayMs <= 0L) return
         val scope = sessionScope ?: return
-        val layout = display.layout ?: return
-        val nudgeX = when {
-            last.x + 1 in 1 until (layout.width - 1) -> last.x + 1
-            last.x - 1 in 1 until (layout.width - 1) -> last.x - 1
-            else -> return
+        if (computeNudgeTarget(last) == null) {
+            restingPointer = null
+            return
         }
-        pointerNudgeJob?.cancel()
-        val capturedEpoch = epoch
+        restingPointer = last
+        restingMovedAtNanos = System.nanoTime()
+        if (pointerNudgeJob?.isActive == true) return
+        val delayNanos = delayMs * 1_000_000L
         pointerNudgeJob = scope.launch {
-            delay(delayMs)
-            synchronized(this@StandardSession) {
-                if (stopping || !visible || epoch != capturedEpoch || state.value.readOnly || isInputHeldLocked()) return@synchronized
-                val nudge = Event.Pointer(nudgeX, last.y, 0)
-                outgoing.trySend(Outgoing.Input(nudge, capturedEpoch))
-                outgoing.trySend(Outgoing.Input(last, capturedEpoch))
+            while (true) {
+                val waitMs = synchronized(this@StandardSession) {
+                    val rest = restingPointer
+                    if (rest == null || stopping || !visible || state.value.readOnly) {
+                        restingPointer = null
+                        pointerNudgeJob = null
+                        return@launch
+                    }
+                    val remainingNanos = (restingMovedAtNanos + delayNanos) - System.nanoTime()
+                    when {
+                        remainingNanos > 0L -> (remainingNanos + 999_999L) / 1_000_000L
+                        pendingPointerMove != null || inFlightInputs >= COALESCE_IN_FLIGHT_LIMIT -> delayMs
+                        else -> {
+                            restingPointer = null
+                            pointerNudgeJob = null
+                            if (!isInputHeldLocked() && lastSubmittedButtons == 0) {
+                                val nudge = computeNudgeTarget(rest)
+                                if (nudge != null) {
+                                    val capturedEpoch = epoch
+                                    inFlightInputs++
+                                    if (outgoing.trySend(Outgoing.Input(nudge, capturedEpoch)).isFailure) {
+                                        inFlightInputs--
+                                    } else {
+                                        inFlightInputs++
+                                        if (outgoing.trySend(Outgoing.Input(rest, capturedEpoch)).isFailure) {
+                                            inFlightInputs--
+                                        }
+                                    }
+                                }
+                            }
+                            return@launch
+                        }
+                    }
+                }
+                delay(waitMs.coerceAtLeast(1L))
             }
         }
     }
@@ -1204,10 +1309,12 @@ class StandardSession(
     /** Losing focus invalidates queued input, then releases only keys/buttons already transmitted. */
     @Synchronized fun releaseInput() {
         epoch++
+        restingPointer = null
         pointerNudgeJob?.cancel()
         pointerNudgeJob = null
         heldInput.clear()
         pendingPointerMove = null
+        lastSubmittedButtons = 0
         clipboardRequests.values.forEach { it.cancel() }
         clipboardRequests.clear()
         enqueue(Outgoing.Release)
@@ -1230,10 +1337,12 @@ class StandardSession(
         if (stopping) return
         stopping = true
         epoch++
+        restingPointer = null
         pointerNudgeJob?.cancel()
         pointerNudgeJob = null
         heldInput.clear()
         pendingPointerMove = null
+        lastSubmittedButtons = 0
         refreshInput()
         if (state.value.stage != Stage.LIVE || outgoing.trySend(Outgoing.Stop).isFailure) closeSocket()
     }
@@ -1245,5 +1354,9 @@ class StandardSession(
 
     private fun closeSocket() {
         try { socket?.close() } catch (_: IOException) { /* The connection is terminal. */ }
+    }
+
+    private companion object {
+        const val COALESCE_IN_FLIGHT_LIMIT = 4
     }
 }

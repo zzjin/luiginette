@@ -16,7 +16,9 @@ object HevcCapability {
         runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.toList() }
             .getOrDefault(emptyList()).mapNotNull { info ->
                 try {
-                    if (info.isEncoder || info.supportedTypes.none { it.equals(mime, true) }) return@mapNotNull null
+                    if (info.isEncoder || !info.isHardwareAccelerated || info.isSoftwareOnly ||
+                        info.supportedTypes.none { it.equals(mime, true) }
+                    ) return@mapNotNull null
                     val caps = info.getCapabilitiesForType(mime)
                     Decoder(info.name, caps.profileLevels.map { it.profile }.toSet())
                 } catch (_: RuntimeException) {

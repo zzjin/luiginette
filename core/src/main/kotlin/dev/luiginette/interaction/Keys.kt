@@ -55,19 +55,21 @@ enum class Auxiliary(val keysym: Int?) {
 
 enum class Latch { Off, Once, Locked }
 
-/** Multiplexes the auxiliary row and a physical keyboard without releasing a still-held modifier. */
+/** Multiplexes the auxiliary row, on-screen key caps and a physical keyboard without releasing a still-held modifier. */
 class Keyboard(private val send: (Int, Boolean) -> Unit, private val text: (String) -> Unit) {
     private val latches = mutableMapOf<Auxiliary, Latch>()
     private val physical = mutableMapOf<Int, Int>()
+    private val onScreen = mutableMapOf<Int, Int>()
 
     fun state(key: Auxiliary) = latches[key] ?: Latch.Off
     private fun latched(keysym: Int) = latches.keys.any { it.keysym == keysym }
+    private fun heldElsewhere(keysym: Int) = keysym in physical.values || keysym in onScreen.values
 
     fun tap(key: Auxiliary) {
         when (state(key)) {
             Latch.Off -> {
                 latches[key] = Latch.Once
-                key.keysym?.let { if (it !in physical.values) send(it, true) }
+                key.keysym?.let { if (!heldElsewhere(it)) send(it, true) }
             }
             Latch.Once -> latches[key] = Latch.Locked
             Latch.Locked -> release(key)
@@ -76,7 +78,7 @@ class Keyboard(private val send: (Int, Boolean) -> Unit, private val text: (Stri
 
     private fun release(key: Auxiliary) {
         latches.remove(key)
-        key.keysym?.let { if (it !in physical.values) send(it, false) }
+        key.keysym?.let { if (!heldElsewhere(it)) send(it, false) }
     }
 
     fun consumeOnce() {
@@ -95,6 +97,31 @@ class Keyboard(private val send: (Int, Boolean) -> Unit, private val text: (Stri
         consumeOnce()
     }
 
+    /** Immediate finger-down on an on-screen key cap; remembers the sent symbol until release. */
+    fun onScreenDown(id: Int, symbol: Int) {
+        if (id in onScreen) return
+        val key = translate(symbol)
+        val alreadyDown = latched(key) || heldElsewhere(key)
+        onScreen[id] = key
+        if (!alreadyDown) send(key, true)
+    }
+
+    /** Client-driven auto-repeat while an on-screen key stays held (Mac servers do not repeat held keys). */
+    fun onScreenRepeat(id: Int): Boolean {
+        val key = onScreen[id] ?: return false
+        if (key in Keys.Shift..Keys.Command + 1 || key == Keys.CapsLock) return false
+        send(key, true)
+        return true
+    }
+
+    /** Matching finger-up or cancellation for [onScreenDown]. */
+    fun onScreenUp(id: Int): Boolean {
+        val key = onScreen.remove(id) ?: return false
+        if (!latched(key) && !heldElsewhere(key)) send(key, false)
+        if (key !in Keys.Shift..Keys.Command + 1) consumeOnce()
+        return true
+    }
+
     /** Only explicit commits enter this path, never the pinyin pre-edit. */
     fun commit(value: String) {
         if (value.isEmpty()) return
@@ -108,13 +135,16 @@ class Keyboard(private val send: (Int, Boolean) -> Unit, private val text: (Stri
 
     /** Remember the exact down symbol even if Shift or the layout changes before key up. */
     fun down(code: Int, symbol: Int) {
-        val key = physical.getOrPut(code) { translate(symbol) }
-        if (!latched(key)) send(key, true)
+        val existing = physical[code]
+        val key = existing ?: translate(symbol)
+        val alreadyDown = existing == null && (latched(key) || heldElsewhere(key))
+        physical[code] = key
+        if (!latched(key) && !alreadyDown) send(key, true)
     }
 
     fun up(code: Int): Boolean {
         val key = physical.remove(code) ?: return false
-        if (!latched(key) && key !in physical.values) send(key, false)
+        if (!latched(key) && !heldElsewhere(key)) send(key, false)
         if (key !in Keys.Shift..Keys.Command + 1) consumeOnce()
         return true
     }
@@ -123,5 +153,12 @@ class Keyboard(private val send: (Int, Boolean) -> Unit, private val text: (Stri
     fun reset() {
         latches.clear()
         physical.clear()
+        onScreen.clear()
+    }
+
+    companion object {
+        /** macOS defaults: InitialKeyRepeat = 15 ticks (225 ms), KeyRepeat = 2 ticks (30 ms). */
+        const val REPEAT_DELAY_MS = 225L
+        const val REPEAT_INTERVAL_MS = 30L
     }
 }

@@ -24,6 +24,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import dev.luiginette.AppDialog
+import dev.luiginette.CardShapeLarge
+import dev.luiginette.cardColor
+import dev.luiginette.insetColor
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -328,9 +331,8 @@ private fun KeyListDialog(
 private fun SshRow(keyTag: String, deleteTag: String, onDelete: () -> Unit, content: @Composable RowScope.() -> Unit) {
     Surface(
         Modifier.fillMaxWidth().testTag(keyTag),
-        shape = RoundedCornerShape(12.dp),
-        color = Color.Transparent,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(14.dp),
+        color = insetColor(),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp).heightIn(min = 52.dp),
@@ -407,7 +409,9 @@ private fun NewKeyDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onBack() },
-        title = { Text(stringResource(R.string.ssh_new_key)) },
+        shape = CardShapeLarge,
+        containerColor = cardColor(),
+        title = { Text(stringResource(R.string.ssh_new_key), style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (message != null) {
@@ -533,7 +537,9 @@ private fun ImportKeyDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onBack() },
-        title = { Text(stringResource(R.string.ssh_key_paste_title)) },
+        shape = CardShapeLarge,
+        containerColor = cardColor(),
+        title = { Text(stringResource(R.string.ssh_key_paste_title), style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (message != null) {

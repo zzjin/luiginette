@@ -107,8 +107,164 @@ class VideoDecoderTest {
         assertEquals(PictureDimensions(2520, 1680), HevcSps.dimensions(sps))
     }
 
+    @Test fun h264SpsRewriterInjectsZeroReorderWhenVuiIsAbsent() {
+        val original = h264SpsWithVui(width = 2520, height = 1680, maxRefFrames = 3, includeVui = false)
+        val rewritten = H264Sps.withZeroReorderLatency(original)
+        assertFalse(original.contentEquals(rewritten))
+        assertEquals(
+            PictureDimensions(2520, 1680, codedWidth = 2528, codedHeight = 1680),
+            H264Sps.dimensions(rewritten),
+        )
+        assertEquals(0 to 3, parseVuiReorderAndBuffering(rewritten))
+        // Idempotent when already zero-reorder.
+        assertArrayEquals(rewritten, H264Sps.withZeroReorderLatency(rewritten))
+    }
+
+    @Test fun h264SpsRewriterPreservesExistingVuiAndOverridesNonZeroReorderFrames() {
+        val original = h264SpsWithVui(
+            width = 1920,
+            height = 1080,
+            maxRefFrames = 2,
+            includeVui = true,
+            reorderFrames = 2,
+            decBuffering = 4,
+        )
+        assertEquals(2 to 4, parseVuiReorderAndBuffering(original))
+        val rewritten = H264Sps.withZeroReorderLatency(original)
+        assertEquals(
+            PictureDimensions(1920, 1080, codedWidth = 1920, codedHeight = 1088),
+            H264Sps.dimensions(rewritten),
+        )
+        assertEquals(0 to 4, parseVuiReorderAndBuffering(rewritten))
+    }
+
     private fun hex(value: String): ByteArray =
         value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    private fun h264SpsWithVui(
+        width: Int,
+        height: Int,
+        maxRefFrames: Int,
+        includeVui: Boolean,
+        reorderFrames: Int? = null,
+        decBuffering: Int = maxRefFrames,
+    ): ByteArray {
+        val mbsWidth = (width + 15) / 16
+        val mbsHeight = (height + 15) / 16
+        val cropRight = (mbsWidth * 16 - width) / 2
+        val cropBottom = (mbsHeight * 16 - height) / 2
+        val w = BitWriter()
+        w.u(100, 8) // High profile
+        w.u(0, 8)
+        w.u(40, 8)
+        w.ue(0)
+        w.ue(1) // chroma 4:2:0
+        w.ue(0)
+        w.ue(0)
+        w.u(0, 1)
+        w.u(0, 1)
+        w.ue(0) // log2_max_frame_num_minus4
+        w.ue(0) // pic_order_cnt_type
+        w.ue(4) // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(maxRefFrames)
+        w.u(0, 1)
+        w.ue(mbsWidth - 1)
+        w.ue(mbsHeight - 1)
+        w.u(1, 1)
+        w.u(1, 1)
+        if (cropRight != 0 || cropBottom != 0) {
+            w.u(1, 1); w.ue(0); w.ue(cropRight); w.ue(0); w.ue(cropBottom)
+        } else {
+            w.u(0, 1)
+        }
+        if (!includeVui) {
+            w.u(0, 1) // vui_parameters_present_flag = 0
+        } else {
+            w.u(1, 1) // vui_parameters_present_flag = 1
+            w.u(1, 1); w.u(1, 8) // aspect_ratio_idc = 1
+            w.u(0, 1) // overscan = 0
+            w.u(1, 1); w.u(5, 3); w.u(1, 1); w.u(1, 1); w.u(1, 8); w.u(1, 8); w.u(1, 8) // colour info
+            w.u(0, 1) // chroma_loc = 0
+            w.u(1, 1); w.u(1, 32); w.u(120, 32); w.u(0, 1) // timing_info
+            w.u(0, 1) // nal_hrd = 0
+            w.u(0, 1) // vcl_hrd = 0
+            w.u(0, 1) // pic_struct = 0
+            if (reorderFrames == null) {
+                w.u(0, 1)
+            } else {
+                w.u(1, 1) // bitstream_restriction_flag = 1
+                w.u(1, 1)
+                w.ue(0)
+                w.ue(0)
+                w.ue(11)
+                w.ue(11)
+                w.ue(reorderFrames)
+                w.ue(decBuffering)
+            }
+        }
+        return byteArrayOf(0x67) + escape(w.finishRbsp())
+    }
+
+    private fun parseVuiReorderAndBuffering(nal: ByteArray): Pair<Int, Int> {
+        val unescaped = ArrayList<Int>(nal.size)
+        var zeros = 0
+        for (i in 1 until nal.size) {
+            val b = nal[i].toInt() and 0xff
+            if (zeros >= 2 && b == 3) {
+                zeros = 0
+                continue
+            }
+            unescaped += b
+            zeros = if (b == 0) zeros + 1 else 0
+        }
+        var bit = 0
+        fun u(n: Int): Int {
+            var v = 0
+            repeat(n) {
+                v = (v shl 1) or ((unescaped[bit ushr 3] ushr (7 - (bit and 7))) and 1)
+                bit++
+            }
+            return v
+        }
+        fun ue(): Int {
+            var z = 0
+            while (u(1) == 0) z++
+            return if (z == 0) 0 else ((1 shl z) - 1) + u(z)
+        }
+        val profile = u(8); u(8); u(8); ue()
+        if (profile == 100) {
+            val chroma = ue()
+            if (chroma == 3) u(1)
+            ue(); ue(); u(1)
+            assertEquals(0, u(1))
+        }
+        ue()
+        assertEquals(0, ue())
+        ue()
+        ue() // max_num_ref_frames
+        u(1); ue(); ue()
+        val frameMbsOnly = u(1)
+        if (frameMbsOnly == 0) u(1)
+        u(1)
+        if (u(1) == 1) repeat(4) { ue() }
+        assertEquals(1, u(1)) // vui_parameters_present_flag
+        if (u(1) == 1) {
+            if (u(8) == 255) u(32)
+        }
+        if (u(1) == 1) u(1)
+        if (u(1) == 1) {
+            u(4)
+            if (u(1) == 1) u(24)
+        }
+        if (u(1) == 1) { ue(); ue() }
+        if (u(1) == 1) { u(32); u(32); u(1) }
+        assertEquals(0, u(1))
+        assertEquals(0, u(1))
+        u(1) // pic_struct
+        assertEquals(1, u(1)) // bitstream_restriction_flag
+        u(1); ue(); ue(); ue(); ue()
+        return ue() to ue()
+    }
 
     private fun h264Sps(width: Int, height: Int, highProfile: Boolean = true): ByteArray {
         val mbsWidth = (width + 15) / 16

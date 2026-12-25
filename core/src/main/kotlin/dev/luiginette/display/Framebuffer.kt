@@ -19,6 +19,7 @@ data class DesktopFrame(
     val height: Int,
     val pixels: IntArray,
     val generation: Long = 0,
+    val dirty: Bounds? = null,
 )
 
 /** The pixel budget is checked on the combined desktop, not separately for each display. */
@@ -33,6 +34,7 @@ internal class Framebuffer : AutoCloseable {
     private var missing = BitSet()
     private var frame = DesktopFrame(0, 0, IntArray(0))
     private var dirty = false
+    private var dirtyBounds: Bounds? = null
     private var adaptive: AdaptiveTiles? = null
 
     fun resize(layout: DesktopLayout) {
@@ -45,6 +47,7 @@ internal class Framebuffer : AutoCloseable {
         frame = DesktopFrame(layout.width, layout.height, pixels, generation)
         adaptive?.resize(layout.width, layout.height)
         dirty = false
+        dirtyBounds = Bounds(0, 0, layout.width, layout.height)
 
         // The Mac may split the initial picture across updates. Overlapping strips must not
         // count twice and gaps between displays may never have a corresponding rectangle.
@@ -74,13 +77,31 @@ internal class Framebuffer : AutoCloseable {
             val start = row * frame.width + region.left
             missing.clear(start, start + region.width)
         }
-        dirty = true
+        markDirty(region)
     }
 
     fun takeFrame(): DesktopFrame? {
         if (!dirty || !missing.isEmpty) return null
+        val changed = dirtyBounds
         dirty = false
-        return frame
+        dirtyBounds = null
+        return frame.copy(dirty = changed)
+    }
+
+    private fun markDirty(region: Bounds) {
+        if (region.empty) return
+        dirty = true
+        val existing = dirtyBounds
+        dirtyBounds = if (existing == null) {
+            region
+        } else {
+            Bounds(
+                left = minOf(existing.left, region.left),
+                top = minOf(existing.top, region.top),
+                right = maxOf(existing.right, region.right),
+                bottom = maxOf(existing.bottom, region.bottom),
+            )
+        }
     }
 
     /** Consumes a rectangle in small blocks, without a rectangle-sized compressed or raw copy. */
@@ -116,7 +137,7 @@ internal class Framebuffer : AutoCloseable {
             remaining -= count
         }
         if (compressedLength != null) inflate(input, pending, 0)
-        if (!region.empty) dirty = true
+        markDirty(region)
     }
 
     /** A zero count drains the sync flush and probes for even one excess pixel byte. */
@@ -165,6 +186,8 @@ internal class Framebuffer : AutoCloseable {
         block.fill(0)
         frame.pixels.fill(0)
         frame = DesktopFrame(0, 0, IntArray(0))
+        dirty = false
+        dirtyBounds = null
         missing = BitSet()
     }
 

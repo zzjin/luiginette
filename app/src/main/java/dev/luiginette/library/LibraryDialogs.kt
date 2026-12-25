@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +45,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.luiginette.AppDialog
+import dev.luiginette.CardShapeLarge
+import dev.luiginette.HairlineDivider
+import dev.luiginette.LuiginetteCard
+import dev.luiginette.ProminentFill
 import dev.luiginette.R
+import dev.luiginette.SectionLabel
+import dev.luiginette.StatusCapsule
+import dev.luiginette.cardColor
+import dev.luiginette.insetColor
+import dev.luiginette.luiginetteSwitchColors
+import dev.luiginette.trackColor
 
 @Composable
 internal fun LibraryDialogs(model: LibraryModel) {
@@ -55,7 +66,9 @@ internal fun LibraryDialogs(model: LibraryModel) {
         null -> if (model.checking) {
             AlertDialog(
                 onDismissRequest = model::cancelLookup,
-                title = { Text(stringResource(R.string.lib_resolving)) },
+                shape = CardShapeLarge,
+                containerColor = cardColor(),
+                title = { Text(stringResource(R.string.lib_resolving), style = MaterialTheme.typography.titleLarge) },
                 text = { LinearProgressIndicator() },
                 confirmButton = {
                     TextButton(onClick = model::cancelLookup, modifier = Modifier.testTag("cancel-lookup")) {
@@ -94,7 +107,9 @@ internal fun LibraryDialogs(model: LibraryModel) {
         ) { model.pick() }
         is Prompt.Choose -> AlertDialog(
             onDismissRequest = dismiss,
-            title = { Text(stringResource(R.string.lib_choose)) },
+            shape = CardShapeLarge,
+            containerColor = cardColor(),
+            title = { Text(stringResource(R.string.lib_choose), style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     for (service in prompt.services) {
@@ -151,23 +166,32 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
                     SettingsSwitch(stringResource(R.string.settings_natural_scrolling), prefs.naturalScrolling, "natural-scrolling") { value ->
                         model.preferences.update { it.copy(naturalScrolling = value) }
                     }
+                    HairlineDivider()
                     SettingsSwitch(stringResource(R.string.settings_relative_default), prefs.relativeByDefault, "relative-default") { value ->
                         model.preferences.update { it.copy(relativeByDefault = value) }
                     }
-                    Text(stringResource(R.string.settings_pointer_speed), style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Slider(
-                            value = prefs.pointerSpeed,
-                            onValueChange = { value -> model.preferences.update { it.copy(pointerSpeed = value) } },
-                            valueRange = 0.25f..3f, steps = 10,
-                            modifier = Modifier.weight(1f).testTag("pointer-speed"),
+                    HairlineDivider()
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.settings_pointer_speed), Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge)
+                        StatusCapsule(
+                            text = "${(prefs.pointerSpeed * 100).toInt()}%",
+                            container = insetColor(),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("pointer-speed-value"),
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Text("${(prefs.pointerSpeed * 100).toInt()}%",
-                            Modifier.widthIn(min = 48.dp).testTag("pointer-speed-value"),
-                            style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.End)
                     }
+                    Slider(
+                        value = prefs.pointerSpeed,
+                        onValueChange = { value -> model.preferences.update { it.copy(pointerSpeed = value) } },
+                        valueRange = 0.25f..3f, steps = 10,
+                        colors = SliderDefaults.colors(
+                            thumbColor = ProminentFill,
+                            activeTrackColor = ProminentFill,
+                            inactiveTrackColor = trackColor(),
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("pointer-speed"),
+                    )
                 }
             }
             val audio: @Composable () -> Unit = {
@@ -180,11 +204,11 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
             val scroll = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             if (wide) {
                 Row(scroll, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { clipboard(); audio() }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { touch() }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) { clipboard(); audio() }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) { touch() }
                 }
             } else {
-                Column(scroll.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(scroll.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     clipboard(); touch(); audio()
                 }
             }
@@ -198,17 +222,19 @@ internal fun SettingsCard(
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    Surface(
-        Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                trailing?.invoke()
-            }
-            content()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionLabel(title, Modifier.weight(1f))
+            trailing?.invoke()
+        }
+        LuiginetteCard(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) { content() }
         }
     }
 }
@@ -216,12 +242,12 @@ internal fun SettingsCard(
 @Composable
 private fun SettingsSwitch(title: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag)
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
             .selectable(checked, role = Role.Switch, onClick = { onChange(!checked) }),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, colors = luiginetteSwitchColors())
     }
 }
 
@@ -229,8 +255,12 @@ private fun SettingsSwitch(title: String, checked: Boolean, tag: String, onChang
 private fun Notice(title: Int, message: Int, dismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(stringResource(title)) },
-        text = { Text(stringResource(message), Modifier.verticalScroll(rememberScrollState())) },
+        shape = CardShapeLarge,
+        containerColor = cardColor(),
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        title = { Text(stringResource(title), style = MaterialTheme.typography.titleLarge) },
+        text = { Text(stringResource(message), Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
             TextButton(onClick = dismiss, modifier = Modifier.testTag("library-notice-close")) {
                 Text(stringResource(R.string.lib_close))
@@ -250,8 +280,14 @@ private fun Question(
 ) {
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(title, Modifier.verticalScroll(rememberScrollState())) },
-        text = if (message == null) null else ({ Text(message, Modifier.verticalScroll(rememberScrollState())) }),
+        shape = CardShapeLarge,
+        containerColor = cardColor(),
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        title = { Text(title, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.titleLarge) },
+        text = if (message == null) null else ({
+            Text(message, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium)
+        }),
         confirmButton = {
             TextButton(onClick = confirm, modifier = Modifier.testTag("library-confirm")) {
                 Text(stringResource(action), color = if (destructive) MaterialTheme.colorScheme.error

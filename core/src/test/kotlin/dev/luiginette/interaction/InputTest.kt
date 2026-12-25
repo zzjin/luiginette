@@ -168,4 +168,53 @@ class InputTest {
         assertEquals(listOf(0xffff to true, 0xffff to false, 65 to true, 65 to true, 65 to false), keys)
         assertEquals(listOf("你好👋"), text)
     }
+
+    @Test fun subPixelMotionEmitsEachWireCoordinateOnce() {
+        pointer.configure(layout, true, true)
+        pointer.zoom(Zoom.Actual)
+        pointer.pointerSpeed = 0.25f
+        pointer.begin(Point(100f, 100f), 0)
+        // Cross the 4 px trackpad move slop once: step = 4 * 0.25 = +1.0 -> (401, 200).
+        pointer.move(Point(104f, 100f), 10)
+        // Two 1 px moves add +0.25 each (401.25, 401.5) -> same integer wire pixel 401, no duplicate packet.
+        pointer.move(Point(105f, 100f), 20)
+        pointer.move(Point(106f, 100f), 30)
+        // Crossing to 402.0 emits once more.
+        pointer.move(Point(108f, 100f), 40)
+        pointer.end(50)
+        assertEquals(listOf(Triple(401, 200, 0), Triple(402, 200, 0)), events)
+    }
+
+    @Test fun trackpadAccelerationScalesFromOneToThreeTimesWithFingerSpeed() {
+        pointer.configure(layout, true, true)
+        pointer.zoom(Zoom.Actual)
+        pointer.pointerAcceleration = true
+        // Slow move: 10 dp in 100 ms = 100 dp/s (<= 150 dp/s) -> 1× gain (+10 px).
+        pointer.begin(Point(100f, 100f), 0)
+        pointer.move(Point(110f, 100f), 100)
+        assertEquals(Triple(410, 200, 0), events.last())
+        // Fast sweep: 30 dp in 20 ms = 1500 dp/s -> 3× gain (+90 px -> 500).
+        pointer.move(Point(140f, 100f), 120)
+        pointer.end(130)
+        assertEquals(Triple(500, 200, 0), events.last())
+    }
+
+    @Test fun onScreenKeyHoldRepeatsAndConsumesOneShotModifierOnRelease() {
+        val keys = mutableListOf<Pair<Int, Boolean>>()
+        val keyboard = Keyboard({ key, down -> keys.add(key to down) }, {})
+        keyboard.tap(Auxiliary.Command)
+        keyboard.onScreenDown(42, Keys.Backspace)
+        assertTrue(keyboard.onScreenRepeat(42))
+        assertTrue(keyboard.onScreenUp(42))
+        assertEquals(
+            listOf(
+                Keys.Command to true,
+                Keys.Backspace to true,
+                Keys.Backspace to true,
+                Keys.Backspace to false,
+                Keys.Command to false,
+            ),
+            keys,
+        )
+    }
 }

@@ -34,7 +34,7 @@ class HevcVideoDecoder(
         @Synchronized get() = generationValue
 
     @Synchronized
-    fun submit(picture: HevcPicture): VideoDecoderResult {
+    fun submit(picture: HevcPicture, inputTimeoutUs: Long = 0L): VideoDecoderResult {
         if (closed) return VideoDecoderResult.Closed(generationValue)
         if (!surface.isValid) return recover(VideoDecoderError.SurfaceUnavailable)
         if (!picture.isKeyframe && awaitingKeyframe) return VideoDecoderResult.WaitingForKeyframe(generationValue)
@@ -75,7 +75,7 @@ class HevcVideoDecoder(
         val sample = H264Bitstream.annexBSample(units)
         val timestampUs = output.uniqueTime(timestampClock.presentationTimeUs(picture.timestamp))
         try {
-            val index = active.dequeueInputBuffer(0)
+            val index = active.dequeueInputBuffer(inputTimeoutUs.coerceAtLeast(0L))
             if (index < 0) return VideoDecoderResult.InputUnavailable(generationValue)
             val input = active.getInputBuffer(index) ?: return recover(VideoDecoderError.CodecFailure("getInputBuffer"))
             if (sample.size > input.capacity()) {
@@ -111,36 +111,43 @@ class HevcVideoDecoder(
         releaseCodec()
         generationValue += 1
         for (name in HevcCapability.names(hdr)) {
-            var created: MediaCodec? = null
-            try {
-                // Configure the cropped display size Android codecs expect; the SPS conformance
-                // window may describe a padded coded size larger than the picture shown.
-                val format = MediaFormat.createVideoFormat(
-                    MediaFormat.MIMETYPE_VIDEO_HEVC, dimensions.width, dimensions.height,
-                )
-                format.setByteBuffer("csd-0", ByteBuffer.wrap(csd))
-                format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_ACCESS_UNIT_BYTES)
-                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                if (hdr) {
-                    // Main10HDR10 describes 4:2:0. Let the SPS select Main 4:4:4 10, not SDR.
-                    format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
-                    format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_ST2084)
-                    format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
-                } else {
-                    format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain444)
+            for (includeVendorHints in booleanArrayOf(true, false)) {
+                var created: MediaCodec? = null
+                try {
+                    // Configure the cropped display size Android codecs expect; the SPS conformance
+                    // window may describe a padded coded size larger than the picture shown.
+                    val format = MediaFormat.createVideoFormat(
+                        MediaFormat.MIMETYPE_VIDEO_HEVC, dimensions.width, dimensions.height,
+                    )
+                    format.setByteBuffer("csd-0", ByteBuffer.wrap(csd))
+                    format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_ACCESS_UNIT_BYTES)
+                    format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    if (includeVendorHints) {
+                        format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+                        applyVendorLowLatencyHints(format)
+                    }
+                    if (hdr) {
+                        // Main10HDR10 describes 4:2:0. Let the SPS select Main 4:4:4 10, not SDR.
+                        format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
+                        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_ST2084)
+                        format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
+                    } else {
+                        format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain444)
+                    }
+                    created = MediaCodec.createByCodecName(name)
+                    created.configure(format, surface, null, 0)
+                    created.start()
+                    output.start(created)
+                    codec = created
+                    configuredWidth = dimensions.width
+                    configuredHeight = dimensions.height
+                    configuredCsd = csd
+                    return true
+                } catch (_: Exception) {
+                    output.stop()
+                    created?.let(::releaseQuietly)
                 }
-                created = MediaCodec.createByCodecName(name)
-                created.configure(format, surface, null, 0)
-                created.start()
-                output.start(created)
-                codec = created
-                configuredWidth = dimensions.width
-                configuredHeight = dimensions.height
-                configuredCsd = csd
-                return true
-            } catch (_: Exception) {
-                output.stop()
-                created?.let(::releaseQuietly)
             }
         }
         configuredWidth = 0

@@ -36,8 +36,13 @@ class PointerInput(
     var naturalScrolling = false
     /** Trackpad speed multiplier from settings (1 = the reference default curve). */
     var pointerSpeed = 1f
+    /** Mac-style trackpad pointer acceleration (1× up to 150 dp/s, rising to 3× at 1500 dp/s). */
+    var pointerAcceleration = false
     private var writable = false
     private var buttons = 0
+    private var lastSentX = Int.MIN_VALUE
+    private var lastSentY = Int.MIN_VALUE
+    private var lastSentMask = -1
     private var ignoreMousePress = false
     private var lastClick: Click? = null
     private var wheelX = 0f
@@ -58,8 +63,8 @@ class PointerInput(
     private enum class Motion { Pending, Move, Drag, Pan, Scroll, Zoom, Rotate }
     private data class Stroke(
         val start: Point, val time: Long, val span: Float? = null,
-        var last: Point = start, var distance: Float? = span, var motion: Motion = Motion.Pending,
-        var lastVector: Point? = null, var rotation: Float = 0f,
+        var last: Point = start, var lastTime: Long = time, var distance: Float? = span,
+        var motion: Motion = Motion.Pending, var lastVector: Point? = null, var rotation: Float = 0f,
     )
     private var stroke: Stroke? = null
     val dragging get() = stroke?.motion == Motion.Drag && !trackpad
@@ -78,12 +83,14 @@ class PointerInput(
         if (keyboardAppeared || relative) view = view.reveal(cursor, 24 * dp)
         trackpad = relative
         writable = allowInput
+        resetLastSent()
     }
 
     /** Move the origin of the next relative gesture without sending input or disturbing a local drag. */
     fun remoteCursor(position: Pixel): Boolean {
         if (buttons != 0 || (writable && stroke != null) || view.layout.clamp(position) != position) return false
         cursor = position
+        resetLastSent()
         return true
     }
 
@@ -225,12 +232,20 @@ class PointerInput(
             }
         }
         val delta = at - s.last
+        val elapsedMs = (time - s.lastTime).coerceAtLeast(0L)
         s.last = at
+        s.lastTime = time
         when {
             s.motion == Motion.Pan -> view = view.pan(delta)
             !writable -> return
             trackpad -> {
-                val step = delta * (pointerSpeed / view.scale.coerceAtMost(1f))
+                val gain = if (pointerAcceleration && elapsedMs > 0L && dp > 0f) {
+                    val speedDpPerSec = (delta.length / dp) * 1000f / elapsedMs
+                    pointerSpeed * trackpadAcceleration(speedDpPerSec)
+                } else {
+                    pointerSpeed
+                }
+                val step = delta * (gain / view.scale.coerceAtMost(1f))
                 point(view.layout.clamp(Pixel(cursor.x + step.x, cursor.y + step.y)), buttons)
                 view = view.reveal(cursor, 24 * dp)
             }
@@ -421,12 +436,24 @@ class PointerInput(
         point(pending.pixel, 0)
     }
 
+    private fun resetLastSent() {
+        lastSentX = Int.MIN_VALUE
+        lastSentY = Int.MIN_VALUE
+        lastSentMask = -1
+    }
+
     private fun target(at: Point) = if (trackpad) cursor else view.pixel(at)
     private fun point(pixel: Pixel, mask: Int) {
         if (!writable) return
         cursor = pixel
         buttons = mask
-        send(pixel.x.toInt(), pixel.y.toInt(), mask)
+        val wireX = pixel.x.toInt()
+        val wireY = pixel.y.toInt()
+        if (wireX == lastSentX && wireY == lastSentY && mask == lastSentMask) return
+        lastSentX = wireX
+        lastSentY = wireY
+        lastSentMask = mask
+        send(wireX, wireY, mask)
     }
 
     private fun wheel(at: Pixel, horizontal: Float, vertical: Float) {
@@ -451,5 +478,11 @@ class PointerInput(
     private companion object {
         const val SCROLL_CONTINUOUS = 1 shl 1
         const val SCROLL_INVERTED = 1 shl 2
+
+        /** Matches Marionette GestureEngine.acceleration: 1× up to 150 dp/s, rising linearly to 3× at 1500 dp/s. */
+        fun trackpadAcceleration(speedDpPerSec: Float): Float {
+            if (!speedDpPerSec.isFinite()) return 1f
+            return 1f + 2f * ((speedDpPerSec - 150f) / 1350f).coerceIn(0f, 1f)
+        }
     }
 }
