@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,8 +84,11 @@ internal fun ControlStrip(
     actions: DesktopActions,
     readOnly: Boolean,
     enabled: Boolean,
+    name: String = "",
+    size: IntSize = IntSize.Zero,
     pickFolder: () -> Unit = {},
     pickFile: () -> Unit,
+    onSftpUpload: (String) -> Unit = {},
     onFullScreen: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -181,7 +185,7 @@ internal fun ControlStrip(
                                 ui.keyboard = false
                                 ui.panel = Panel.More
                             }) { Icon(Icons.Default.MoreVert, null) }
-                            MoreMenu(ui, input, actions, enabled, readOnly, slots, pickFile, pickFolder)
+                            MoreMenu(ui, input, actions, name, size, enabled, readOnly, pickFile, pickFolder, onSftpUpload)
                         }
                         if (ui.fullScreen) {
                             Tool("exit-full-screen", R.string.desk_exit_full, onClick = { onFullScreen(false) }) {

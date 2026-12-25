@@ -6,11 +6,13 @@ package dev.luiginette
 import android.app.Application
 import android.os.Looper
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -74,6 +76,19 @@ class LibraryTest {
         }
     }
 
+    private fun waitForEnabled(tag: String) {
+        app.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            app.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun closeMoreSheet() {
+        app.waitForIdle()
+        androidx.test.espresso.Espresso.pressBack()
+        waitUntilGone("session-details")
+    }
+
     @Config(sdk = [36, 37])
     @Test fun aSavedComputerCanOpenAndCloseAnEncryptedSession() {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
@@ -103,14 +118,20 @@ class LibraryTest {
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
             app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("more-clipboard").performClick()
             app.onNodeWithTag("open-files").performScrollTo().performClick()
             app.onNodeWithTag("sftp-sign-in").performScrollTo().assertIsEnabled()
-            app.onNodeWithTag("close-files").performClick()
-            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("more-back").performClick()
+            app.onNodeWithTag("more-back").performClick()
+            waitForEnabled("keyboard-shortcuts")
+            app.onNodeWithTag("keyboard-shortcuts").performClick()
+            app.onNodeWithTag("shortcut-system-spotlight")
+                .assertIsDisplayed()
+                .assertContentDescriptionContains("聚焦搜索", substring = true)
+            app.onNodeWithTag("more-back").performClick()
             app.onNodeWithTag("session-details").performScrollTo().performClick()
-            app.onNodeWithTag("close-session-details").performClick()
-            app.onNodeWithTag("more-menu").performClick()
-            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("more-back").performClick()
+            app.onNodeWithTag("disconnect").performClick()
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
             peer.get(5, TimeUnit.SECONDS)
@@ -157,10 +178,11 @@ class LibraryTest {
             app.onNodeWithTag("cancel-disconnect").performClick()
             waitForFullScreen(false)
 
-            // Opening and closing a dialog window must not change the default non-full-screen state.
+            // Opening and closing the More sheet must not change the default non-full-screen state.
             app.onNodeWithTag("more-menu").performClick()
             app.onNodeWithTag("session-details").performScrollTo().performClick()
-            app.onNodeWithTag("close-session-details").performClick()
+            app.onNodeWithTag("more-back").performClick()
+            closeMoreSheet()
             waitForFullScreen(false)
 
             // Entering full screen hides the toolbar and puts Exit Full Screen on the control strip.
@@ -175,12 +197,14 @@ class LibraryTest {
 
             app.onNodeWithTag("more-menu").performClick()
             app.onNodeWithTag("session-details").performScrollTo().performClick()
-            app.onNodeWithTag("close-session-details").performClick()
+            app.onNodeWithTag("more-back").performClick()
+            closeMoreSheet()
             waitForFullScreen(true)
             app.onNodeWithTag("exit-full-screen").assertIsDisplayed()
 
             // Zooming in full screen and then leaving it returns to the standard Fit view.
             app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("more-display").performClick()
             app.onNodeWithTag("actual-size").performScrollTo().performClick()
             waitUntilGone("actual-size")
             waitFor("scale-to-fit")
@@ -192,7 +216,7 @@ class LibraryTest {
             assertEquals(false, SessionPreferences.load(activeModel.getApplication()).fullScreen)
 
             app.onNodeWithTag("more-menu").performClick()
-            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("disconnect").performClick()
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
             peer.get(5, TimeUnit.SECONDS)
@@ -233,6 +257,7 @@ class LibraryTest {
             app.onAllNodesWithTag("actual-size").assertCountEquals(0)
             app.onAllNodesWithTag("scale-to-fit").assertCountEquals(0)
             app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("more-display").performClick()
             app.onNodeWithTag("scale-to-fit").performScrollTo().assertIsNotEnabled()
             app.onNodeWithTag("actual-size").performScrollTo().performClick()
             waitUntilGone("actual-size")
@@ -251,6 +276,7 @@ class LibraryTest {
 
             // Leaving Fit reveals the contextual Fit button; tapping it returns to Fit and hides it.
             app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("more-display").performClick()
             app.onNodeWithTag("actual-size").performScrollTo().performClick()
             waitUntilGone("actual-size")
             waitFor("scale-to-fit")
@@ -263,7 +289,7 @@ class LibraryTest {
             app.onAllNodesWithTag("scale-to-fit").assertCountEquals(0)
             app.mainClock.autoAdvance = true
             app.onNodeWithTag("more-menu").performClick()
-            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("disconnect").performClick()
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
             peer.get(5, TimeUnit.SECONDS)
@@ -310,7 +336,7 @@ class LibraryTest {
             app.onNodeWithTag("enter-full-screen").performClick()
             waitForFullScreen(true)
             app.onNodeWithTag("more-menu").performClick()
-            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("disconnect").performClick()
             waitFor("confirm-disconnect")
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
@@ -402,7 +428,13 @@ class LibraryTest {
             app.onAllNodesWithTag("starting-high-performance").assertCountEquals(0)
             app.onNodeWithTag("more-menu").performClick()
             app.onAllNodesWithTag("toggle-high-performance").assertCountEquals(0)
-            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("more-display").performClick()
+            app.onAllNodesWithTag("all-displays").assertCountEquals(0)
+            app.onAllNodesWithTag("display-0").assertCountEquals(0)
+            app.onAllNodesWithTag("display-1").assertCountEquals(0)
+            app.onNodeWithTag("more-back").performClick()
+            app.onNodeWithTag("more-input").assertIsDisplayed()
+            app.onNodeWithTag("disconnect").performClick()
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
             peer.get(10, TimeUnit.SECONDS)

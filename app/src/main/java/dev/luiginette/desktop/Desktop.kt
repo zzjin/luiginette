@@ -88,7 +88,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import android.view.WindowInsets as PlatformInsets
 
-internal enum class Panel { None, More, Details, Disconnect, Shortcuts, Files, Curtain }
+internal enum class Panel { None, More, Disconnect, Curtain }
 
 internal fun curtainUnavailableString(reason: dev.luiginette.session.Curtain.UnavailableReason): Int? = when (reason) {
     dev.luiginette.session.Curtain.UnavailableReason.NONE -> null
@@ -180,6 +180,10 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         val dir = sftpUploadDir
         sftpUploadDir = null
         if (dir != null && uris.isNotEmpty()) actions.sftpUpload(uris, dir)
+    }
+    val uploadSftp: (String) -> Unit = { dir ->
+        sftpUploadDir = dir
+        sftpPicker.launch(arrayOf("*/*"))
     }
     key(image, actions) {
         val input = remember { DesktopInput(actions, image.viewport) }
@@ -333,8 +337,11 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 actions,
                                 readOnly,
                                 enabled,
+                                name = name,
+                                size = size,
                                 pickFolder = { folderPicker.launch(null) },
                                 pickFile = { picker.launch(arrayOf("*/*")) },
+                                onSftpUpload = uploadSftp,
                                 onFullScreen = updateFullScreen,
                             )
                         }
@@ -348,10 +355,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                         onEnterFullScreen = { updateFullScreen(true) },
                     )
                 }
-                if (active) SessionDialogs(name, controls, size, viewing, actions, options) { dir ->
-                    sftpUploadDir = dir
-                    sftpPicker.launch(arrayOf("*/*"))
-                }
+                if (active) SessionDialogs(name, controls, actions)
             }
         }
     }
@@ -465,9 +469,7 @@ private fun RemoteDisplay(
 }
 
 @Composable
-private fun SessionDialogs(name: String, controls: Controls, size: IntSize, viewing: Boolean, actions: DesktopActions,
-                           options: dev.luiginette.session.SessionState,
-                           onSftpUpload: (String) -> Unit = {}) {
+private fun SessionDialogs(name: String, controls: Controls, actions: DesktopActions) {
     val close = { controls.panel = Panel.None }
     val dragFiles = actions.remoteDragFiles
     if (dragFiles != null) {
@@ -512,100 +514,6 @@ private fun SessionDialogs(name: String, controls: Controls, size: IntSize, view
                 TextButton(onClick = close, modifier = Modifier.testTag("cancel-disconnect")) { Text(stringResource(R.string.desk_cancel)) }
             },
         )
-        Panel.Details -> SafeAlertDialog(
-            onDismissRequest = close,
-            title = { Text(stringResource(R.string.desk_details)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(name, style = MaterialTheme.typography.titleMedium)
-                    Text(stringResource(
-                        when {
-                            !options.highPerformance -> R.string.desk_mode
-                            options.statistics?.videoCodec == "hevc" -> R.string.desk_mode_hp_hevc
-                            else -> R.string.desk_mode_hp
-                        },
-                    ))
-                    Text(stringResource(R.string.desk_encryption))
-                    val stats = options.statistics
-                    if (stats != null) {
-                        Text(stringResource(R.string.desk_stats, stats.framesPerSecond,
-                            stats.bitrateBitsPerSecond / 1_000_000.0, stats.packetLoss * 100.0))
-                        val codec = stats.videoCodec
-                        if (codec != null) Text(stringResource(R.string.desk_codec, codec.uppercase()))
-                    }
-                    val stats2 = options.secondStatistics
-                    if (stats2 != null) {
-                        Text(stringResource(R.string.desk_stats_leg, 2, stats2.framesPerSecond,
-                            stats2.bitrateBitsPerSecond / 1_000_000.0, stats2.packetLoss * 100.0))
-                    }
-                    val shownSize = if (options.highPerformance && options.mediaWidth > 0) {
-                        IntSize(options.mediaWidth, options.mediaHeight)
-                    } else size
-                    Text(stringResource(R.string.desk_screen_size, shownSize.width, shownSize.height))
-                    Text(stringResource(if (viewing) R.string.desk_read_only else R.string.desk_control))
-                    Text(stringResource(when (options.controlMode) {
-                        dev.luiginette.session.ControlMode.OBSERVE -> R.string.control_observe
-                        dev.luiginette.session.ControlMode.CONTROL -> R.string.control_control
-                        dev.luiginette.session.ControlMode.EXCLUSIVE -> R.string.control_exclusive
-                    }))
-                    Text(stringResource(when {
-                        !options.highPerformance -> R.string.desk_audio_standard
-                        !actions.audioEnabled() || actions.isAudioMuted() -> R.string.desk_audio_off
-                        else -> R.string.desk_audio_on
-                    }))
-                    if (options.curtain != null) {
-                        Text(stringResource(if (options.isCurtained) R.string.desk_curtain_on else R.string.desk_curtain_off))
-                        if (!options.canCurtain) {
-                            curtainUnavailableString(options.curtainUnavailable)?.let { Text(stringResource(it)) }
-                        }
-                    }
-                    if (options.secureInput) {
-                        Text(stringResource(R.string.desk_secure_input))
-                    }
-                    if (options.remoteDisplaysAsleep) {
-                        Text(stringResource(R.string.desk_displays_asleep))
-                    }
-                    options.mediaError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = close, modifier = Modifier.testTag("close-session-details")) { Text(stringResource(R.string.desk_done)) }
-            },
-        )
-        Panel.Shortcuts -> SafeAlertDialog(
-            onDismissRequest = close,
-            title = { Text(stringResource(R.string.shortcuts)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    val context = LocalContext.current
-                    for (category in dev.luiginette.interaction.ShortcutCatalog.categories) {
-                        val titleRes = when (category) {
-                            "system" -> R.string.shortcut_title_system
-                            "windows" -> R.string.shortcut_title_windows
-                            "editing" -> R.string.shortcut_title_editing
-                            else -> R.string.shortcut_title_screenshots
-                        }
-                        Text(stringResource(titleRes), style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
-                        for (shortcut in dev.luiginette.interaction.ShortcutCatalog.inCategory(category)) {
-                            val resName = "shortcut_" + shortcut.id.replace('.', '_')
-                            val resId = context.resources.getIdentifier(resName, "string", context.packageName)
-                            val title = if (resId != 0) stringResource(resId) else shortcut.id
-                            TextButton(
-                                onClick = { close(); actions.performShortcut(shortcut.id) },
-                                modifier = Modifier.fillMaxWidth().testTag("shortcut-" + shortcut.id.replace('.', '-')),
-                            ) {
-                                Text("$title  ${shortcut.symbols}", Modifier.fillMaxWidth())
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = close, modifier = Modifier.testTag("close-shortcuts")) { Text(stringResource(R.string.desk_done)) }
-            },
-        )
-        Panel.Files -> FilesDialog(actions, close, onSftpUpload)
         Panel.Curtain -> {
             val defaultNote = stringResource(R.string.curtain_note)
             var note by remember { mutableStateOf(defaultNote) }

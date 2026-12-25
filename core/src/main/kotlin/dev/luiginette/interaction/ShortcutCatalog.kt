@@ -27,7 +27,7 @@ object ShortcutCatalog {
 
     val all: List<Shortcut> = listOf(
         s("system.spotlight", "system", "⌘Space", CMD, 0x20),
-        s("system.appSwitcher", "system", "⌘Tab", CMD, Keys.Tab),
+        s("system.appSwitcher", "system", "⌘⇥", CMD, Keys.Tab),
         s("system.missionControl", "system", "⌃↑", CTRL, Keys.Up),
         s("system.appWindows", "system", "⌃↓", CTRL, Keys.Down),
         s("system.spaceLeft", "system", "⌃←", CTRL, Keys.Left),

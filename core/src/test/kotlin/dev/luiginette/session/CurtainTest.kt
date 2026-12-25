@@ -90,7 +90,23 @@ class CurtainTest {
             "screenshots.screen", "screenshots.selection", "screenshots.toolbar",
         )
         assertEquals(expected, ids)
+        val catalog = dev.luiginette.interaction.ShortcutCatalog
+        assertEquals(
+            mapOf(
+                "system.appSwitcher" to "⌘⇥",
+                "system.forceQuit" to "⌥⌘⎋",
+                "windows.cycle" to "⌘`",
+                "editing.redo" to "⇧⌘Z",
+                "screenshots.selection" to "⇧⌘4",
+            ),
+            catalog.all.filter { it.id in setOf(
+                "system.appSwitcher", "system.forceQuit", "windows.cycle", "editing.redo", "screenshots.selection",
+            ) }.associate { it.id to it.symbols },
+        )
+        assertEquals(listOf("system", "windows", "editing", "screenshots"), catalog.categories)
+        assertEquals(listOf(11, 9, 8, 3), catalog.categories.map { catalog.inCategory(it).size })
+        assertEquals(75L, catalog.HOLD_MS)
         // Every chord is a non-empty press of the key with its modifiers.
-        assertTrue(dev.luiginette.interaction.ShortcutCatalog.all.all { it.strokes.single().size >= 2 })
+        assertTrue(catalog.all.all { it.strokes.single().size > 1 })
     }
 }
