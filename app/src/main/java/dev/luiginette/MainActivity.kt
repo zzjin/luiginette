@@ -14,7 +14,6 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,14 +23,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -39,14 +36,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -92,7 +86,6 @@ import dev.luiginette.session.Choice
 import dev.luiginette.session.Failure
 import dev.luiginette.session.Login
 import dev.luiginette.session.Stage
-import dev.luiginette.desktop.SafeAlertDialog
 
 class MainActivity : ComponentActivity() {
     private val model: ConnectionModel by viewModels {
@@ -109,8 +102,7 @@ class MainActivity : ComponentActivity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
         setContent {
-            val colors = if (isSystemInDarkTheme()) luiginetteDarkColors() else luiginetteLightColors()
-            MaterialTheme(colorScheme = colors, typography = luiginetteTypography()) {
+            LuiginetteTheme {
                 val attempt = model.active
                 if (attempt == null) Library(model::connect)
                 else key(attempt) { Connection(model, attempt) }
@@ -182,15 +174,17 @@ private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt)
             if (!live) ConnectionScreen(model, attempt, state.stage, failure)
         }
         if (live) {
-            UploadDialog(attempt.transfer, state.inputReady) {
-                val picked = attempt.transfer.document
-                if (picked != null) {
-                    attempt.transfer.armDrag()
-                    attempt.beginDragMode(listOf(picked.name))
+            LuiginetteSessionTheme {
+                UploadDialog(attempt.transfer, state.inputReady) {
+                    val picked = attempt.transfer.document
+                    if (picked != null) {
+                        attempt.transfer.armDrag()
+                        attempt.beginDragMode(listOf(picked.name))
+                    }
                 }
-            }
-            if (prompt != null && prompt.fileLogin) {
-                FileLoginDialog(attempt, prompt, onCancel = attempt::cancelFileLogin)
+                if (prompt != null && prompt.fileLogin) {
+                    FileLoginDialog(attempt, prompt, onCancel = attempt::cancelFileLogin)
+                }
             }
         }
         return
@@ -294,9 +288,8 @@ private fun ConnectionFailure(
     )
     val sshFailure = attempt.sshFailure
     if (sshFailure != null) {
-        Surface(
+        InsetSurface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.errorContainer,
             contentColor = MaterialTheme.colorScheme.onErrorContainer,
         ) {
@@ -398,7 +391,7 @@ private fun ConnectionSteps(current: Int) {
                     contentAlignment = Alignment.Center,
                 ) {
                     if (done) {
-                        Icon(Icons.Default.Check, null, tint = OnProminent, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
                     } else if (active) {
                         CircularProgressIndicator(
                             Modifier.size(14.dp), strokeWidth = 1.8.dp,
@@ -451,7 +444,7 @@ private fun FileLoginDialog(attempt: ConnectionModel.Attempt, prompt: Prompt, on
 @Composable
 private fun ConnectionCardFrame(content: @Composable ColumnScope.() -> Unit) {
     val dark = isDarkColors()
-    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(overlaySafeInsets())) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val minHeight = maxHeight
             Box(
@@ -490,7 +483,7 @@ private fun ConnectionBadge(glyph: ConnectionGlyph, dimension: androidx.compose.
     }
     val small = dimension <= 56.dp
     Box(
-        Modifier.size(dimension).clip(RoundedCornerShape(if (small) 17.dp else 22.dp)).background(container),
+        Modifier.size(dimension).clip(if (small) InsetShape else CardShape).background(container),
         contentAlignment = Alignment.Center,
     ) {
         when (glyph) {
@@ -613,11 +606,7 @@ private fun HostKeyPrompt(attempt: ConnectionModel.Attempt, request: Prompt.Host
 
 @Composable
 private fun Fingerprint(value: String, tag: String) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = insetColor(),
-    ) {
+    InsetSurface(modifier = Modifier.fillMaxWidth()) {
         Text(
             value,
             style = MaterialTheme.typography.bodySmall,
@@ -815,32 +804,29 @@ private fun LastCrashDialog() {
     val file = java.io.File(context.filesDir, "last-crash.txt")
     var crash by remember { mutableStateOf(if (file.exists()) file.readText() else null) }
     val text = crash ?: return
-    SafeAlertDialog(
-        onDismissRequest = {
-            file.delete()
-            crash = null
+    val dismiss = {
+        file.delete()
+        crash = null
+    }
+    AppAlertDialog(
+        onDismissRequest = dismiss,
+        title = stringResource(R.string.crash_title),
+        content = {
+            Text(text, style = MaterialTheme.typography.bodySmall)
         },
-        title = { Text(stringResource(R.string.crash_title)) },
-        text = {
-            Text(text, Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                style = MaterialTheme.typography.bodySmall)
-        },
-        confirmButton = {
-            androidx.compose.material3.TextButton(onClick = {
-                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("crash", text))
-                file.delete()
-                crash = null
-            }, modifier = Modifier.testTag("crash-copy")) {
-                Text(stringResource(R.string.crash_copy))
+        actions = {
+            QuietCapsule(onClick = dismiss, modifier = Modifier.testTag("crash-close")) {
+                Text(stringResource(R.string.crash_close), style = MaterialTheme.typography.labelLarge)
             }
-        },
-        dismissButton = {
-            androidx.compose.material3.TextButton(onClick = {
-                file.delete()
-                crash = null
-            }, modifier = Modifier.testTag("crash-close")) {
-                Text(stringResource(R.string.crash_close))
+            PrimaryCapsule(
+                onClick = {
+                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("crash", text))
+                    dismiss()
+                },
+                modifier = Modifier.testTag("crash-copy"),
+            ) {
+                Text(stringResource(R.string.crash_copy), style = MaterialTheme.typography.labelLarge)
             }
         },
     )

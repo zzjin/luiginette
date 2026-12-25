@@ -21,16 +21,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -41,6 +38,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,12 +76,16 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.luiginette.CardShape
 import dev.luiginette.R
+import dev.luiginette.bottomOverlaySafeInsets
 import dev.luiginette.interaction.Auxiliary
 import dev.luiginette.interaction.Keyboard
 import dev.luiginette.interaction.Keys
 import dev.luiginette.interaction.Latch
 import dev.luiginette.interaction.Zoom
+import dev.luiginette.overlayBarInsets
+import dev.luiginette.sessionTopBarInsets
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -297,7 +299,7 @@ private fun StripDivider(vertical: Boolean) {
 @Composable
 internal fun KeyRow(input: DesktopInput, close: () -> Unit) {
     Box(Modifier.fillMaxWidth().windowInsetsPadding(bottomOverlaySafeInsets()).padding(horizontal = 6.dp, vertical = 4.dp)) {
-        Surface(shape = RoundedCornerShape(22.dp), color = Chrome, contentColor = Color.White, border = Rim,
+        Surface(shape = CardShape, color = Chrome, contentColor = Color.White, border = Rim,
             shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).testTag("modifier-row"),
@@ -398,22 +400,24 @@ private fun Cap(
         null -> null
     }
     val active = latch == Latch.Once || latch == Latch.Locked || pressed
+    val activeFace = MaterialTheme.colorScheme.primary
+    val activeInk = MaterialTheme.colorScheme.onPrimary
     Box(Modifier.size(50.dp).testTag(tag).semantics {
         contentDescription = title
         role = Role.Button
         if (state != null) stateDescription = state
     }.then(gesture ?: Modifier.clickable(interactionSource = interactionSource, indication = null,
         role = Role.Button, onClick = press))
-        .padding(2.dp).clip(RoundedCornerShape(8.dp))
+        .padding(2.dp).clip(MaterialTheme.shapes.extraSmall)
         .background(
-            if (active) KeyActiveFace else KeyControlFace,
+            if (active) activeFace else KeyControlFace,
         ), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text(glyph, color = Color.White, fontSize = if (glyph.length > 1) 14.sp else 20.sp,
-                maxLines = 1)
+            Text(glyph, color = if (active) activeInk else Color.White,
+                fontSize = if (glyph.length > 1) 14.sp else 20.sp, maxLines = 1)
             Box(Modifier.size(10.dp, 11.dp), contentAlignment = Alignment.Center) {
-                if (latch == Latch.Locked) Icon(Icons.Default.Lock, null, tint = Color.White,
-                    modifier = Modifier.size(9.dp))
+                if (latch == Latch.Locked) Icon(Icons.Default.Lock, null,
+                    tint = if (active) activeInk else Color.White, modifier = Modifier.size(9.dp))
             }
         }
     }

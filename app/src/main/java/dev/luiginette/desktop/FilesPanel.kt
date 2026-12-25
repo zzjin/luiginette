@@ -9,26 +9,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,14 +31,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.luiginette.AppTextField
-import dev.luiginette.LuiginetteCard
+import dev.luiginette.CardSection
+import dev.luiginette.CompactQuietCapsule
+import dev.luiginette.DestructiveIconButton
+import dev.luiginette.QuietCapsule
 import dev.luiginette.R
-import dev.luiginette.SectionLabel
+import dev.luiginette.TonalCapsule
 import dev.luiginette.transfer.TransferQueue
 import java.io.File
 
@@ -85,33 +75,33 @@ internal fun FilesContent(
         val wide = maxWidth >= 620.dp
         val local: @Composable () -> Unit = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Card(stringResource(R.string.files_fetch_title)) {
+                CardSection(stringResource(R.string.files_fetch_title)) {
                     AppTextField(
                         path, { path = it }, stringResource(R.string.fetch_path_hint),
                         Modifier.fillMaxWidth().testTag("fetch-path"), singleLine = true,
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        FilledTonalButton(
+                        TonalCapsule(
                             onClick = { actions.fetchMacFile(path.trim()); path = "" },
                             enabled = path.isNotBlank() && download == null,
-                            shape = CircleShape,
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("fetch-mac-file"),
-                        ) { Text(stringResource(R.string.fetch_file)) }
+                            modifier = Modifier.testTag("fetch-mac-file"),
+                        ) { Text(stringResource(R.string.fetch_file), style = MaterialTheme.typography.labelLarge) }
                     }
                 }
                 if (download != null || queue.isNotEmpty()) {
-                    Card(stringResource(R.string.files_transfers_title)) {
+                    CardSection(stringResource(R.string.files_transfers_title)) {
                         if (download != null) {
                             Text("${(download * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             LinearProgressIndicator(progress = { download.toFloat() }, modifier = Modifier.fillMaxWidth())
-                            TextButton(
+                            CompactQuietCapsule(
                                 onClick = { actions.cancelDownload() },
                                 modifier = Modifier.testTag("cancel-download"),
-                            ) { Text(stringResource(R.string.cancel)) }
+                            ) { Text(stringResource(R.string.cancel), style = MaterialTheme.typography.labelLarge) }
                         }
                         for (item in queue) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(item.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
@@ -120,10 +110,10 @@ internal fun FilesContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 if (item.isActive) {
-                                    TextButton(
+                                    CompactQuietCapsule(
                                         onClick = { actions.cancelTransfer(item.id) },
                                         modifier = Modifier.testTag("cancel-transfer-" + item.id),
-                                    ) { Text(stringResource(R.string.cancel)) }
+                                    ) { Text(stringResource(R.string.cancel), style = MaterialTheme.typography.labelLarge) }
                                 }
                             }
                             if (item.isActive) {
@@ -131,14 +121,14 @@ internal fun FilesContent(
                             }
                         }
                         if (queue.any { !it.isActive }) {
-                            TextButton(
+                            CompactQuietCapsule(
                                 onClick = { actions.clearCompletedTransfers() },
                                 modifier = Modifier.testTag("clear-completed-transfers"),
-                            ) { Text(stringResource(R.string.transfer_clear_completed)) }
+                            ) { Text(stringResource(R.string.transfer_clear_completed), style = MaterialTheme.typography.labelLarge) }
                         }
                     }
                 }
-                Card(stringResource(R.string.downloaded_files)) {
+                CardSection(stringResource(R.string.downloaded_files)) {
                     if (actions.completedDownloads.isEmpty()) {
                         Text(stringResource(R.string.no_downloads), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -146,7 +136,7 @@ internal fun FilesContent(
                     for (file in actions.completedDownloads) {
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("download-" + file.name)
-                                .clip(RoundedCornerShape(12.dp)).clickable { save(file) }.padding(start = 10.dp),
+                                .clip(MaterialTheme.shapes.small).clickable { save(file) }.padding(start = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -158,20 +148,18 @@ internal fun FilesContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(
+                            DestructiveIconButton(
                                 onClick = { actions.deleteDownload(file) },
                                 modifier = Modifier.testTag("delete-download-" + file.name),
-                            ) {
-                                Icon(Icons.Default.Delete, stringResource(R.string.download_delete),
-                                    Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error)
-                            }
+                                contentDescription = stringResource(R.string.download_delete),
+                            )
                         }
                     }
                 }
             }
         }
         val remote: @Composable () -> Unit = {
-            Card(stringResource(R.string.sftp_title)) {
+            CardSection(stringResource(R.string.sftp_title)) {
                 val current = actions.sftpPath
                 if (!actions.sshAvailable()) {
                     FileLogin(actions)
@@ -179,28 +167,27 @@ internal fun FilesContent(
                     if (actions.canSignOutFiles) SignOutFiles(actions)
                     Text(stringResource(R.string.sftp_open_hint), style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FilledTonalButton(
+                    TonalCapsule(
                         onClick = { actions.sftpOpen(".") }, enabled = !actions.sftpBusy,
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sftp-open"),
-                    ) { Text(stringResource(R.string.sftp_title)) }
+                        modifier = Modifier.fillMaxWidth().testTag("sftp-open"),
+                    ) { Text(stringResource(R.string.sftp_title), style = MaterialTheme.typography.labelLarge) }
                 } else {
                     if (actions.canSignOutFiles) SignOutFiles(actions)
                     Text(current, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                         overflow = TextOverflow.Ellipsis)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (current != "/") {
-                            OutlinedButton(
+                            QuietCapsule(
                                 onClick = { actions.sftpParent() }, enabled = !actions.sftpBusy,
-                                shape = CircleShape,
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sftp-parent"),
-                            ) { Text("..  " + stringResource(R.string.sftp_parent), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                modifier = Modifier.weight(1f).testTag("sftp-parent"),
+                            ) { Text("..  " + stringResource(R.string.sftp_parent), style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
-                        FilledTonalButton(
+                        TonalCapsule(
                             onClick = { onSftpUpload(current) }, enabled = !actions.sftpBusy,
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sftp-upload"),
-                        ) { Text(stringResource(R.string.sftp_upload_here), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            modifier = Modifier.weight(1f).testTag("sftp-upload"),
+                        ) { Text(stringResource(R.string.sftp_upload_here), style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                     if (actions.sftpBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (actions.sftpEntries.isEmpty() && !actions.sftpBusy) {
@@ -211,7 +198,7 @@ internal fun FilesContent(
                         val full = current.trimEnd('/') + "/" + entry.name
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sftp-" + entry.name)
-                                .clip(RoundedCornerShape(12.dp)).clickable(enabled = !actions.sftpBusy) {
+                                .clip(MaterialTheme.shapes.small).clickable(enabled = !actions.sftpBusy) {
                                     if (entry.isDirectory) actions.sftpOpen(full) else actions.sftpDownload(full)
                                 }.padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -252,8 +239,8 @@ private fun FileLogin(actions: DesktopActions) {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             Text(stringResource(R.string.ssh_files_signing_in), Modifier.weight(1f).testTag("sftp-login-busy"),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = { actions.signOutFiles() }, modifier = Modifier.testTag("sftp-cancel-login")) {
-                Text(stringResource(R.string.cancel))
+            CompactQuietCapsule(onClick = { actions.signOutFiles() }, modifier = Modifier.testTag("sftp-cancel-login")) {
+                Text(stringResource(R.string.cancel), style = MaterialTheme.typography.labelLarge)
             }
         }
         return
@@ -265,18 +252,18 @@ private fun FileLogin(actions: DesktopActions) {
         Text(error, Modifier.testTag("sftp-login-error"), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error)
     }
-    FilledTonalButton(
+    TonalCapsule(
         onClick = { actions.signInFiles() },
-        shape = CircleShape,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sftp-sign-in"),
-    ) { Text(stringResource(if (error != null) R.string.retry else R.string.ssh_files_sign_in)) }
+        modifier = Modifier.fillMaxWidth().testTag("sftp-sign-in"),
+    ) { Text(stringResource(if (error != null) R.string.retry else R.string.ssh_files_sign_in),
+        style = MaterialTheme.typography.labelLarge) }
 }
 
 @Composable
 private fun SignOutFiles(actions: DesktopActions) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        TextButton(onClick = { actions.signOutFiles() }, modifier = Modifier.testTag("sftp-sign-out")) {
-            Text(stringResource(R.string.ssh_files_sign_out))
+        CompactQuietCapsule(onClick = { actions.signOutFiles() }, modifier = Modifier.testTag("sftp-sign-out")) {
+            Text(stringResource(R.string.ssh_files_sign_out), style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -289,15 +276,3 @@ private fun transferState(state: TransferQueue.State): String = stringResource(w
     TransferQueue.State.FAILED -> R.string.transfer_state_failed
     TransferQueue.State.CANCELLED -> R.string.transfer_state_cancelled
 })
-
-@Composable
-private fun Card(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionLabel(title, Modifier.padding(start = 4.dp))
-        LuiginetteCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                content()
-            }
-        }
-    }
-}

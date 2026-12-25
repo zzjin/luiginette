@@ -5,7 +5,6 @@ package dev.luiginette
 
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -104,7 +103,7 @@ internal fun AppTextField(
         singleLine = singleLine,
         maxLines = maxLines,
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(14.dp),
+        shape = InsetShape,
         colors = colors,
     )
 }

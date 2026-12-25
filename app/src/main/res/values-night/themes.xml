@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright © 2026 Luiginette contributors
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <style name="Theme.Luiginette" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF0B0B0D</item>
+        <item name="android:colorBackground">#FF0B0B0D</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

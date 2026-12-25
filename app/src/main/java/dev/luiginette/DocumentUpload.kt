@@ -10,13 +10,10 @@ import android.provider.DocumentsContract.Document as SafDocument
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.widget.Toast
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import dev.luiginette.desktop.SafeAlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -170,32 +167,34 @@ internal fun UploadDialog(transfer: DocumentUpload, ready: Boolean, onDrag: () -
     val file = transfer.document ?: return
     val percent by transfer.progress.collectAsStateWithLifecycle()
     val close = { transfer.stop(notify = true) }
-    SafeAlertDialog(
+    AppAlertDialog(
         onDismissRequest = close,
-        title = { Text(if (percent == null) stringResource(R.string.upload_title) else stringResource(R.string.upload_progress, percent ?: 0)) },
-        text = {
-            Column {
-                Text(file.name, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                if (file.plan.folderCount > 0) Text(stringResource(R.string.upload_folder_count, file.plan.fileCount))
-                Text(Formatter.formatFileSize(LocalContext.current, file.size))
-                if (percent != null) LinearProgressIndicator(progress = { (percent ?: 0) / 100f })
-                Text(stringResource(R.string.upload_warning))
+        title = if (percent == null) stringResource(R.string.upload_title)
+        else stringResource(R.string.upload_progress, percent ?: 0),
+        content = {
+            Text(file.name, modifier = Modifier.fillMaxWidth(), maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (file.plan.folderCount > 0) Text(stringResource(R.string.upload_folder_count, file.plan.fileCount))
+            Text(Formatter.formatFileSize(LocalContext.current, file.size))
+            if (percent != null) {
+                LinearProgressIndicator(
+                    progress = { (percent ?: 0) / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
+            Text(stringResource(R.string.upload_warning))
         },
-        confirmButton = {
+        actions = {
+            QuietCapsule(onClick = close, modifier = Modifier.testTag("cancel-upload")) {
+                Text(stringResource(R.string.cancel), style = MaterialTheme.typography.labelLarge)
+            }
             if (percent == null) {
-                Row {
-                    TextButton(onClick = onDrag, enabled = ready, modifier = Modifier.testTag("drag-upload")) {
-                        Text(stringResource(R.string.upload_drag))
-                    }
-                    TextButton(onClick = transfer::send, enabled = ready, modifier = Modifier.testTag("confirm-upload")) {
-                        Text(stringResource(R.string.upload_file))
-                    }
+                TonalCapsule(onClick = onDrag, enabled = ready, modifier = Modifier.testTag("drag-upload")) {
+                    Text(stringResource(R.string.upload_drag), style = MaterialTheme.typography.labelLarge)
+                }
+                PrimaryCapsule(onClick = transfer::send, enabled = ready, modifier = Modifier.testTag("confirm-upload")) {
+                    Text(stringResource(R.string.upload_file), style = MaterialTheme.typography.labelLarge)
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = close, modifier = Modifier.testTag("cancel-upload")) { Text(stringResource(R.string.cancel)) }
         },
     )
 }

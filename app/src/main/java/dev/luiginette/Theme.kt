@@ -3,8 +3,16 @@
 
 package dev.luiginette
 
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButtonColors
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.SliderColors
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Typography
@@ -14,10 +22,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Launcher blue used for filled actions, selected controls and latched keys in both themes. */
-internal val ProminentFill = Color(0xFF1753C8)
+/** Unified corner tokens shared by cards, dialogs, fields, menus and inline surfaces. */
+internal val InsetShape = RoundedCornerShape(16.dp)
+internal val CardShape = RoundedCornerShape(22.dp)
+internal val CardShapeLarge = RoundedCornerShape(28.dp)
+internal val MenuShape = RoundedCornerShape(18.dp)
+internal val SheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+internal val DeckShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+
+/** Complete shape scale exposed through [MaterialTheme.shapes] so native Material controls match our shells. */
+internal fun luiginetteShapes() = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = InsetShape,
+    large = CardShape,
+    extraLarge = CardShapeLarge,
+)
+
+/** Launcher blue used for filled actions, selected controls and latched keys in each theme. */
+internal val ProminentFillLight = Color(0xFF1753C8)
+internal val ProminentFillDark = Color(0xFF3B7BF6)
 internal val OnProminent = Color.White
 
 /** Soft grouped surfaces: quiet canvas, luminous cards and hairline separators. */
@@ -49,7 +76,7 @@ internal fun luiginetteTypography() = Typography(
 
 /** System-like grouped neutrals with the launcher blue accent instead of Material's purple baseline. */
 internal fun luiginetteLightColors() = lightColorScheme(
-    primary = ProminentFill, onPrimary = OnProminent,
+    primary = ProminentFillLight, onPrimary = OnProminent,
     primaryContainer = Color(0xFFDCE6FF), onPrimaryContainer = Color(0xFF08245F),
     secondary = Color(0xFF5F636D), onSecondary = Color.White,
     secondaryContainer = Color(0xFFE7E9F0), onSecondaryContainer = Color(0xFF1C1C1E),
@@ -67,7 +94,7 @@ internal fun luiginetteLightColors() = lightColorScheme(
 )
 
 internal fun luiginetteDarkColors() = darkColorScheme(
-    primary = Color(0xFF8AB4F8), onPrimary = Color(0xFF0A2A5E),
+    primary = ProminentFillDark, onPrimary = OnProminent,
     primaryContainer = Color(0xFF1D3A6E), onPrimaryContainer = Color(0xFFD9E5FF),
     secondary = Color(0xFF98989F), onSecondary = Color(0xFF1C1C1E),
     secondaryContainer = Color(0xFF2C2C30), onSecondaryContainer = Color(0xFFE5E5EA),
@@ -75,7 +102,7 @@ internal fun luiginetteDarkColors() = darkColorScheme(
     surface = GroupedDark, onSurface = Color(0xFFF5F5F7),
     surfaceVariant = CardDark, onSurfaceVariant = Color(0xFF98989F),
     outline = Color(0xFF4A4A50), outlineVariant = Color(0xFF303036),
-    error = Color(0xFFFF453A), onError = Color(0xFF3B0505),
+    error = Color(0xFFFF453A), onError = OnProminent,
     errorContainer = Color(0xFF4E1215), onErrorContainer = Color(0xFFFFDAD6),
     surfaceContainerLowest = Color(0xFF101013), surfaceContainerLow = Color(0xFF151518),
     surfaceContainer = CardDark, surfaceContainerHigh = Color(0xFF242428),
@@ -84,22 +111,66 @@ internal fun luiginetteDarkColors() = darkColorScheme(
     inverseSurface = Color(0xFFF5F5F7), inverseOnSurface = Color(0xFF1C1C1E),
 )
 
+/** App-wide theme entry; follows the system unless the caller pins [darkTheme]. */
+@Composable
+internal fun LuiginetteTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit,
+) {
+    MaterialTheme(
+        colorScheme = if (darkTheme) luiginetteDarkColors() else luiginetteLightColors(),
+        typography = luiginetteTypography(),
+        shapes = luiginetteShapes(),
+        content = content,
+    )
+}
+
+/** Session theme entry: the remote session and all of its modal layers are always dark. */
+@Composable
+internal fun LuiginetteSessionTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = luiginetteDarkColors(),
+        typography = luiginetteTypography(),
+        shapes = luiginetteShapes(),
+        content = content,
+    )
+}
+
 @Composable
 internal fun prominentButtonColors(): ButtonColors = ButtonDefaults.buttonColors(
-    containerColor = ProminentFill, contentColor = OnProminent,
-    disabledContainerColor = ProminentFill.copy(alpha = 0.32f),
-    disabledContentColor = OnProminent.copy(alpha = 0.78f),
+    containerColor = MaterialTheme.colorScheme.primary,
+    contentColor = MaterialTheme.colorScheme.onPrimary,
+    disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
+    disabledContentColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
 )
 
 /** Soft capsule switches shared by the library settings and the computer editor. */
 @Composable
 internal fun luiginetteSwitchColors(): SwitchColors = SwitchDefaults.colors(
-    checkedThumbColor = Color.White,
-    checkedTrackColor = ProminentFill,
+    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+    checkedTrackColor = MaterialTheme.colorScheme.primary,
     checkedBorderColor = Color.Transparent,
     uncheckedThumbColor = Color.White,
     uncheckedTrackColor = if (isDarkColors()) TrackDark else TrackLight,
     uncheckedBorderColor = Color.Transparent,
     disabledUncheckedTrackColor = if (isDarkColors()) TrackDark.copy(alpha = 0.5f) else TrackLight.copy(alpha = 0.6f),
-    disabledCheckedTrackColor = ProminentFill.copy(alpha = 0.35f),
+    disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+)
+
+/** Radio buttons share the theme accent in the editor and both SSH key pickers. */
+@Composable
+internal fun luiginetteRadioButtonColors(): RadioButtonColors = RadioButtonDefaults.colors(
+    selectedColor = MaterialTheme.colorScheme.primary,
+    unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    disabledSelectedColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+    disabledUnselectedColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+)
+
+@Composable
+internal fun luiginetteSliderColors(): SliderColors = SliderDefaults.colors(
+    thumbColor = MaterialTheme.colorScheme.primary,
+    activeTrackColor = MaterialTheme.colorScheme.primary,
+    inactiveTrackColor = trackColor(),
+    disabledThumbColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+    disabledActiveTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
 )

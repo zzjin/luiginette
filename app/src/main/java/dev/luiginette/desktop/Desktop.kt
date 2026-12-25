@@ -35,15 +35,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -89,13 +84,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import dev.luiginette.AppAlertDialog
+import dev.luiginette.DestructiveCapsule
+import dev.luiginette.LuiginetteSessionTheme
+import dev.luiginette.PrimaryCapsule
+import dev.luiginette.QuietCapsule
 import dev.luiginette.R
-import dev.luiginette.luiginetteDarkColors
-import dev.luiginette.luiginetteTypography
+import dev.luiginette.desktopBarInsets
 import dev.luiginette.interaction.Layout
 import dev.luiginette.interaction.Point
 import dev.luiginette.interaction.Viewport
 import dev.luiginette.interaction.Zoom
+import dev.luiginette.overlayBarInsets
+import dev.luiginette.overlaySafeInsets
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import android.view.WindowInsets as PlatformInsets
@@ -243,7 +244,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
             } else controls.back()
         }
         SessionBars(controls.fullScreen)
-        MaterialTheme(colorScheme = luiginetteDarkColors(), typography = luiginetteTypography()) {
+        LuiginetteSessionTheme {
             var windowSize by remember { mutableStateOf(IntSize.Zero) }
             Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { windowSize = it }) {
                 Column(Modifier.fillMaxSize().imePadding()) {
@@ -480,7 +481,7 @@ private fun ComposingPreEditOverlay(text: String, cursorPoint: Point?, bounds: I
         }
         Surface(
             modifier = modifier.testTag("ime-composing-preview"),
-            shape = RoundedCornerShape(10.dp),
+            shape = MaterialTheme.shapes.small,
             color = Chrome,
             contentColor = Color.White,
             border = Rim,
@@ -557,50 +558,49 @@ private fun SessionDialogs(name: String, controls: Controls, actions: DesktopAct
         val bitmap = remember(preview) {
             preview?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
         }
-        SafeAlertDialog(
+        AppAlertDialog(
             onDismissRequest = { actions.dismissRemoteDrag() },
-            title = { Text(stringResource(R.string.drag_offer_title)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (bitmap != null) {
-                        androidx.compose.foundation.Image(bitmap.asImageBitmap(), null,
-                            Modifier.fillMaxWidth().aspectRatio(16f / 9f).testTag("remote-drag-preview"))
-                    }
-                    dragFiles.forEach { Text(it.substringAfterLast('/')) }
+            title = stringResource(R.string.drag_offer_title),
+            content = {
+                if (bitmap != null) {
+                    androidx.compose.foundation.Image(bitmap.asImageBitmap(), null,
+                        Modifier.fillMaxWidth().aspectRatio(16f / 9f).testTag("remote-drag-preview"))
                 }
+                dragFiles.forEach { Text(it.substringAfterLast('/')) }
             },
-            confirmButton = {
-                TextButton(onClick = { actions.downloadRemoteDrag() }, modifier = Modifier.testTag("take-remote-drag")) {
-                    Text(stringResource(R.string.drag_save_here))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { actions.dismissRemoteDrag() }, modifier = Modifier.testTag("cancel-remote-drag")) {
-                    Text(stringResource(R.string.drag_cancel))
-                }
+            actions = {
+                QuietCapsule(
+                    onClick = { actions.dismissRemoteDrag() },
+                    modifier = Modifier.testTag("cancel-remote-drag"),
+                ) { Text(stringResource(R.string.drag_cancel), style = MaterialTheme.typography.labelLarge) }
+                PrimaryCapsule(
+                    onClick = { actions.downloadRemoteDrag() },
+                    modifier = Modifier.testTag("take-remote-drag"),
+                ) { Text(stringResource(R.string.drag_save_here), style = MaterialTheme.typography.labelLarge) }
             },
         )
     }
     when (controls.panel) {
-        Panel.Disconnect -> SafeAlertDialog(
+        Panel.Disconnect -> AppAlertDialog(
             onDismissRequest = close,
-            title = { Text(stringResource(R.string.desk_confirm, name)) },
-            confirmButton = {
-                TextButton(onClick = { close(); actions.disconnect() }, modifier = Modifier.testTag("confirm-disconnect")) {
-                    Text(stringResource(R.string.desk_disconnect), color = MaterialTheme.colorScheme.error)
+            title = stringResource(R.string.desk_confirm, name),
+            actions = {
+                QuietCapsule(onClick = close, modifier = Modifier.testTag("cancel-disconnect")) {
+                    Text(stringResource(R.string.desk_cancel), style = MaterialTheme.typography.labelLarge)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = close, modifier = Modifier.testTag("cancel-disconnect")) { Text(stringResource(R.string.desk_cancel)) }
+                DestructiveCapsule(
+                    onClick = { close(); actions.disconnect() },
+                    modifier = Modifier.testTag("confirm-disconnect"),
+                ) { Text(stringResource(R.string.desk_disconnect), style = MaterialTheme.typography.labelLarge) }
             },
         )
         Panel.Curtain -> {
             val defaultNote = stringResource(R.string.curtain_note)
             var note by remember { mutableStateOf(defaultNote) }
-            SafeAlertDialog(
+            AppAlertDialog(
                 onDismissRequest = close,
-                title = { Text(stringResource(R.string.curtain_raise_title)) },
-                text = {
+                title = stringResource(R.string.curtain_raise_title),
+                content = {
                     dev.luiginette.AppTextField(
                         note, { note = it },
                         stringResource(R.string.curtain_note_label),
@@ -608,16 +608,14 @@ private fun SessionDialogs(name: String, controls: Controls, actions: DesktopAct
                         singleLine = false, maxLines = 4,
                     )
                 },
-                confirmButton = {
-                    TextButton(
+                actions = {
+                    QuietCapsule(onClick = close, modifier = Modifier.testTag("cancel-curtain")) {
+                        Text(stringResource(R.string.desk_cancel), style = MaterialTheme.typography.labelLarge)
+                    }
+                    PrimaryCapsule(
                         onClick = { close(); actions.setCurtained(true, note.trim()) },
                         modifier = Modifier.testTag("confirm-curtain"),
-                    ) { Text(stringResource(R.string.curtain_raise)) }
-                },
-                dismissButton = {
-                    TextButton(onClick = close, modifier = Modifier.testTag("cancel-curtain")) {
-                        Text(stringResource(R.string.desk_cancel))
-                    }
+                    ) { Text(stringResource(R.string.curtain_raise), style = MaterialTheme.typography.labelLarge) }
                 },
             )
         }
