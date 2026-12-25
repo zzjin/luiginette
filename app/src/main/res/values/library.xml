@@ -3,6 +3,10 @@
      SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="lib_title">电脑</string>
+    <string name="lib_subtitle_empty">查找并连接附近的 Mac</string>
+    <string name="lib_subtitle_saved">已保存 %1$d 台电脑</string>
+    <string name="lib_subtitle_nearby">当前网络发现 %1$d 台</string>
+    <string name="lib_subtitle_both">已保存 %1$d 台 · 附近 %2$d 台</string>
     <string name="lib_saved">已保存</string>
     <string name="lib_empty">尚未保存电脑</string>
     <string name="lib_empty_hint">添加一台 Mac，或先查看如何开启屏幕共享。</string>
@@ -47,6 +51,8 @@
     <string name="lib_help">如何开启屏幕共享</string>
     <string name="lib_help_instructions">在 Mac 上打开“系统设置” → “通用” → “共享”，开启“屏幕共享”，并允许你的账户访问。\n\n如果已开启“远程管理”，请先确认是否可以关闭它。</string>
     <string name="lib_save">保存</string>
+    <string name="lib_editor_subtitle_new">手动添加一台 Mac</string>
+    <string name="lib_editor_subtitle_edit">调整连接与显示设置</string>
     <string name="lib_name">名称（可选）</string>
     <string name="lib_host">主机名或 IP 地址</string>
     <string name="lib_bad_host">请输入有效的主机名或 IP 地址。</string>
@@ -58,6 +64,7 @@
     <string name="lib_section_address">地址与账户</string>
     <string name="lib_section_security">安全与连接</string>
     <string name="lib_protection_label">保存密码的方式</string>
+    <string name="lib_protection_hint">密码只会保存在本设备的密钥库中，不会写入备份。</string>
     <string name="lib_mode_label">连接方式</string>
     <string name="lib_quality_label">画质</string>
     <string name="lib_tunnel_enable">使用 SSH 隧道</string>

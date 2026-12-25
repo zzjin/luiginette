@@ -4,6 +4,7 @@
 package dev.luiginette.desktop
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,10 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -65,9 +64,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import dev.luiginette.HairlineDivider
+import dev.luiginette.LuiginetteCard
 import dev.luiginette.OnProminent
 import dev.luiginette.ProminentFill
 import dev.luiginette.R
+import dev.luiginette.SectionLabel
+import dev.luiginette.SoftIconButton
+import dev.luiginette.cardColor
+import dev.luiginette.hairlineColor
+import dev.luiginette.insetColor
 import dev.luiginette.interaction.Shortcut
 import dev.luiginette.interaction.ShortcutCatalog
 import dev.luiginette.interaction.Zoom
@@ -120,9 +126,19 @@ internal fun MoreMenu(
     ModalBottomSheet(
         onDismissRequest = dismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)) },
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 8.dp)) {
+                Box(
+                    Modifier.size(38.dp, 4.dp).background(
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f),
+                        CircleShape,
+                    ),
+                )
+            }
+        },
         contentWindowInsets = { overlaySafeInsets() },
     ) {
         Column(Modifier.fillMaxWidth()) {
@@ -137,12 +153,37 @@ internal fun MoreMenu(
                     MorePage.Root -> R.string.desk_more
                 })
                 PageHeader(title, goBack)
+            } else {
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    val mode = stringResource(
+                        when {
+                            !options.highPerformance -> R.string.desk_mode
+                            options.statistics?.videoCodec == "hevc" -> R.string.desk_mode_hp_hevc
+                            else -> R.string.desk_mode_hp
+                        },
+                    )
+                    Text(
+                        "$mode · ${stringResource(R.string.desk_encryption)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             key(page) {
                 Column(
                     Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp).padding(bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     when (page) {
                         MorePage.Root -> RootPage(
@@ -208,13 +249,17 @@ private fun RootPage(
     }
     if (quick.isNotEmpty()) Tiles(quick, dismiss)
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LuiginetteCard(Modifier.fillMaxWidth()) {
         MenuRow("more-display", stringResource(R.string.menu_more_display)) { onPage(MorePage.Display) }
+        HairlineDivider(Modifier.padding(start = 16.dp))
         MenuRow("more-input", stringResource(R.string.menu_more_input)) { onPage(MorePage.Input) }
+        HairlineDivider(Modifier.padding(start = 16.dp))
         MenuRow("more-clipboard", stringResource(R.string.menu_section_clipboard)) { onPage(MorePage.Files) }
+        HairlineDivider(Modifier.padding(start = 16.dp))
         MenuRow("keyboard-shortcuts", stringResource(R.string.shortcuts), enabled = enabled && !readOnly) {
             onPage(MorePage.Shortcuts)
         }
+        HairlineDivider(Modifier.padding(start = 16.dp))
         MenuRow("session-details", stringResource(R.string.desk_details)) { onPage(MorePage.Details) }
     }
 }
@@ -316,12 +361,12 @@ private fun InputPage(
             curtainUnavailableString(options.curtainUnavailable)?.let { reason ->
                 Surface(
                     Modifier.fillMaxWidth().testTag("curtain-mode-unavailable"),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(16.dp),
+                    color = insetColor(),
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        Text(stringResource(R.string.curtain_mode), style = MaterialTheme.typography.labelLarge)
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(stringResource(R.string.curtain_mode), style = MaterialTheme.typography.titleSmall)
                         Text(stringResource(reason), style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -357,9 +402,11 @@ private fun FilesPage(
             entries += MenuEntry("send-folder", stringResource(R.string.send_folder)) { pickFolder() }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (entries.isNotEmpty()) Tiles(entries, dismiss)
-        MenuRow("open-files", stringResource(R.string.files_title), onClick = onOpenFiles)
+        LuiginetteCard(Modifier.fillMaxWidth()) {
+            MenuRow("open-files", stringResource(R.string.files_title), onClick = onOpenFiles)
+        }
     }
 }
 
@@ -367,8 +414,8 @@ private fun FilesPage(
 private fun ShortcutsPage(actions: DesktopActions, dismiss: () -> Unit) {
     val context = LocalContext.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = (maxWidth / 104.dp).toInt().coerceIn(3, 6)
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val columns = (maxWidth / 112.dp).toInt().coerceIn(3, 6)
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             for (category in ShortcutCatalog.categories) {
                 val titleRes = when (category) {
                     "system" -> R.string.shortcut_title_system
@@ -376,16 +423,14 @@ private fun ShortcutsPage(actions: DesktopActions, dismiss: () -> Unit) {
                     "editing" -> R.string.shortcut_title_editing
                     else -> R.string.shortcut_title_screenshots
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionLabel(
                         stringResource(titleRes),
-                        Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Modifier.padding(start = 4.dp),
                     )
                     val shortcuts = ShortcutCatalog.inCategory(category)
                     for (row in shortcuts.chunked(columns)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             for (shortcut in row) {
                                 ShortcutKey(
                                     shortcut = shortcut,
@@ -415,18 +460,18 @@ private fun ShortcutKey(
     val fullTitle = if (fullRes != 0) stringResource(fullRes) else shortcut.id
     val shortRes = context.resources.getIdentifier("shortcut_short_$resSuffix", "string", context.packageName)
     val label = if (shortRes != 0) stringResource(shortRes) else fullTitle
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(14.dp)
     Surface(
-        modifier = modifier.heightIn(min = 54.dp).testTag("shortcut-" + shortcut.id.replace('.', '-')).clip(shape)
+        modifier = modifier.heightIn(min = 58.dp).testTag("shortcut-" + shortcut.id.replace('.', '-')).clip(shape)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "$fullTitle  ${shortcut.symbols}" },
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = cardColor(),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        border = BorderStroke(0.75.dp, hairlineColor()),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -437,6 +482,7 @@ private fun ShortcutKey(
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.primary,
             )
             Text(
                 label,
@@ -458,70 +504,105 @@ private fun DetailsPage(
     actions: DesktopActions,
     options: SessionState,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(name, style = MaterialTheme.typography.titleMedium)
-        Text(stringResource(
-            when {
-                !options.highPerformance -> R.string.desk_mode
-                options.statistics?.videoCodec == "hevc" -> R.string.desk_mode_hp_hevc
-                else -> R.string.desk_mode_hp
-            },
-        ))
-        Text(stringResource(R.string.desk_encryption))
-        val stats = options.statistics
-        if (stats != null) {
-            Text(stringResource(R.string.desk_stats, stats.framesPerSecond,
-                stats.bitrateBitsPerSecond / 1_000_000.0, stats.packetLoss * 100.0))
-            val codec = stats.videoCodec
-            if (codec != null) Text(stringResource(R.string.desk_codec, codec.uppercase()))
-        }
-        val stats2 = options.secondStatistics
-        if (stats2 != null) {
-            Text(stringResource(R.string.desk_stats_leg, 2, stats2.framesPerSecond,
-                stats2.bitrateBitsPerSecond / 1_000_000.0, stats2.packetLoss * 100.0))
-        }
-        val shownSize = if (options.highPerformance && options.mediaWidth > 0) {
-            IntSize(options.mediaWidth, options.mediaHeight)
-        } else size
-        Text(stringResource(R.string.desk_screen_size, shownSize.width, shownSize.height))
-        Text(stringResource(if (viewing) R.string.desk_read_only else R.string.desk_control))
-        Text(stringResource(when (options.controlMode) {
-            ControlMode.OBSERVE -> R.string.control_observe
-            ControlMode.CONTROL -> R.string.control_control
-            ControlMode.EXCLUSIVE -> R.string.control_exclusive
-        }))
-        Text(stringResource(when {
-            !options.highPerformance -> R.string.desk_audio_standard
-            !actions.audioEnabled() || actions.isAudioMuted() -> R.string.desk_audio_off
-            else -> R.string.desk_audio_on
-        }))
-        if (options.curtain != null) {
-            Text(stringResource(if (options.isCurtained) R.string.desk_curtain_on else R.string.desk_curtain_off))
-            if (!options.canCurtain) {
-                curtainUnavailableString(options.curtainUnavailable)?.let { Text(stringResource(it)) }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Section(stringResource(R.string.desk_section_session)) {
+            LuiginetteCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(name, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(
+                            when {
+                                !options.highPerformance -> R.string.desk_mode
+                                options.statistics?.videoCodec == "hevc" -> R.string.desk_mode_hp_hevc
+                                else -> R.string.desk_mode_hp
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(stringResource(R.string.desk_encryption), style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val stats = options.statistics
+                    if (stats != null) {
+                        Text(stringResource(R.string.desk_stats, stats.framesPerSecond,
+                            stats.bitrateBitsPerSecond / 1_000_000.0, stats.packetLoss * 100.0),
+                            style = MaterialTheme.typography.bodyMedium)
+                        val codec = stats.videoCodec
+                        if (codec != null) {
+                            Text(stringResource(R.string.desk_codec, codec.uppercase()),
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    val stats2 = options.secondStatistics
+                    if (stats2 != null) {
+                        Text(stringResource(R.string.desk_stats_leg, 2, stats2.framesPerSecond,
+                            stats2.bitrateBitsPerSecond / 1_000_000.0, stats2.packetLoss * 100.0),
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                    val shownSize = if (options.highPerformance && options.mediaWidth > 0) {
+                        IntSize(options.mediaWidth, options.mediaHeight)
+                    } else size
+                    Text(stringResource(R.string.desk_screen_size, shownSize.width, shownSize.height),
+                        style = MaterialTheme.typography.bodyMedium)
+                }
             }
         }
-        if (options.secureInput) {
-            Text(stringResource(R.string.desk_secure_input))
+        Section(stringResource(R.string.desk_section_controls)) {
+            LuiginetteCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(if (viewing) R.string.desk_read_only else R.string.desk_control),
+                        style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(when (options.controlMode) {
+                        ControlMode.OBSERVE -> R.string.control_observe
+                        ControlMode.CONTROL -> R.string.control_control
+                        ControlMode.EXCLUSIVE -> R.string.control_exclusive
+                    }), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(when {
+                        !options.highPerformance -> R.string.desk_audio_standard
+                        !actions.audioEnabled() || actions.isAudioMuted() -> R.string.desk_audio_off
+                        else -> R.string.desk_audio_on
+                    }), style = MaterialTheme.typography.bodyMedium)
+                    if (options.curtain != null) {
+                        Text(stringResource(if (options.isCurtained) R.string.desk_curtain_on else R.string.desk_curtain_off),
+                            style = MaterialTheme.typography.bodyMedium)
+                        if (!options.canCurtain) {
+                            curtainUnavailableString(options.curtainUnavailable)?.let {
+                                Text(stringResource(it), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    if (options.secureInput) {
+                        Text(stringResource(R.string.desk_secure_input), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (options.remoteDisplaysAsleep) {
+                        Text(stringResource(R.string.desk_displays_asleep), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    options.mediaError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
         }
-        if (options.remoteDisplaysAsleep) {
-            Text(stringResource(R.string.desk_displays_asleep))
-        }
-        options.mediaError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 
 @Composable
 private fun PageHeader(title: String, onBack: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp),
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 2.dp, bottom = 8.dp).heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("more-back")) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.desk_back))
+        SoftIconButton(
+            onClick = onBack,
+            modifier = Modifier.testTag("more-back"),
+            containerColor = insetColor(),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.desk_back), Modifier.size(24.dp))
         }
-        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
     }
 }
 
@@ -532,31 +613,25 @@ private fun MenuRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
     val ink = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-    Surface(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag).clip(shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = ink,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag(tag)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
-                tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else ink)
-        }
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = ink,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
+            tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else ink,
+        )
     }
 }
 
 @Composable
 private fun DisconnectButton(onClick: () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 20.dp)
             .testTag("disconnect").clip(shape).clickable(role = Role.Button, onClick = onClick),
@@ -564,31 +639,35 @@ private fun DisconnectButton(onClick: () -> Unit) {
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
     ) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.desk_disconnect), style = MaterialTheme.typography.labelLarge,
-                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                stringResource(R.string.desk_disconnect),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            title, Modifier.padding(start = 2.dp).semantics { heading() },
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel(title, Modifier.padding(start = 4.dp))
         content()
     }
 }
 
 @Composable
 private fun Tiles(entries: List<MenuEntry>, onDismiss: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         entries.chunked(2).forEach { row ->
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (row.size == 1) {
                     Tile(row[0], Modifier.fillMaxWidth().fillMaxHeight(), onDismiss)
                 } else {
@@ -601,14 +680,15 @@ private fun Tiles(entries: List<MenuEntry>, onDismiss: () -> Unit) {
 
 @Composable
 private fun Tile(entry: MenuEntry, modifier: Modifier, onDismiss: () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
-    val background = if (entry.selected == true) ProminentFill else MaterialTheme.colorScheme.surfaceContainerHigh
+    val shape = RoundedCornerShape(16.dp)
+    val selected = entry.selected == true
+    val background = if (selected) ProminentFill else cardColor()
     val ink = when {
-        entry.selected == true -> OnProminent
+        selected -> OnProminent
         !entry.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val state = if (entry.selected == true) stringResource(R.string.state_on) else stringResource(R.string.state_off)
+    val state = if (selected) stringResource(R.string.state_on) else stringResource(R.string.state_off)
     val interaction = if (entry.selected != null) {
         Modifier.toggleable(value = entry.selected, enabled = entry.enabled, role = Role.Switch) { onDismiss(); entry.action() }
             .semantics { stateDescription = state }
@@ -616,18 +696,20 @@ private fun Tile(entry: MenuEntry, modifier: Modifier, onDismiss: () -> Unit) {
         Modifier.clickable(enabled = entry.enabled, role = Role.Button) { onDismiss(); entry.action() }
     }
     Surface(
-        modifier = modifier.heightIn(min = 52.dp).testTag(entry.tag).clip(shape).then(interaction),
-        shape = shape, color = background, contentColor = ink,
-        border = if (entry.selected == true) null
-        else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = modifier.heightIn(min = 54.dp).testTag(entry.tag).clip(shape).then(interaction),
+        shape = shape,
+        color = background,
+        contentColor = ink,
+        border = if (selected) null else BorderStroke(0.75.dp, hairlineColor()),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(entry.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (entry.selected == true) Icon(Icons.Default.Check, null, Modifier.width(18.dp))
+            if (selected) Icon(Icons.Default.Check, null, Modifier.size(18.dp))
         }
     }
 }
@@ -645,9 +727,9 @@ private fun Pill(
         modifier = modifier.heightIn(min = 44.dp).testTag(tag).clip(shape)
             .selectable(selected, role = Role.RadioButton, onClick = onClick),
         shape = shape,
-        color = if (selected) ProminentFill else MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = if (selected) ProminentFill else cardColor(),
         contentColor = if (selected) OnProminent else MaterialTheme.colorScheme.onSurface,
-        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        border = if (selected) null else BorderStroke(0.75.dp, hairlineColor()),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -655,7 +737,7 @@ private fun Pill(
             horizontalArrangement = Arrangement.Center,
         ) {
             if (selected) {
-                Icon(Icons.Default.Check, null, Modifier.width(16.dp))
+                Icon(Icons.Default.Check, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
             }
             Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)

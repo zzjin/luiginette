@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -23,12 +24,12 @@ import androidx.compose.ui.unit.dp
 import dev.luiginette.ProminentFill
 
 /** Translucent dark glass used by the control strip and the accessory bar. */
-internal val Chrome = Color(0xCC1C1C20)
-internal val Rim = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
+internal val Chrome = Color(0xE61C1C20)
+internal val Rim = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f))
 
 /** Mac key tones: control/editing keys, character keys and a latched modifier (launcher blue). */
-internal val KeyControlFace = Color(0xFF474747)
-internal val KeyCharacterFace = Color(0xFF6B6B6B)
+internal val KeyControlFace = Color(0xFF3A3A3C)
+internal val KeyCharacterFace = Color(0xFF5B5B60)
 internal val KeyActiveFace = ProminentFill
 
 internal val StripDividerInk = Color.White.copy(alpha = 0.25f)
@@ -88,6 +89,9 @@ internal fun SafeAlertDialog(
     AlertDialog(
         onDismissRequest = onDismissRequest,
         modifier = Modifier.windowInsetsPadding(overlaySafeInsets()),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
         title = title,
         text = text,
         confirmButton = confirmButton,

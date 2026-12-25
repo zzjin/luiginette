@@ -5,6 +5,8 @@ package dev.luiginette
 
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -18,14 +20,26 @@ import androidx.compose.ui.unit.sp
 internal val ProminentFill = Color(0xFF1753C8)
 internal val OnProminent = Color.White
 
-/** One compact type scale shared by library, dialogs, settings, files and session controls. */
+/** Soft grouped surfaces: quiet canvas, luminous cards and hairline separators. */
+internal val GroupedLight = Color(0xFFF2F2F7)
+internal val GroupedDark = Color(0xFF0B0B0D)
+internal val CardLight = Color(0xFFFFFFFF)
+internal val CardDark = Color(0xFF1C1C1E)
+internal val InsetLight = Color(0xFFECECF2)
+internal val InsetDark = Color(0xFF2C2C30)
+internal val HairlineLight = Color(0x16000000)
+internal val HairlineDark = Color(0x24FFFFFF)
+internal val TrackLight = Color(0xFFE6E6EC)
+internal val TrackDark = Color(0xFF3A3A3E)
+
+/** One compact, calm type scale shared by library, dialogs, settings, files and session controls. */
 internal fun luiginetteTypography() = Typography(
-    headlineMedium = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold),
-    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-    titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+    headlineMedium = TextStyle(fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
+    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    titleLarge = TextStyle(fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp),
+    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
     titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Normal),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
     bodySmall = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
@@ -33,42 +47,59 @@ internal fun luiginetteTypography() = Typography(
     labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium),
 )
 
-/** System-like neutral surfaces with the launcher blue accent instead of Material's purple baseline. */
+/** System-like grouped neutrals with the launcher blue accent instead of Material's purple baseline. */
 internal fun luiginetteLightColors() = lightColorScheme(
     primary = ProminentFill, onPrimary = OnProminent,
-    primaryContainer = Color(0xFFD8E2FF), onPrimaryContainer = Color(0xFF001A41),
-    secondary = Color(0xFF5F5F66), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE6E6EB), onSecondaryContainer = Color(0xFF1C1C1E),
-    background = Color.White, onBackground = Color.Black,
-    surface = Color.White, onSurface = Color.Black,
-    surfaceVariant = Color(0xFFF2F2F7), onSurfaceVariant = Color(0xFF5F5F66),
-    outline = Color(0xFFC6C6C8), outlineVariant = Color(0xFFD8D8DC),
+    primaryContainer = Color(0xFFDCE6FF), onPrimaryContainer = Color(0xFF08245F),
+    secondary = Color(0xFF5F636D), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE7E9F0), onSecondaryContainer = Color(0xFF1C1C1E),
+    background = GroupedLight, onBackground = Color(0xFF141416),
+    surface = GroupedLight, onSurface = Color(0xFF141416),
+    surfaceVariant = InsetLight, onSurfaceVariant = Color(0xFF6B6B73),
+    outline = Color(0xFFC7C7CF), outlineVariant = Color(0xFFE3E3EA),
     error = Color(0xFFD70015), onError = Color.White,
-    errorContainer = Color(0xFFFFDAD6), onErrorContainer = Color(0xFF410002),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF9F9FB),
-    surfaceContainer = Color(0xFFF2F2F7), surfaceContainerHigh = Color(0xFFECECF0),
-    surfaceContainerHighest = Color(0xFFE6E6EA),
+    errorContainer = Color(0xFFFFE4E3), onErrorContainer = Color(0xFF5C0A0A),
+    surfaceContainerLowest = CardLight, surfaceContainerLow = Color(0xFFF7F7FA),
+    surfaceContainer = Color(0xFFEFEFF4), surfaceContainerHigh = CardLight,
+    surfaceContainerHighest = Color(0xFFE9E9EF),
+    surfaceBright = CardLight, surfaceDim = GroupedLight,
+    inverseSurface = Color(0xFF2A2A2E), inverseOnSurface = Color(0xFFF5F5F7),
 )
 
 internal fun luiginetteDarkColors() = darkColorScheme(
     primary = Color(0xFF8AB4F8), onPrimary = Color(0xFF0A2A5E),
-    primaryContainer = Color(0xFF17325F), onPrimaryContainer = Color(0xFFD6E3FF),
+    primaryContainer = Color(0xFF1D3A6E), onPrimaryContainer = Color(0xFFD9E5FF),
     secondary = Color(0xFF98989F), onSecondary = Color(0xFF1C1C1E),
-    secondaryContainer = Color(0xFF2C2C2E), onSecondaryContainer = Color(0xFFE5E5EA),
-    background = Color.Black, onBackground = Color.White,
-    surface = Color.Black, onSurface = Color.White,
-    surfaceVariant = Color(0xFF1C1C1E), onSurfaceVariant = Color(0xFF98989F),
-    outline = Color(0xFF545458), outlineVariant = Color(0xFF38383A),
-    error = Color(0xFFFF453A), onError = Color(0xFF410002),
-    errorContainer = Color(0xFF93000A), onErrorContainer = Color(0xFFFFDAD6),
-    surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xFF111113),
-    surfaceContainer = Color(0xFF1C1C1E), surfaceContainerHigh = Color(0xFF2C2C2E),
-    surfaceContainerHighest = Color(0xFF3A3A3C),
+    secondaryContainer = Color(0xFF2C2C30), onSecondaryContainer = Color(0xFFE5E5EA),
+    background = GroupedDark, onBackground = Color(0xFFF5F5F7),
+    surface = GroupedDark, onSurface = Color(0xFFF5F5F7),
+    surfaceVariant = CardDark, onSurfaceVariant = Color(0xFF98989F),
+    outline = Color(0xFF4A4A50), outlineVariant = Color(0xFF303036),
+    error = Color(0xFFFF453A), onError = Color(0xFF3B0505),
+    errorContainer = Color(0xFF4E1215), onErrorContainer = Color(0xFFFFDAD6),
+    surfaceContainerLowest = Color(0xFF101013), surfaceContainerLow = Color(0xFF151518),
+    surfaceContainer = CardDark, surfaceContainerHigh = Color(0xFF242428),
+    surfaceContainerHighest = Color(0xFF2E2E33),
+    surfaceBright = Color(0xFF2A2A2E), surfaceDim = GroupedDark,
+    inverseSurface = Color(0xFFF5F5F7), inverseOnSurface = Color(0xFF1C1C1E),
 )
 
 @Composable
 internal fun prominentButtonColors(): ButtonColors = ButtonDefaults.buttonColors(
     containerColor = ProminentFill, contentColor = OnProminent,
-    disabledContainerColor = ProminentFill.copy(alpha = 0.38f),
-    disabledContentColor = OnProminent.copy(alpha = 0.8f),
+    disabledContainerColor = ProminentFill.copy(alpha = 0.32f),
+    disabledContentColor = OnProminent.copy(alpha = 0.78f),
+)
+
+/** Soft capsule switches shared by the library settings and the computer editor. */
+@Composable
+internal fun luiginetteSwitchColors(): SwitchColors = SwitchDefaults.colors(
+    checkedThumbColor = Color.White,
+    checkedTrackColor = ProminentFill,
+    checkedBorderColor = Color.Transparent,
+    uncheckedThumbColor = Color.White,
+    uncheckedTrackColor = if (isDarkColors()) TrackDark else TrackLight,
+    uncheckedBorderColor = Color.Transparent,
+    disabledUncheckedTrackColor = if (isDarkColors()) TrackDark.copy(alpha = 0.5f) else TrackLight.copy(alpha = 0.6f),
+    disabledCheckedTrackColor = ProminentFill.copy(alpha = 0.35f),
 )

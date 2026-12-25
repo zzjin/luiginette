@@ -9,6 +9,10 @@
     <string name="preparing">正在准备显示器…</string>
     <string name="starting_media">正在启动画面…</string>
     <string name="reconnecting">连接中断，正在重新连接…</string>
+    <string name="conn_step_connect">连接目标电脑</string>
+    <string name="conn_step_verify">验证账户与权限</string>
+    <string name="conn_step_encrypt">建立加密连接</string>
+    <string name="conn_step_prepare">准备远程画面</string>
     <string name="login_title">登录 Mac</string>
     <string name="login_account">账户名称</string>
     <string name="login_password">密码</string>
