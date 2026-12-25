@@ -5,6 +5,7 @@ package dev.luiginette
 
 import android.app.Application
 import android.os.Looper
+import android.view.ViewGroup
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertIsDisplayed
@@ -17,6 +18,9 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
 import dev.luiginette.library.ComputerStore
 import dev.luiginette.media.HevcPicture
@@ -134,6 +138,60 @@ class LibraryTest {
             app.onNodeWithTag("disconnect").performClick()
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
+            peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun disconnectingSavesTheLastFrameAsTheLibraryThumbnail() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 15_000
+                    val mac = ScriptedMac(offerSelect = true)
+                    mac.handshake(socket)
+                    mac.sendFrame()
+                    while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("Thumbnail desktop")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            waitForText("Thumbnail desktop")
+            app.onNodeWithText("Thumbnail desktop").performClick()
+            waitFor("login-account")
+            app.onNodeWithTag("login-account").performTextInput("dev")
+            app.onNodeWithTag("login-password").performTextInput("test-only")
+            app.onNodeWithTag("login-submit").performClick()
+            waitFor("session-ask")
+            app.onNodeWithTag("session-ask").performClick()
+            waitFor("remote-display")
+            val model = ViewModelProvider(app.activity)[ConnectionModel::class.java]
+            app.waitUntil(10_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                model.active?.image?.snapshot() != null
+            }
+            app.onNodeWithTag("close-session").performClick()
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            var saved: dev.luiginette.library.SavedComputer? = null
+            app.waitUntil(10_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                saved = ComputerStore(app.activity).use { it.records().singleOrNull() }
+                saved?.thumbnail != null
+            }
+            val thumbnail = saved!!.thumbnail!!
+            assertEquals(0xFF.toByte(), thumbnail[0])
+            assertEquals(0xD8.toByte(), thumbnail[1])
+            val id = saved!!.computer.id
+            app.waitUntil(10_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                app.onAllNodes(hasTestTag("thumbnail-$id"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
             peer.get(5, TimeUnit.SECONDS)
         }
     }
@@ -288,6 +346,104 @@ class LibraryTest {
             app.mainClock.advanceTimeBy(600)
             app.onAllNodesWithTag("scale-to-fit").assertCountEquals(0)
             app.mainClock.autoAdvance = true
+            app.onNodeWithTag("more-menu").performClick()
+            app.onNodeWithTag("disconnect").performClick()
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun controlStripAndKeyboardPanelAnimateWithTheRemoteResize() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 15_000
+                    val mac = ScriptedMac(offerSelect = true)
+                    mac.handshake(socket)
+                    mac.sendFrame()
+                    while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("Animated desktop")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("mode-standard").performScrollTo().performClick()
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            waitForText("Animated desktop")
+            app.onNodeWithText("Animated desktop").performClick()
+            waitFor("login-account")
+            app.onNodeWithTag("login-account").performTextInput("dev")
+            app.onNodeWithTag("login-password").performTextInput("test-only")
+            app.onNodeWithTag("login-submit").performClick()
+            waitFor("session-ask")
+            app.onNodeWithTag("session-ask").performClick()
+            waitFor("remote-display")
+            waitForEnabled("input-panel")
+
+            val fullHeight = app.onNodeWithTag("remote-display").fetchSemanticsNode().boundsInRoot.height
+            val arrowBefore = app.onNodeWithTag("collapse-controls").fetchSemanticsNode().boundsInRoot
+            val content = app.activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+            val imeInsets = WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 120))
+                .setVisible(WindowInsetsCompat.Type.ime(), true)
+                .build()
+            ViewCompat.dispatchApplyWindowInsets(content, imeInsets)
+            app.waitForIdle()
+            val arrowWithIme = app.onNodeWithTag("collapse-controls").fetchSemanticsNode().boundsInRoot
+            assertEquals(arrowBefore.right, arrowWithIme.right, 0.5f)
+            assertEquals(arrowBefore.left, arrowWithIme.left, 0.5f)
+            ViewCompat.dispatchApplyWindowInsets(
+                content,
+                WindowInsetsCompat.Builder()
+                    .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+                    .setVisible(WindowInsetsCompat.Type.ime(), false)
+                    .build(),
+            )
+            app.waitForIdle()
+            app.mainClock.autoAdvance = false
+
+            // Collapsing and expanding the strip keeps the outgoing/incoming bar alive mid-transition.
+            app.onNodeWithTag("collapse-controls").performClick()
+            app.mainClock.advanceTimeByFrame()
+            app.mainClock.advanceTimeBy(80)
+            app.onAllNodesWithTag("control-strip").assertCountEquals(1)
+            app.mainClock.advanceTimeBy(600)
+            app.onAllNodesWithTag("control-strip").assertCountEquals(0)
+            app.onNodeWithTag("expand-controls").performClick()
+            app.mainClock.advanceTimeByFrame()
+            app.mainClock.advanceTimeBy(80)
+            app.onAllNodesWithTag("control-strip").assertCountEquals(1)
+            app.mainClock.advanceTimeBy(600)
+
+            // The keyboard accessory bar grows in and the picture follows it frame by frame.
+            app.onNodeWithTag("input-panel").performClick()
+            app.mainClock.advanceTimeByFrame()
+            app.mainClock.advanceTimeBy(80)
+            val opening = app.onNodeWithTag("remote-display").fetchSemanticsNode().boundsInRoot.height
+            app.mainClock.advanceTimeBy(600)
+            val keyboardHeight = app.onNodeWithTag("remote-display").fetchSemanticsNode().boundsInRoot.height
+            assert(opening < fullHeight) { "remote display should shrink mid-animation, was $opening/$fullHeight" }
+            assert(opening > keyboardHeight) { "remote display should keep shrinking after 80ms: $opening -> $keyboardHeight" }
+            app.onNodeWithTag("hide-keyboard").performClick()
+            app.mainClock.advanceTimeByFrame()
+            app.mainClock.advanceTimeBy(80)
+            val closing = app.onNodeWithTag("remote-display").fetchSemanticsNode().boundsInRoot.height
+            assert(closing > keyboardHeight && closing < fullHeight) {
+                "remote display should grow mid-animation: $keyboardHeight -> $closing -> $fullHeight"
+            }
+            app.mainClock.advanceTimeBy(600)
+            val settled = app.onNodeWithTag("remote-display").fetchSemanticsNode().boundsInRoot.height
+            assertEquals(fullHeight, settled, 0.5f)
+            app.onNodeWithTag("expand-controls").performClick()
+            app.mainClock.advanceTimeByFrame()
+            app.mainClock.advanceTimeBy(600)
+            app.mainClock.autoAdvance = true
+
             app.onNodeWithTag("more-menu").performClick()
             app.onNodeWithTag("disconnect").performClick()
             app.onNodeWithTag("confirm-disconnect").performClick()

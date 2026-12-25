@@ -4,6 +4,7 @@
 package dev.luiginette
 
 import android.app.Application
+import android.graphics.Bitmap
 import dev.luiginette.clipboard.ClipboardContent
 import android.content.ClipboardManager
 import android.widget.Toast
@@ -27,6 +28,7 @@ import dev.luiginette.library.QualityMode
 import dev.luiginette.library.SecretProtection
 import dev.luiginette.library.SecretStore
 import dev.luiginette.library.markConnected
+import dev.luiginette.library.saveThumbnail
 import dev.luiginette.session.Choice
 import dev.luiginette.session.Failure
 import dev.luiginette.session.Finger
@@ -51,8 +53,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -115,6 +119,9 @@ internal sealed interface Prompt {
 
 internal data class HostKeyReply(val accepted: Boolean, val remember: Boolean = false)
 
+/** What was last shown on screen, so leaving the session knows which renderer holds the last frame. */
+private enum class ShownMode { NONE, STANDARD, HIGH_PERFORMANCE }
+
 /** Retained across configuration changes. No session data goes through SavedStateHandle. */
 internal class ConnectionModel(private val app: Application) : AndroidViewModel(app) {
     private val timing = Timing()
@@ -122,6 +129,8 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
     private var focused = true
     private var running: Job? = null
     private var retry: Job? = null
+    // Outlives an Attempt and the ViewModel: leaving the session must still finish saving its thumbnail.
+    private val thumbnails = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // A separate file login belongs to the computer, not to one desktop connection attempt.
     private var ownFiles by mutableStateOf<SshFileAccess?>(null)
     private val fileQueue = dev.luiginette.transfer.TransferQueue()
@@ -149,6 +158,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             if (active !== attempt) return@launch
             attempt.transfer.stop()
             attempt.prompt = null
+            attempt.captureThumbnail()
             val wasLive = attempt.session.state.value.stage == Stage.LIVE
             val transient = attempt.sshFailure == null && (reason == Failure.NETWORK || reason == Failure.TIMEOUT)
             // A DNS-SD grant must be re-resolved via the library, never retried against a stale IP.
@@ -242,6 +252,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
     fun visible(value: Boolean) {
         foreground.value = value
         val current = active ?: return
+        if (!value) current.captureThumbnail()
         current.session.setVisible(value)
         current.onVisibilityChanged(value)
     }
@@ -259,6 +270,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
 
     fun stop() {
         val old = active ?: return
+        old.captureThumbnail()
         active = null
         retry?.cancel()
         old.transfer.stop()
@@ -300,6 +312,33 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         private var startupJob: Job? = null
         private var stateWatch: Job? = null
         private var pendingHpFailure: Failure? = null
+        @Volatile private var shownMode = ShownMode.NONE
+        @Volatile private var shownWidth = 0
+        @Volatile private var shownHeight = 0
+
+        /**
+         * Saves the last frame seen as this computer's library thumbnail, like the reference's
+         * `captureThumbnail`. Only a session that actually showed a desktop has one, and a late
+         * copy never recreates a deleted record or replaces one whose address changed.
+         */
+        fun captureThumbnail() {
+            when (shownMode) {
+                ShownMode.STANDARD -> image.snapshot()?.let(::publishThumbnail)
+                ShownMode.HIGH_PERFORMANCE -> hp.snapshot(shownWidth, shownHeight) { bitmap ->
+                    if (bitmap != null) publishThumbnail(bitmap)
+                }
+                ShownMode.NONE -> Unit
+            }
+        }
+
+        private fun publishThumbnail(bitmap: Bitmap) {
+            val id = computer.id
+            thumbnails.launch {
+                val jpeg = ThumbnailEncoder.jpegData(bitmap)
+                bitmap.recycle()
+                if (jpeg != null) saveThumbnail(app, id, jpeg)
+            }
+        }
 
         fun reportPane(width: Double, height: Double, deviceScale: Double) {
             if (width > 0.0 && height > 0.0 && deviceScale > 0.0) {
@@ -388,6 +427,17 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             stateWatch = viewModelScope.launch {
                 var recorded = false
                 session.state.collect { state ->
+                    if (state.stage == Stage.LIVE) {
+                        if (state.highPerformance) {
+                            if (state.mediaWidth > 0 && state.mediaHeight > 0) {
+                                shownMode = ShownMode.HIGH_PERFORMANCE
+                                shownWidth = state.mediaWidth
+                                shownHeight = state.mediaHeight
+                            }
+                        } else {
+                            shownMode = ShownMode.STANDARD
+                        }
+                    }
                     if (!recorded && state.stage == Stage.LIVE && active === this@Attempt) {
                         recorded = true
                         val lastMode = if (state.highPerformance) "HIGH_PERFORMANCE" else "STANDARD"
@@ -421,6 +471,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             reconnecting = true
             val previous = running
             transfer.stop()
+            captureThumbnail()
             session.disconnect()
             retry = viewModelScope.launch {
                 if (withTimeoutOrNull(timing.closeMs) { previous?.join() } == null) previous?.cancel()

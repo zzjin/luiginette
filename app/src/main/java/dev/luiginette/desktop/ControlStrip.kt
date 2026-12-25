@@ -4,15 +4,9 @@
 package dev.luiginette.desktop
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -111,7 +105,9 @@ internal fun ControlStrip(
     val context = LocalContext.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-    val safeInsets = overlaySafeInsets()
+    // The IME is already removed from the column via imePadding, so only bars/cutouts/gesture
+    // insets belong here; reading raw ime insets on the end edge would shift the strip left.
+    val safeInsets = overlayBarInsets()
     val endInset = if (layoutDirection == LayoutDirection.Ltr) {
         safeInsets.getRight(density, layoutDirection)
     } else {
@@ -134,87 +130,86 @@ internal fun ControlStrip(
         val compact = slots < 5
         val showFit = input.zoom != Zoom.Fit
         val hasLeadingTools = !readOnly && slots >= 3
-        val strip: @Composable () -> Unit = {
-            if (!ui.collapsed) {
-                Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.testTag("control-strip")) {
-                    val buttons: @Composable () -> Unit = {
-                        if (!readOnly && slots >= 4) {
-                            val mode = stringResource(when {
-                                ui.nativeTouch -> R.string.native_touch
-                                ui.relative -> R.string.desk_relative
-                                else -> R.string.desk_touch
-                            })
-                            Tool("toggle-input-mode", R.string.desk_input_mode, enabled, mode, {
-                                ui.touchChosen = true
-                                ui.nativeTouch = false
-                                ui.relative = !ui.relative
-                            }) {
-                                Glyph(if (ui.relative) Glyph.Trackpad else Glyph.Touch, enabled)
-                            }
+        val bar: @Composable () -> Unit = {
+            Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("control-strip")) {
+                val buttons: @Composable () -> Unit = {
+                    if (!readOnly && slots >= 4) {
+                        val mode = stringResource(when {
+                            ui.nativeTouch -> R.string.native_touch
+                            ui.relative -> R.string.desk_relative
+                            else -> R.string.desk_touch
+                        })
+                        Tool("toggle-input-mode", R.string.desk_input_mode, enabled, mode, {
+                            ui.touchChosen = true
+                            ui.nativeTouch = false
+                            ui.relative = !ui.relative
+                        }) {
+                            Glyph(if (ui.relative) Glyph.Trackpad else Glyph.Touch, enabled)
                         }
-                        if (!readOnly && slots >= 3) {
-                            Tool("input-panel", R.string.desk_keyboard, enabled, onClick = {
-                                ui.keyboard = !ui.keyboard
-                                if (ui.keyboard) ui.collapsed = true
-                            }) { Glyph(Glyph.Keyboard, enabled) }
-                        }
-                        if (!readOnly && !compact) {
-                            Tool("paste-text", R.string.desk_type_clipboard, enabled, onClick = {
-                                input.reset()
-                                context.paste(actions, true)
-                            }) { Glyph(Glyph.Paste, enabled) }
-                        }
-                        if (hasLeadingTools) StripDivider(vertical)
+                    }
+                    if (!readOnly && slots >= 3) {
+                        Tool("input-panel", R.string.desk_keyboard, enabled, onClick = {
+                            ui.keyboard = !ui.keyboard
+                            if (ui.keyboard) ui.collapsed = true
+                        }) { Glyph(Glyph.Keyboard, enabled) }
+                    }
+                    if (!readOnly && !compact) {
+                        Tool("paste-text", R.string.desk_type_clipboard, enabled, onClick = {
+                            input.reset()
+                            context.paste(actions, true)
+                        }) { Glyph(Glyph.Paste, enabled) }
+                    }
+                    if (hasLeadingTools) StripDivider(vertical)
+                    AnimatedVisibility(
+                        visible = showFit,
+                        enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
+                        exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
+                    ) {
                         if (vertical) {
-                            AnimatedVisibility(
-                                visible = showFit,
-                                enter = expandVertically(expandFrom = Alignment.Bottom) +
-                                    slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-                                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) +
-                                    slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
-                                        Glyph(Glyph.Fit, true)
-                                    }
-                                    StripDivider(true)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
+                                    Glyph(Glyph.Fit, true)
                                 }
+                                StripDivider(true)
                             }
                         } else {
-                            AnimatedVisibility(
-                                visible = showFit,
-                                enter = expandHorizontally(expandFrom = Alignment.End) +
-                                    slideInHorizontally(initialOffsetX = { it / 2 }) + fadeIn(),
-                                exit = shrinkHorizontally(shrinkTowards = Alignment.End) +
-                                    slideOutHorizontally(targetOffsetX = { it / 2 }) + fadeOut(),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
-                                        Glyph(Glyph.Fit, true)
-                                    }
-                                    StripDivider(false)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
+                                    Glyph(Glyph.Fit, true)
                                 }
-                            }
-                        }
-                        Box {
-                            Tool("more-menu", R.string.desk_more, onClick = {
-                                ui.keyboard = false
-                                ui.panel = Panel.More
-                            }) { Icon(Icons.Default.MoreVert, null) }
-                            MoreMenu(ui, input, actions, name, size, enabled, readOnly, pickFile, pickFolder, onSftpUpload)
-                        }
-                        if (ui.fullScreen) {
-                            Tool("exit-full-screen", R.string.desk_exit_full, onClick = { onFullScreen(false) }) {
-                                Glyph(Glyph.ExitFullScreen, true)
+                                StripDivider(false)
                             }
                         }
                     }
-                    if (vertical) Column(Modifier.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }
-                    else Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
+                    Box {
+                        Tool("more-menu", R.string.desk_more, onClick = {
+                            ui.keyboard = false
+                            ui.panel = Panel.More
+                        }) { Icon(Icons.Default.MoreVert, null) }
+                        MoreMenu(ui, input, actions, name, size, enabled, readOnly, pickFile, pickFolder, onSftpUpload)
+                    }
+                    AnimatedVisibility(
+                        visible = ui.fullScreen,
+                        enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
+                        exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
+                    ) {
+                        Tool("exit-full-screen", R.string.desk_exit_full, onClick = { onFullScreen(false) }) {
+                            Glyph(Glyph.ExitFullScreen, true)
+                        }
+                    }
                 }
+                if (vertical) Column(Modifier.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }
+                else Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
             }
+        }
+        val strip: @Composable () -> Unit = {
+            AnimatedVisibility(
+                visible = !ui.collapsed,
+                enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
+                exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
+            ) { bar() }
             Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
                 shadowElevation = 6.dp) {
                 Tool(
@@ -242,22 +237,29 @@ internal fun DesktopInput.setZoom(mode: Zoom, animate: Boolean = mode == Zoom.Fi
 
 /** Non-full-screen session actions: quick disconnect and enter full screen, centered like Android chrome. */
 @Composable
-internal fun SessionToolbar(onClose: () -> Unit, onEnterFullScreen: () -> Unit) {
+internal fun SessionToolbar(visible: Boolean, onClose: () -> Unit, onEnterFullScreen: () -> Unit) {
     Box(
         Modifier.fillMaxSize().windowInsetsPadding(sessionTopBarInsets())
             .padding(top = SessionToolbarVerticalPadding),
     ) {
-        Surface(
-            Modifier.align(Alignment.TopCenter).testTag("session-toolbar"),
-            shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
-            shadowElevation = 6.dp,
+        AnimatedVisibility(
+            visible = visible,
+            modifier = Modifier.align(Alignment.TopCenter),
+            enter = slideInVertically(animationSpec = sessionTween()) { -it } + fadeIn(animationSpec = sessionTween()),
+            exit = slideOutVertically(animationSpec = sessionTween()) { -it } + fadeOut(animationSpec = sessionTween()),
         ) {
-            Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Tool("close-session", R.string.desk_disconnect, onClick = onClose) {
-                    Glyph(Glyph.Close, true)
-                }
-                Tool("enter-full-screen", R.string.desk_enter_full, onClick = onEnterFullScreen) {
-                    Glyph(Glyph.EnterFullScreen, true)
+            Surface(
+                Modifier.testTag("session-toolbar"),
+                shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+                shadowElevation = 6.dp,
+            ) {
+                Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Tool("close-session", R.string.desk_disconnect, onClick = onClose) {
+                        Glyph(Glyph.Close, true)
+                    }
+                    Tool("enter-full-screen", R.string.desk_enter_full, onClick = onEnterFullScreen) {
+                        Glyph(Glyph.EnterFullScreen, true)
+                    }
                 }
             }
         }

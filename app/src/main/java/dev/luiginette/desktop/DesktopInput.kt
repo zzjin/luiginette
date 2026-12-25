@@ -217,7 +217,7 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         p.adoptViewport(before)
         render(before)
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 260L
+            duration = SessionMotionMillis.toLong()
             interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
             addUpdateListener { animation ->
                 val fraction = animation.animatedValue as Float

@@ -83,6 +83,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.luiginette.desktop.Desktop
 import dev.luiginette.desktop.deviceDisplaySize
 import dev.luiginette.library.Library
@@ -93,7 +95,9 @@ import dev.luiginette.session.Stage
 import dev.luiginette.desktop.SafeAlertDialog
 
 class MainActivity : ComponentActivity() {
-    private val model by viewModels<ConnectionModel>()
+    private val model: ConnectionModel by viewModels {
+        viewModelFactory { initializer { ConnectionModel(application) } }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

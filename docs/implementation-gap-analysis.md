@@ -41,11 +41,11 @@
 | SSH 隧道 | `SwiftSSH2`、`SSHConnection`、隧道界面 | 基于 ConnectBot sshlib（cbssh，Kotlin/JVM 0.6.16）的薄封装：密码/公钥/键盘交互认证、OpenSSH/PEM 私钥与 `bcrypt_pbkdf` 口令、TOFU 与已知主机管理；与参考实现一样仅承载标准模式 | **已实现** | 协议与密码学由 cbssh 负责；`core/ssh` 只保留流桥接、提示回调与策略层。私钥以 Keystore 密文保存；主机密钥变化会阻断连接并要求重新确认。 |
 | SFTP 浏览 | `SFTPClient`、`FileAccess`、文件面板 | 基于 cbssh suspending SFTP v3 客户端的薄封装，实现列表、上级目录、上传、下载、删除、重命名和创建目录；会话内浏览器提供列表、上级目录、下载与上传 | **部分实现** | 支持独立文件登录、隧道内专用传输连接和带进度的队列；独立连接不可用时共享隧道。 |
 | 普通 VNC 回落 | `SwiftVNCClient`、`ConnectionLadder` | 已移除（`VncSession`/`VncEncodings` 死代码已删除）；Android 仅面向 Apple Screen Sharing（`RFB 003.889`） | **设计决定** | 传统普通 VNC 明确不在 Android 客户端范围内。 |
-| 电脑持久化 | `ComputerRepository`、Keychain 凭据 | v2 SQLite schema（`library.db`，含模式/画质/显示/Retina/HDR/第二屏/音频/剪贴板/隧道/保护方式/最近模式）及迁移；可选 Keystore 或生物识别保护密码存储 | **已实现** | 按平台设计不提供 iCloud/Keychain 同步等价物。 |
+| 电脑持久化 | `ComputerRepository`、Keychain 凭据 | 基于 SQLite schema（`library.db`，含模式/画质/显示/Retina/HDR/第二屏/音频/剪贴板/隧道/保护方式/最近模式/缩略图）及 Keystore 密码保护 | **已实现** | 按平台设计不提供 iCloud/Keychain 同步等价物；退出会话时保存最后画面 JPEG 缩略图（≤960 px）作为库卡片封面，修改电脑地址或删除电脑时清除。 |
 | 本地网络权限 | Bonjour 与 Apple 平台网络 | Android NSD 选择器与本地网络权限 | **已实现** | Android 17 优先使用系统单设备选择器（`FLAG_USER_APPROVED_ONLY`），已有权限时用 `FLAG_NO_PICKER`；Android 16 使用发现列表；拒绝权限不等同于认证失败。 |
 | 后台与重连 | Swift `SessionSupport`、连接阶梯和场景生命周期 | 前台连接、手动地址最多 4 次指数退避重连（1/2/4/8 秒）、登录/显示变化期间暂存输入重放、高性能恢复重申、后台释放音频焦点并停止媒体 | **部分实现** | Android 不维持后台会话；通过 DNS-SD 授权的目标需要回到电脑库重新选择网络授权。 |
 | 可访问性 | Swift 可访问性标识、VoiceOver 和动态字体测试 | Compose 语义、TalkBack 标签、自定义语义动作和稳定测试标识 | **部分实现** | 远端应用控件仍是像素画面；Android 标签覆盖本地控件，不覆盖远端桌面层级。 |
-| 隐私与备份 | Swift Keychain/数据保护和隐私设置 | `FLAG_SECURE`、私有 SQLite、`allowBackup=false`、备份规则、可选 Keystore/生物识别密码存储 | **已实现** | 不保存桌面缩略图；密码默认不保存，启用后仅保存 Keystore 密文。 |
+| 隐私与备份 | Swift Keychain/数据保护和隐私设置 | `FLAG_SECURE`、私有 SQLite、`allowBackup=false`、备份规则、可选 Keystore/生物识别密码存储 | **已实现** | 桌面缩略图只存应用私有 SQLite、不参与备份；密码默认不保存，启用后仅保存 Keystore 密文。 |
 | 控制模式与快捷键 | `setControlMode`（观察/控制/独占）、`ShortcutCatalog`、幕帘备注 | “输入与控制”二级页中的三种模式选项、完整快捷键目录、幕帘备注编辑、安全输入/显示器睡眠状态提示、扩展 keysym 与数字键盘 | **已实现** | 独占模式需要服务器接受；快捷键为即时按下/释放，不模拟长按保持时长。 |
 | 会话内模式切换 | 无（模式在连接时固定） | 已移除更多菜单中的标准/高性能切换入口，仅在电脑设置中选择模式并重新连接 | **已对齐** | 与 Swift 一致，会话建立后不切换传输模式；修改模式需要断开后以新设置重连。 |
 | 设置 | `SessionPreferences`（默认面板、自然滚动、指针速度、剪贴板模式、HDR、静音） | SharedPreferences 中的设置对话框；剪贴板关闭/手动/自动、自然滚动、指针速度（25%–300%）、默认触控板模式和默认静音 | **已实现** | 不含外接显示器边缘设置。 |

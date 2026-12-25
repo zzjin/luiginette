@@ -14,16 +14,25 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -92,6 +101,8 @@ import kotlin.math.roundToInt
 import android.view.WindowInsets as PlatformInsets
 
 internal enum class Panel { None, More, Disconnect, Curtain }
+
+private enum class KeyboardPanel { Hidden, Keys, MacDeck }
 
 internal fun curtainUnavailableString(reason: dev.luiginette.session.Curtain.UnavailableReason): Int? = when (reason) {
     dev.luiginette.session.Curtain.UnavailableReason.NONE -> null
@@ -168,6 +179,7 @@ internal fun desktopBounds(
 }
 
 /** The connection and frame mailbox outlive window changes. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Boolean, actions: DesktopActions) {
     val controls = rememberSaveable(image, saver = Controls.saver) { Controls(actions.preferences.fullScreen) }
@@ -213,7 +225,13 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         val viewing = readOnly || controls.viewOnly
         val media = options.highPerformance && options.mediaWidth > 0 && options.mediaHeight > 0
         val enabled = active && !viewing && inputReady && (media || size != IntSize.Zero)
-        val imeVisible = rememberPlatformImeVisible() || WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val keyboardPanel = when {
+            !enabled -> KeyboardPanel.Hidden
+            controls.macDeck -> KeyboardPanel.MacDeck
+            controls.keyboard -> KeyboardPanel.Keys
+            else -> KeyboardPanel.Hidden
+        }
+        val imeVisible = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
         var hadIme by remember { mutableStateOf(false) }
         LaunchedEffect(enabled, controls.keyboard, imeVisible) {
             if (!enabled || (hadIme && !imeVisible)) controls.keyboard = false
@@ -352,11 +370,29 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                             )
                         }
                     }
-                    if (enabled && controls.macDeck) MacKeyboardDeck(input) { controls.macDeck = false }
-                    else if (enabled && controls.keyboard) KeyRow(input) { controls.keyboard = false }
+                    AnimatedContent(
+                        targetState = keyboardPanel,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.BottomStart,
+                        transitionSpec = {
+                            (fadeIn(animationSpec = sessionTween()) +
+                                slideInVertically(animationSpec = sessionTween()) { it / 2 }) togetherWith
+                                (fadeOut(animationSpec = sessionTween()) +
+                                    slideOutVertically(animationSpec = sessionTween()) { it / 2 }) using
+                                SizeTransform(clip = true) { _, _ -> sessionTween() }
+                        },
+                        label = "keyboard-panel",
+                    ) { panel ->
+                        when (panel) {
+                            KeyboardPanel.Hidden -> Box(Modifier.fillMaxWidth())
+                            KeyboardPanel.Keys -> KeyRow(input) { controls.keyboard = false }
+                            KeyboardPanel.MacDeck -> MacKeyboardDeck(input) { controls.macDeck = false }
+                        }
+                    }
                 }
-                if (active && !controls.fullScreen) {
+                if (active) {
                     SessionToolbar(
+                        visible = !controls.fullScreen,
                         onClose = { controls.panel = Panel.Disconnect },
                         onEnterFullScreen = { updateFullScreen(true) },
                     )
@@ -418,24 +454,6 @@ private fun SessionBars(fullScreen: Boolean) {
             if (fullScreen) show() else window?.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         }
     }
-}
-
-@Composable
-private fun rememberPlatformImeVisible(): Boolean {
-    val view = LocalView.current
-    var visible by remember(view) {
-        mutableStateOf(view.rootWindowInsets?.isVisible(PlatformInsets.Type.ime()) == true)
-    }
-    DisposableEffect(view) {
-        val listener = android.view.View.OnApplyWindowInsetsListener { v, insets ->
-            visible = insets.isVisible(PlatformInsets.Type.ime())
-            v.onApplyWindowInsets(insets)
-        }
-        view.setOnApplyWindowInsetsListener(listener)
-        visible = view.rootWindowInsets?.isVisible(PlatformInsets.Type.ime()) == true
-        onDispose { view.setOnApplyWindowInsetsListener(null) }
-    }
-    return visible
 }
 
 @Composable

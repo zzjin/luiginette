@@ -3,6 +3,10 @@
 
 package dev.luiginette
 
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import android.view.Surface
 import dev.luiginette.media.DecodeStallDetector
 import dev.luiginette.media.MediaPicture
@@ -33,6 +37,56 @@ internal class MediaPlayback(
         hdr = wantsHdr
         enabled = true
         start()
+    }
+
+    /**
+     * Copies the last presented frame of this display for a library thumbnail, scaled so neither
+     * side exceeds [maximumPixelDimension]. Calls [onResult] with null when no frame is available.
+     */
+    fun snapshot(
+        width: Int,
+        height: Int,
+        maximumPixelDimension: Int = ThumbnailEncoder.MAX_PIXEL_DIMENSION,
+        onResult: (Bitmap?) -> Unit,
+    ) {
+        val output = surface?.takeIf { it.isValid }
+        if (output == null || width <= 0 || height <= 0) {
+            onResult(null)
+            return
+        }
+        val bitmap = try {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        } catch (_: Exception) {
+            onResult(null)
+            return
+        }
+        try {
+            PixelCopy.request(output, bitmap, { status ->
+                if (status != PixelCopy.SUCCESS) {
+                    bitmap.recycle()
+                    onResult(null)
+                    return@request
+                }
+                val (scaledWidth, scaledHeight) = ThumbnailEncoder.fit(width, height, maximumPixelDimension)
+                val scaled = try {
+                    if (scaledWidth == width && scaledHeight == height) {
+                        bitmap
+                    } else {
+                        Bitmap.createScaledBitmap(bitmap, scaledWidth, scaledHeight, true).also {
+                            bitmap.recycle()
+                        }
+                    }
+                } catch (_: Exception) {
+                    bitmap.recycle()
+                    onResult(null)
+                    return@request
+                }
+                onResult(scaled)
+            }, Handler(Looper.getMainLooper()))
+        } catch (_: RuntimeException) {
+            bitmap.recycle()
+            onResult(null)
+        }
     }
 
     fun attach(output: Surface) {

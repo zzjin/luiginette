@@ -4,9 +4,11 @@
 package dev.luiginette.library
 
 import android.app.Application
+import android.graphics.BitmapFactory
 import android.text.format.DateUtils
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -61,8 +63,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -443,7 +447,21 @@ private fun ComputerCard(
                             ),
                         ),
                 ) {
-                    DesktopPreviewArtwork(Modifier.fillMaxSize().padding(10.dp), dimmed = !online && service != null)
+                    val thumbnail = remember(record.thumbnail) {
+                        record.thumbnail?.let { bytes ->
+                            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                        }
+                    }
+                    if (thumbnail != null) {
+                        Image(
+                            thumbnail.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().testTag("thumbnail-$id"),
+                        )
+                    } else {
+                        DesktopPreviewArtwork(Modifier.fillMaxSize().padding(10.dp), dimmed = !online && service != null)
+                    }
                     Column(
                         Modifier.align(Alignment.TopStart).padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
