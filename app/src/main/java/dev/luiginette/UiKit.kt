@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.dp
 internal val CardShape = RoundedCornerShape(22.dp)
 internal val CardShapeLarge = RoundedCornerShape(28.dp)
 internal val InsetShape = RoundedCornerShape(16.dp)
-internal val ControlShape = RoundedCornerShape(14.dp)
 
 /** True when the active Material theme is the session's dark palette. */
 @Composable
@@ -50,9 +49,6 @@ internal fun isDarkColors(): Boolean = MaterialTheme.colorScheme.background.lumi
 /** Luminous card face on top of the quiet grouped canvas. */
 @Composable
 internal fun cardColor(): Color = if (isDarkColors()) CardDark else CardLight
-
-@Composable
-internal fun groupedColor(): Color = if (isDarkColors()) GroupedDark else GroupedLight
 
 @Composable
 internal fun insetColor(): Color = if (isDarkColors()) InsetDark else InsetLight

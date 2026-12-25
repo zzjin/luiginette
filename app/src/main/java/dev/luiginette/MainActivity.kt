@@ -230,182 +230,201 @@ private fun ConnectionScreen(
         ) {
             ConnectionCardFrame {
                 when {
-                    failure != null -> {
-                        val title = if (stage == Stage.LIVE) R.string.disconnected_title else R.string.failure_title
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            ConnectionBadge(ConnectionGlyph.Error, dimension = 52.dp)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    computer.displayName,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    maxLines = 2,
-                                    modifier = Modifier.semantics { heading() },
-                                )
-                                Text(
-                                    stringResource(title),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
-                        Text(
-                            stringResource(failure.message()), Modifier.testTag("connection-error")
-                                .semantics { liveRegion = LiveRegionMode.Assertive },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center,
-                        )
-                        val sshFailure = attempt.sshFailure
-                        if (sshFailure != null) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            ) {
-                                Text(
-                                    sshFailure,
-                                    Modifier.fillMaxWidth().padding(12.dp).testTag("ssh-error")
-                                        .semantics { liveRegion = LiveRegionMode.Assertive },
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            if (computer.tunnelEnabled) {
-                                TonalCapsule(
-                                    onClick = { attempt.retryWithoutTunnel() },
-                                    modifier = Modifier.fillMaxWidth().testTag("retry-without-tunnel"),
-                                ) { Text(stringResource(R.string.ssh_retry_without_tunnel), style = MaterialTheme.typography.labelLarge) }
-                            }
-                        }
-                        if (failure in listOf(
-                                Failure.NETWORK,
-                                Failure.TIMEOUT,
-                                Failure.AUTHENTICATION,
-                                Failure.OVERLOAD,
-                                Failure.CONNECTION_LOST_AFTER_STALL,
-                            ) && (computer.network == null || failure == Failure.AUTHENTICATION)) {
-                            PrimaryCapsule(
-                                onClick = { model.stop(); model.connect(computer) },
-                                modifier = Modifier.fillMaxWidth().testTag("retry-connection"),
-                            ) { Text(stringResource(R.string.retry), style = MaterialTheme.typography.labelLarge) }
-                        }
-                        QuietCapsule(
-                            onClick = cancelConnection,
-                            modifier = Modifier.fillMaxWidth().testTag("cancel-connection"),
-                        ) { Text(stringResource(R.string.return_library), style = MaterialTheme.typography.labelLarge) }
-                    }
+                    failure != null -> ConnectionFailure(model, attempt, stage, failure, cancelConnection)
                     prompt != null -> {
                         ConnectionBadge(ConnectionGlyph.Security)
                         Text(computer.displayName, style = MaterialTheme.typography.titleLarge,
                             textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                         PromptContent(attempt, prompt)
-                        QuietCapsule(
-                            onClick = cancelConnection,
-                            modifier = Modifier.fillMaxWidth().testTag("cancel-connection"),
-                        ) { Text(stringResource(R.string.cancel), style = MaterialTheme.typography.labelLarge) }
+                        CancelButton(R.string.cancel, cancelConnection)
                     }
                     else -> {
                         ConnectionBadge(ConnectionGlyph.Monitor)
                         Text(computer.displayName, style = MaterialTheme.typography.titleLarge,
                             textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
-                        val status = when (stage) {
-                            Stage.CONNECTING -> R.string.connecting
-                            Stage.VERIFYING -> R.string.verifying
-                            Stage.WAITING_PERMISSION -> R.string.permission_wait
-                            Stage.ENCRYPTING -> R.string.encrypting
-                            Stage.PREPARING -> R.string.preparing
-                            Stage.STARTING_MEDIA -> R.string.starting_media
-                            Stage.LIVE -> R.string.reconnecting
-                        }
-                        if (attempt.reconnecting) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Text(
-                                    stringResource(R.string.reconnecting),
-                                    Modifier.testTag("connection-status").semantics { liveRegion = LiveRegionMode.Polite },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        } else {
-                            val current = when (stage) {
-                                Stage.CONNECTING -> 0
-                                Stage.VERIFYING, Stage.WAITING_PERMISSION -> 1
-                                Stage.ENCRYPTING -> 2
-                                else -> 3
-                            }
-                            Column(
-                                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                val steps = listOf(
-                                    R.string.conn_step_connect,
-                                    R.string.conn_step_verify,
-                                    R.string.conn_step_encrypt,
-                                    R.string.conn_step_prepare,
-                                )
-                                steps.forEachIndexed { index, step ->
-                                    val done = index < current
-                                    val active = index == current
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Box(
-                                            Modifier.size(22.dp).clip(CircleShape).background(
-                                                if (done) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                            ).then(
-                                                if (done) Modifier else Modifier.border(
-                                                    1.5.dp,
-                                                    if (active) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.outline,
-                                                    CircleShape,
-                                                ),
-                                            ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            if (done) {
-                                                Icon(Icons.Default.Check, null, tint = OnProminent, modifier = Modifier.size(14.dp))
-                                            } else if (active) {
-                                                CircularProgressIndicator(
-                                                    Modifier.size(14.dp), strokeWidth = 1.8.dp,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            stringResource(step),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (done || active) MaterialTheme.colorScheme.onSurface
-                                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                stringResource(status),
-                                Modifier.testTag("connection-status").semantics { liveRegion = LiveRegionMode.Polite },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                        QuietCapsule(
-                            onClick = cancelConnection,
-                            modifier = Modifier.fillMaxWidth().testTag("cancel-connection"),
-                        ) { Text(stringResource(R.string.cancel), style = MaterialTheme.typography.labelLarge) }
+                        ConnectionProgress(stage, attempt.reconnecting)
+                        CancelButton(R.string.cancel, cancelConnection)
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ConnectionFailure(
+    model: ConnectionModel,
+    attempt: ConnectionModel.Attempt,
+    stage: Stage,
+    failure: Failure,
+    cancelConnection: () -> Unit,
+) {
+    val computer = attempt.computer
+    val title = if (stage == Stage.LIVE) R.string.disconnected_title else R.string.failure_title
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ConnectionBadge(ConnectionGlyph.Error, dimension = 52.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                computer.displayName,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                stringResource(title),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+    Text(
+        stringResource(failure.message()), Modifier.testTag("connection-error")
+            .semantics { liveRegion = LiveRegionMode.Assertive },
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.error,
+        textAlign = TextAlign.Center,
+    )
+    val sshFailure = attempt.sshFailure
+    if (sshFailure != null) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ) {
+            Text(
+                sshFailure,
+                Modifier.fillMaxWidth().padding(12.dp).testTag("ssh-error")
+                    .semantics { liveRegion = LiveRegionMode.Assertive },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (computer.tunnelEnabled) {
+            TonalCapsule(
+                onClick = { attempt.retryWithoutTunnel() },
+                modifier = Modifier.fillMaxWidth().testTag("retry-without-tunnel"),
+            ) { Text(stringResource(R.string.ssh_retry_without_tunnel), style = MaterialTheme.typography.labelLarge) }
+        }
+    }
+    if (failure in listOf(
+            Failure.NETWORK,
+            Failure.TIMEOUT,
+            Failure.AUTHENTICATION,
+            Failure.OVERLOAD,
+            Failure.CONNECTION_LOST_AFTER_STALL,
+        ) && (computer.network == null || failure == Failure.AUTHENTICATION)) {
+        PrimaryCapsule(
+            onClick = { model.stop(); model.connect(computer) },
+            modifier = Modifier.fillMaxWidth().testTag("retry-connection"),
+        ) { Text(stringResource(R.string.retry), style = MaterialTheme.typography.labelLarge) }
+    }
+    CancelButton(R.string.return_library, cancelConnection)
+}
+
+@Composable
+private fun ConnectionProgress(stage: Stage, reconnecting: Boolean) {
+    if (reconnecting) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Text(
+                stringResource(R.string.reconnecting),
+                Modifier.testTag("connection-status").semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    val current = when (stage) {
+        Stage.CONNECTING -> 0
+        Stage.VERIFYING, Stage.WAITING_PERMISSION -> 1
+        Stage.ENCRYPTING -> 2
+        else -> 3
+    }
+    val status = when (stage) {
+        Stage.CONNECTING -> R.string.connecting
+        Stage.VERIFYING -> R.string.verifying
+        Stage.WAITING_PERMISSION -> R.string.permission_wait
+        Stage.ENCRYPTING -> R.string.encrypting
+        Stage.PREPARING -> R.string.preparing
+        Stage.STARTING_MEDIA -> R.string.starting_media
+        Stage.LIVE -> R.string.reconnecting
+    }
+    ConnectionSteps(current)
+    Text(
+        stringResource(status),
+        Modifier.testTag("connection-status").semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+    )
+}
+
+@Composable
+private fun ConnectionSteps(current: Int) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val steps = listOf(
+            R.string.conn_step_connect,
+            R.string.conn_step_verify,
+            R.string.conn_step_encrypt,
+            R.string.conn_step_prepare,
+        )
+        steps.forEachIndexed { index, step ->
+            val done = index < current
+            val active = index == current
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.size(22.dp).clip(CircleShape).background(
+                        if (done) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    ).then(
+                        if (done) Modifier else Modifier.border(
+                            1.5.dp,
+                            if (active) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline,
+                            CircleShape,
+                        ),
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (done) {
+                        Icon(Icons.Default.Check, null, tint = OnProminent, modifier = Modifier.size(14.dp))
+                    } else if (active) {
+                        CircularProgressIndicator(
+                            Modifier.size(14.dp), strokeWidth = 1.8.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Text(
+                    stringResource(step),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (done || active) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CancelButton(label: Int, onClick: () -> Unit) {
+    QuietCapsule(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().testTag("cancel-connection"),
+    ) { Text(stringResource(label), style = MaterialTheme.typography.labelLarge) }
 }
 
 /** The independent SSH file login can ask while the desktop stays live; it covers the desktop. */
@@ -425,10 +444,7 @@ private fun FileLoginDialog(attempt: ConnectionModel.Attempt, prompt: Prompt, on
                 Text(attempt.computer.displayName, style = MaterialTheme.typography.titleLarge,
                     textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 PromptContent(attempt, prompt)
-                QuietCapsule(
-                    onClick = onCancel,
-                    modifier = Modifier.fillMaxWidth().testTag("cancel-connection"),
-                ) { Text(stringResource(R.string.cancel), style = MaterialTheme.typography.labelLarge) }
+                CancelButton(R.string.cancel, onCancel)
             }
         }
     }
