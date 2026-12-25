@@ -25,7 +25,7 @@
 | 标准模式光标形状与位置 | `CursorCache`、渲染器 | `CursorCache`、`DesktopImage`、Compose 叠加层 | **已实现** | 光标由 Compose 叠加层绘制，保留热点、缩放和远端位置跟踪，不依赖 Metal。 |
 | 触控、触控板、键盘与中文输入 | `RemoteDesktopInteraction`、`InputCaptureView`、`InputDeck` | `PointerInput`、`DesktopInput`、`RemoteEditor`、`MacKeyboardLayout`、`MacKeyboardDeck` | **部分实现** | 已实现桌面触控、触控板、物理键鼠、平滑滚动、触控板捏合/旋转手势、双指双击智能缩放、三指轻点查询、三指滑动切换空间/Mission Control、修饰键锁定、屏幕辅助键条、Mac 键盘面板、快捷键目录和中文输入法提交；手写笔、触控板页面滑动和按键滑动接管触控板尚未移植。 |
 | macOS 27.3 原生触摸上报 | `DigitizerReport`、`TouchTests` | `Digitizer`、`InputView` | **部分实现** | 支持最多 5 个触点的稳定槽位映射、取消标志和单显示器控制台场景；多显示器和自己的会话原生触摸未启用。 |
-| 剪贴板 | `ClipboardBridge`、`PasteboardArchive` | `MacClipboard`、`AndroidClipboard`、前台剪贴板控制 | **部分实现** | 支持 UTF-8 文本与 HTML 的手动/自动同步；核心解析支持 `public.png` 与 7 MiB 归档裁剪，Android 应用层当前只把文本/HTML 写入系统剪贴板；不镜像文件类型和 promise。 |
+| 剪贴板 | `ClipboardBridge`、`PasteboardArchive` | `MacClipboard`、`AndroidClipboard`、前台剪贴板控制 | **部分实现** | 电脑配置中只有一个“共享剪贴板”开关（默认开启）；开启后自动双向同步：本机剪贴板每 1.5 秒检查并发送变化，Mac 剪贴板变化通知与连接/回到前台时自动拉取，保持回环抑制；不再提供手动/自动三档或全局剪贴板设置。核心解析支持 `public.png` 与 7 MiB 归档裁剪，Android 应用层当前只把文本/HTML 写入系统剪贴板；不镜像文件类型和 promise。 |
 | 原生文件上传与队列 | `ARDFileTransfers`、`FileTransfer`、`TransferQueue` | `FileSender`、`Upload`、`DownloadReceiver`、`TransferQueue`、`Panel.Files` | **已实现** | 支持单文件/文件夹上传、按路径下载文件/文件夹、上传/下载进度与取消、下载队列与清除、本机另存和拖放；遵循一次一个传输的约束，取消上传可能留下部分文件。 |
 | 高性能控制协商 | `ARDEngine`、`MediaNegotiation` | `HighPerformanceSession`、`HighPerformanceController`、`MediaNegotiation`、`MediaReply` | **已对齐** | 连接阶段直接协商，首帧前保持连接进度页且不先渲染标准桌面；支持单/双虚拟显示器、`maxVirtualDisplays` 门控、适配本设备与匹配 Mac 物理显示器、`VirtualDisplaySizer` Retina/8% 容差/去重协商、开启显示器回退、布局重新准备、5×20 ms UDP 绑定重试、类型化 `MediaFailure`/`BindError` 和停滞处理。 |
 | 高性能视频传输 | `MediaStream`、`SwiftSRTP`、`VideoDepacketizer` | 纯 Kotlin/JCA SRTP（重放窗口 2048、缓存 cipher/MAC、回绕恢复）、RTP 重排、PLI/刷新、ACK、周期 RR/RCTL、编解码相关带宽估计、动态 HEVC/H.264 payload 切换 | **已对齐** | 生产路径采用纯 Kotlin/JCA 实现，不引入 JNI libsrtp；媒体端口绑定失败会按 5×20 ms 重试并上报原因。 |
@@ -37,7 +37,7 @@
 | 双虚拟显示器 | Swift 双路高性能显示与排列 | 双路协商、两条管线和解码器、每路统计；第二路以画中画 Surface 显示并支持独立输入映射 | **已实现** | 同一 Android 窗口中以画中画呈现第二显示器，不提供独立多窗口排列。 |
 | 物理显示器选择 | Swift 显示排列与跨屏 | 标准模式支持单屏/全部显示器；高性能模式可请求与 Mac 物理显示器尺寸匹配的虚拟显示器 | **部分实现** | 不提供 Swift 的多窗口跨屏排列；第二物理显示的布局受当前 Android 窗口限制。 |
 | Android 外接显示器 | `ExternalDisplayController` | 无对应实现 | **未实现** | 未接入 Android 显示器选择、外接 Surface 归属和跨屏输入映射；当前为单窗口加画中画第二虚拟显示器。 |
-| 幕帘模式 | `Curtain`、`ARDSessionCore`、能力原因 | 幕帘消息与布局标志（含 `FLAG_LOGIN_WINDOW`）、按原因区分的不可用文案（`UnavailableReason`）、开启时备注编辑对话框 | **已实现** | 仅在标准模式且服务器允许控制时可用，Mac 未开启远程管理、锁屏或不在控制台时显示对应原因。 |
+| 遮挡 Mac 屏幕（原幕帘模式） | `Curtain`、`ARDSessionCore`、能力原因 | 幕帘消息与布局标志（含 `FLAG_LOGIN_WINDOW`）、按原因区分的不可用文案（`UnavailableReason`）、开启时说明/留言编辑对话框；首屏文案改为「遮挡 Mac 屏幕」，仅标准模式显示，已遮挡时高亮并可直接取消 | **已实现** | 仅在标准模式且服务器允许控制时可用，高性能模式只在详情显示“仅标准模式可用”；Mac 未开启远程管理、锁屏或不在控制台时显示对应原因。 |
 | SSH 隧道 | `SwiftSSH2`、`SSHConnection`、隧道界面 | 基于 ConnectBot sshlib（cbssh，Kotlin/JVM 0.6.16）的薄封装：密码/公钥/键盘交互认证、OpenSSH/PEM 私钥与 `bcrypt_pbkdf` 口令、TOFU 与已知主机管理；与参考实现一样仅承载标准模式 | **已实现** | 协议与密码学由 cbssh 负责；`core/ssh` 只保留流桥接、提示回调与策略层。私钥以 Keystore 密文保存；主机密钥变化会阻断连接并要求重新确认。 |
 | SFTP 浏览 | `SFTPClient`、`FileAccess`、文件面板 | 基于 cbssh suspending SFTP v3 客户端的薄封装，实现列表、上级目录、上传、下载、删除、重命名和创建目录；会话内浏览器提供列表、上级目录、下载与上传 | **部分实现** | 支持独立文件登录、隧道内专用传输连接和带进度的队列；独立连接不可用时共享隧道。 |
 | 普通 VNC 回落 | `SwiftVNCClient`、`ConnectionLadder` | 已移除（`VncSession`/`VncEncodings` 死代码已删除）；Android 仅面向 Apple Screen Sharing（`RFB 003.889`） | **设计决定** | 传统普通 VNC 明确不在 Android 客户端范围内。 |
@@ -46,9 +46,9 @@
 | 后台与重连 | Swift `SessionSupport`、连接阶梯和场景生命周期 | 前台连接、手动地址最多 4 次指数退避重连（1/2/4/8 秒）、登录/显示变化期间暂存输入重放、高性能恢复重申、后台释放音频焦点并停止媒体 | **部分实现** | Android 不维持后台会话；通过 DNS-SD 授权的目标需要回到电脑库重新选择网络授权。 |
 | 可访问性 | Swift 可访问性标识、VoiceOver 和动态字体测试 | Compose 语义、TalkBack 标签、自定义语义动作和稳定测试标识 | **部分实现** | 远端应用控件仍是像素画面；Android 标签覆盖本地控件，不覆盖远端桌面层级。 |
 | 隐私与备份 | Swift Keychain/数据保护和隐私设置 | `FLAG_SECURE`、私有 SQLite、`allowBackup=false`、备份规则、可选 Keystore/生物识别密码存储 | **已实现** | 桌面缩略图只存应用私有 SQLite、不参与备份；密码默认不保存，启用后仅保存 Keystore 密文。 |
-| 控制模式与快捷键 | `setControlMode`（观察/控制/独占）、`ShortcutCatalog`、幕帘备注 | “输入与控制”二级页中的三种模式选项、完整快捷键目录、幕帘备注编辑、安全输入/显示器睡眠状态提示、扩展 keysym 与数字键盘 | **已实现** | 独占模式需要服务器接受；快捷键为即时按下/释放，不模拟长按保持时长。 |
+| 控制模式、键盘与快捷键 | `setControlMode`（观察/控制/独占）、`ShortcutCatalog`、`InputMode`、`InputPanel` | 更多首屏三段控制方式（观察/控制/独占，带说明，观察下可切回控制，只读时禁用并说明原因；原生多点触控作为桌面触控的自动能力）；控制条键盘按钮重复点按循环切换系统键盘 / Mac 键盘 / 快捷键，图标同步（键盘/⌘/闪电）并记住上次选择；系统键盘恢复单行辅助键条，Mac 键盘与快捷键为不压缩画面的悬浮面板；快捷键无标签、按四类分组以键帽排列并限高滚动 | **已实现** | 独占模式需要服务器接受；快捷键为即时按下/释放，不模拟长按保持时长；触控方式保持单击在触控板/桌面触控之间切换。 |
 | 会话内模式切换 | 无（模式在连接时固定） | 已移除更多菜单中的标准/高性能切换入口，仅在电脑设置中选择模式并重新连接 | **已对齐** | 与 Swift 一致，会话建立后不切换传输模式；修改模式需要断开后以新设置重连。 |
-| 设置 | `SessionPreferences`（默认面板、自然滚动、指针速度、剪贴板模式、HDR、静音） | SharedPreferences 中的设置对话框；剪贴板关闭/手动/自动、自然滚动、指针速度（25%–300%）、默认触控板模式和默认静音 | **已实现** | 不含外接显示器边缘设置。 |
+| 设置 | `SessionPreferences`（默认面板、自然滚动、指针速度、HDR、静音、上次键盘面板标签） | SharedPreferences 中的设置对话框；自然滚动、指针速度（25%–300%）、默认触控板模式、默认静音与键盘面板标签持久化；剪贴板共享在电脑配置中单独设置 | **已实现** | 不含外接显示器边缘设置。 |
 | 捐赠、App Store 与 Apple 专属界面 | Swift StoreKit 和 App Store 资源 | 不属于 Android 客户端 | **设计决定** | Android 分发、计费和品牌需要单独的产品决定，不属于协议移植工作。 |
 
 ## 目录与分层对照

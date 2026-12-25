@@ -1,0 +1,658 @@
+// Copyright © 2026 Luiginette contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package net.zzjin.luiginette.desktop
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import net.zzjin.luiginette.CardShape
+import net.zzjin.luiginette.KeyboardTab
+import net.zzjin.luiginette.R
+import net.zzjin.luiginette.bottomOverlaySafeInsets
+import net.zzjin.luiginette.interaction.Auxiliary
+import net.zzjin.luiginette.interaction.Keyboard
+import net.zzjin.luiginette.interaction.Keys
+import net.zzjin.luiginette.interaction.Latch
+import net.zzjin.luiginette.interaction.Zoom
+import net.zzjin.luiginette.overlayBarInsets
+import net.zzjin.luiginette.sessionTopBarInsets
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val StripOuterPadding = 8.dp
+private val StripToolSize = 48.dp
+private val FloatingKeyboardStripGap = 8.dp
+
+/**
+ * Distance from the window bottom to the top of the expanded horizontal control strip, plus a
+ * small gap. Mirrors the strip's corner-aligned padding and tool height, including the extra
+ * bottom padding applied when a landscape/gesture end inset is larger than the bottom inset.
+ */
+internal fun controlStripClearancePx(
+    insets: WindowInsets,
+    density: Density,
+    direction: LayoutDirection,
+): Float {
+    val bottom = insets.getBottom(density)
+    val end = if (direction == LayoutDirection.Ltr) {
+        insets.getRight(density, direction)
+    } else {
+        insets.getLeft(density, direction)
+    }
+    return maxOf(bottom, end) + with(density) {
+        (StripOuterPadding + StripToolSize + FloatingKeyboardStripGap).toPx()
+    }
+}
+
+@Composable
+internal fun ControlStrip(
+    ui: Controls,
+    input: DesktopInput,
+    actions: DesktopActions,
+    readOnly: Boolean,
+    enabled: Boolean,
+    canTouch: Boolean = false,
+    name: String = "",
+    size: IntSize = IntSize.Zero,
+    pickFolder: () -> Unit = {},
+    pickFile: () -> Unit,
+    onSftpUpload: (String) -> Unit = {},
+    onFullScreen: (Boolean) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    // The IME is already removed from the column via imePadding, so only bars/cutouts/gesture
+    // insets belong here; reading raw ime insets on the end edge would shift the strip left.
+    val safeInsets = overlayBarInsets()
+    val endInset = if (layoutDirection == LayoutDirection.Ltr) {
+        safeInsets.getRight(density, layoutDirection)
+    } else {
+        safeInsets.getLeft(density, layoutDirection)
+    }
+    val bottomInset = safeInsets.getBottom(density)
+    // Keep the same visual corner gap on the end and bottom edges. The system bar,
+    // cutout and gesture insets differ per edge; padding only the smaller side up to
+    // the larger inset keeps the toggle button clear of both without drifting.
+    val extraEnd = with(density) { (bottomInset - endInset).coerceAtLeast(0).toDp() }
+    val extraBottom = with(density) { (endInset - bottomInset).coerceAtLeast(0).toDp() }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().windowInsetsPadding(safeInsets)
+            .padding(end = extraEnd, bottom = extraBottom)
+            .padding(StripOuterPadding),
+    ) {
+        val vertical = maxWidth > maxHeight && maxHeight >= 268.dp && !ui.keyboard
+        val length = if (vertical) maxHeight else maxWidth
+        val slots = ((length - 72.dp) / 48.dp).toInt() - if (ui.fullScreen) 2 else 0
+        val compact = slots < 5
+        val showFit = input.zoom != Zoom.Fit
+        val hasLeadingTools = !readOnly && slots >= 3
+        val bar: @Composable () -> Unit = {
+            Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("control-strip")) {
+                val buttons: @Composable () -> Unit = {
+                    if (!readOnly && slots >= 4) {
+                        val native = !readOnly && nativeTouchActive(ui.relative, canTouch)
+                        val mode = when {
+                            ui.relative -> stringResource(R.string.desk_relative)
+                            native -> stringResource(R.string.desk_touch) + " · " + stringResource(R.string.native_touch)
+                            else -> stringResource(R.string.desk_touch) + " · " + stringResource(R.string.simulated_touch)
+                        }
+                        Tool("toggle-input-mode", R.string.desk_input_mode, enabled, mode, {
+                            ui.touchChosen = true
+                            ui.relative = !ui.relative
+                        }) {
+                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                Glyph(if (ui.relative) Glyph.Trackpad else Glyph.Touch, enabled)
+                                if (native) {
+                                    Box(
+                                        Modifier.align(Alignment.BottomEnd).size(7.dp)
+                                            .testTag("native-touch-dot").clip(CircleShape)
+                                            .background(NativeTouchDot)
+                                            .border(1.5.dp, Chrome, CircleShape),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!readOnly && slots >= 3) {
+                        val tabLabel = stringResource(keyboardTabLabel(ui.keyboardTab))
+                        Tool("input-panel", R.string.desk_keyboard, enabled, tabLabel, onClick = {
+                            if (ui.keyboard) {
+                                val next = KeyboardTab.entries[(ui.keyboardTab.ordinal + 1) % KeyboardTab.entries.size]
+                                ui.keyboardTab = next
+                                actions.setKeyboardTab(next)
+                            } else {
+                                ui.keyboard = true
+                                ui.panel = Panel.None
+                            }
+                        }) {
+                            when (ui.keyboardTab) {
+                                KeyboardTab.SYSTEM -> Glyph(Glyph.Keyboard, enabled)
+                                KeyboardTab.MAC -> Glyph(Glyph.Command, enabled)
+                                KeyboardTab.SHORTCUTS -> Glyph(Glyph.Shortcuts, enabled)
+                            }
+                        }
+                    }
+                    if (!readOnly && !compact) {
+                        Tool("paste-text", R.string.desk_type_clipboard, enabled, onClick = {
+                            input.reset()
+                            context.paste(actions, true)
+                        }) { Glyph(Glyph.Paste, enabled) }
+                    }
+                    Tool("files-menu", R.string.files_title, enabled, onClick = {
+                        ui.keyboard = false
+                        ui.panel = Panel.Files
+                    }) { Glyph(Glyph.Files, enabled) }
+                    if (hasLeadingTools) StripDivider(vertical)
+                    AnimatedVisibility(
+                        visible = showFit,
+                        enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
+                        exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
+                    ) {
+                        if (vertical) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
+                                    Glyph(Glyph.Fit, true)
+                                }
+                                StripDivider(true)
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
+                                    Glyph(Glyph.Fit, true)
+                                }
+                                StripDivider(false)
+                            }
+                        }
+                    }
+                    Box {
+                        Tool("more-menu", R.string.desk_more, onClick = {
+                            ui.keyboard = false
+                            ui.panel = Panel.More
+                        }) { Icon(Icons.Default.MoreVert, null) }
+                        MoreMenu(ui, actions, name, size)
+                        FilesMenu(ui, actions, enabled, pickFile, pickFolder, onSftpUpload)
+                    }
+                    AnimatedVisibility(
+                        visible = ui.fullScreen,
+                        enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
+                        exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
+                    ) {
+                        val exitFullScreen: @Composable () -> Unit = {
+                            Tool("exit-full-screen", R.string.desk_exit_full, onClick = { onFullScreen(false) }) {
+                                Glyph(Glyph.ExitFullScreen, true)
+                            }
+                        }
+                        val closeSession: @Composable () -> Unit = {
+                            Tool("full-screen-close", R.string.desk_disconnect, onClick = {
+                                ui.keyboard = false
+                                ui.panel = Panel.Disconnect
+                            }) {
+                                Glyph(Glyph.Close, true, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        if (vertical) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                exitFullScreen()
+                                closeSession()
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                exitFullScreen()
+                                closeSession()
+                            }
+                        }
+                    }
+                }
+                if (vertical) Column(Modifier.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }
+                else Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
+            }
+        }
+        val strip: @Composable () -> Unit = {
+            AnimatedVisibility(
+                visible = !ui.collapsed,
+                enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
+                exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
+            ) { bar() }
+            Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+                shadowElevation = 6.dp) {
+                Tool(
+                    if (ui.collapsed) "expand-controls" else "collapse-controls",
+                    if (ui.collapsed) R.string.desk_expand else R.string.desk_collapse,
+                    onClick = { ui.collapsed = !ui.collapsed },
+                ) {
+                    Icon(when {
+                        vertical && ui.collapsed -> Icons.Default.KeyboardArrowUp
+                        vertical -> Icons.Default.KeyboardArrowDown
+                        ui.collapsed -> Icons.AutoMirrored.Filled.KeyboardArrowLeft
+                        else -> Icons.AutoMirrored.Filled.KeyboardArrowRight
+                    }, null)
+                }
+            }
+        }
+        if (vertical) Column(Modifier.align(Alignment.BottomEnd), verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+        else Row(Modifier.align(Alignment.BottomEnd), horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+    }
+}
+
+internal fun DesktopInput.setZoom(mode: Zoom, animate: Boolean = mode == Zoom.Fit) {
+    zoomTo(mode, animate)
+}
+
+/** Non-full-screen session actions: quick disconnect and enter full screen, centered like Android chrome. */
+@Composable
+internal fun SessionToolbar(visible: Boolean, onClose: () -> Unit, onEnterFullScreen: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().windowInsetsPadding(sessionTopBarInsets())
+            .padding(top = SessionToolbarVerticalPadding),
+    ) {
+        AnimatedVisibility(
+            visible = visible,
+            modifier = Modifier.align(Alignment.TopCenter),
+            enter = slideInVertically(animationSpec = sessionTween()) { -it } + fadeIn(animationSpec = sessionTween()),
+            exit = slideOutVertically(animationSpec = sessionTween()) { -it } + fadeOut(animationSpec = sessionTween()),
+        ) {
+            Surface(
+                Modifier.testTag("session-toolbar"),
+                shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
+                shadowElevation = 6.dp,
+            ) {
+                Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Tool("close-session", R.string.desk_disconnect, onClick = onClose) {
+                        Glyph(Glyph.Close, true, color = MaterialTheme.colorScheme.error)
+                    }
+                    Tool("enter-full-screen", R.string.desk_enter_full, onClick = onEnterFullScreen) {
+                        Glyph(Glyph.EnterFullScreen, true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tool(tag: String, label: Int, enabled: Boolean = true, state: String? = null,
+                 onClick: () -> Unit, icon: @Composable () -> Unit) {
+    val title = stringResource(label)
+    IconButton(
+        onClick,
+        Modifier.size(StripToolSize).testTag(tag).semantics {
+            contentDescription = title
+            if (state != null) stateDescription = state
+        },
+        enabled = enabled,
+        colors = IconButtonDefaults.iconButtonColors(
+            contentColor = Color.White,
+            disabledContentColor = Color.White.copy(alpha = 0.48f),
+        ),
+    ) { icon() }
+}
+
+@Composable
+private fun StripDivider(vertical: Boolean) {
+    Box(
+        Modifier.padding(4.dp).then(
+            if (vertical) Modifier.size(22.dp, 1.dp)
+            else Modifier.size(1.dp, 22.dp),
+        ).background(StripDividerInk, CircleShape),
+    )
+}
+
+@Composable
+internal fun SystemKeyboardPanel(input: DesktopInput, onClose: () -> Unit) {
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(bottomOverlaySafeInsets()).padding(horizontal = 6.dp, vertical = 4.dp)) {
+        Surface(shape = CardShape, color = Chrome, contentColor = Color.White, border = Rim,
+            shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth().testTag("keyboard-panel")) {
+            Row(Modifier.fillMaxWidth().padding(6.dp).testTag("system-keyboard-panel"),
+                verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).testTag("modifier-row"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val names = listOf(R.string.desk_control_key, R.string.desk_option_key, R.string.desk_shift_key,
+                        R.string.desk_command_key, R.string.desk_fn_key)
+                    val faces = listOf("⌃", "⌥", "⇧", "⌘", stringResource(R.string.desk_fn_key))
+                    for (key in Auxiliary.entries) {
+                        Cap(faces[key.ordinal], stringResource(names[key.ordinal]), "key-${key.name.lowercase()}",
+                            input.modifiers[key] ?: Latch.Off) { input.modifier(key) }
+                    }
+                    val special = listOf(
+                        Triple(Keys.Escape, R.string.desk_esc, stringResource(R.string.desk_esc)),
+                        Triple(Keys.Tab, R.string.desk_tab, "⇥"), Triple(Keys.Backspace, R.string.desk_delete, "⌫"),
+                        Triple(Keys.Left, R.string.desk_left, "←"), Triple(Keys.Down, R.string.desk_down, "↓"),
+                        Triple(Keys.Up, R.string.desk_up, "↑"), Triple(Keys.Right, R.string.desk_right, "→"),
+                    )
+                    for ((symbol, title, glyph) in special) {
+                        KeySymbolCap(glyph, stringResource(title), "key-$symbol", symbol, input)
+                    }
+                    for (n in 1..12) {
+                        val title = stringResource(R.string.desk_function_key, n)
+                        val symbol = Keys.F1 + n - 1
+                        KeySymbolCap(title, title, "key-f$n", symbol, input)
+                    }
+                }
+                Tool("hide-keyboard", R.string.desk_hide_keyboard, onClick = onClose) {
+                    Icon(Icons.Default.KeyboardArrowDown, null)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeySymbolCap(glyph: String, title: String, tag: String, symbol: Int, input: DesktopInput) {
+    val pressId = remember(tag) { 0x20000 or (tag.hashCode() and 0xffff) }
+    val currentInput by rememberUpdatedState(input)
+    var held by remember(tag) { mutableStateOf(false) }
+    DisposableEffect(tag) {
+        onDispose {
+            if (currentInput.keyboard.onScreenUp(pressId)) currentInput.publish()
+        }
+    }
+    val tap: () -> Unit = {
+        currentInput.keyboard.stroke(symbol)
+        currentInput.publish()
+    }
+    Cap(
+        glyph = glyph,
+        title = title,
+        tag = tag,
+        pressed = held,
+        gesture = Modifier
+            .semantics { onClick { tap(); true } }
+            .pointerInput(tag, symbol) {
+                coroutineScope {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        held = true
+                        currentInput.keyboard.onScreenDown(pressId, symbol)
+                        currentInput.publish()
+                        val repeater = launch {
+                            delay(Keyboard.REPEAT_DELAY_MS)
+                            while (currentInput.keyboard.onScreenRepeat(pressId)) {
+                                delay(Keyboard.REPEAT_INTERVAL_MS)
+                            }
+                        }
+                        try {
+                            waitForUpOrCancellation()
+                        } finally {
+                            repeater.cancel()
+                            held = false
+                            if (currentInput.keyboard.onScreenUp(pressId)) currentInput.publish()
+                        }
+                    }
+                }
+            },
+        press = tap,
+    )
+}
+
+@Composable
+private fun Cap(
+    glyph: String,
+    title: String,
+    tag: String,
+    latch: Latch? = null,
+    pressed: Boolean = false,
+    gesture: Modifier? = null,
+    press: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val state = when (latch) {
+        Latch.Off -> stringResource(R.string.desk_off)
+        Latch.Once -> stringResource(R.string.desk_once)
+        Latch.Locked -> stringResource(R.string.desk_locked)
+        null -> null
+    }
+    val active = latch == Latch.Once || latch == Latch.Locked || pressed
+    val activeFace = MaterialTheme.colorScheme.primary
+    val activeInk = MaterialTheme.colorScheme.onPrimary
+    Box(Modifier.size(50.dp).testTag(tag).semantics {
+        contentDescription = title
+        role = Role.Button
+        if (state != null) stateDescription = state
+    }.then(gesture ?: Modifier.clickable(interactionSource = interactionSource, indication = null,
+        role = Role.Button, onClick = press))
+        .padding(2.dp).clip(MaterialTheme.shapes.extraSmall)
+        .background(
+            if (active) activeFace else KeyControlFace,
+        ), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text(glyph, color = if (active) activeInk else Color.White,
+                fontSize = if (glyph.length > 1) 14.sp else 20.sp, maxLines = 1)
+            Box(Modifier.size(10.dp, 11.dp), contentAlignment = Alignment.Center) {
+                if (latch == Latch.Locked) Icon(Icons.Default.Lock, null,
+                    tint = if (active) activeInk else Color.White, modifier = Modifier.size(9.dp))
+            }
+        }
+    }
+}
+
+internal enum class Glyph {
+    Close, Touch, Trackpad, Keyboard, Command, Shortcuts, Paste, Files, Actual, Fit,
+    EnterFullScreen, ExitFullScreen, VolumeUp, VolumeOff, Hdr, Adaptive, Curtain,
+}
+
+/** Device-independent 24 unit strokes for the desktop commands absent from material-icons-core. */
+@Composable
+internal fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White) {
+    val ink = color.copy(alpha = if (enabled) 1f else 0.45f)
+    Canvas(Modifier.size(24.dp)) {
+        val stroke = Stroke(1.75f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        scale(size.width / 24f, pivot = Offset.Zero) {
+            fun line(x: Int, y: Int, u: Int, v: Int) = drawLine(ink, Offset(x.toFloat(), y.toFloat()),
+                Offset(u.toFloat(), v.toFloat()), 1.75f, StrokeCap.Round)
+            fun outline(x: Float, y: Float, w: Float, h: Float) = drawRoundRect(ink,
+                Offset(x, y), Size(w, h), CornerRadius(2f), style = stroke)
+            when (glyph) {
+                Glyph.Close -> {
+                    line(5, 5, 19, 19); line(19, 5, 5, 19)
+                }
+                Glyph.Keyboard -> {
+                    outline(1f, 5f, 22f, 14f)
+                    for (x in 5..19 step 3) for (y in 9..12 step 3) drawCircle(ink, 0.95f, Offset(x.toFloat(), y.toFloat()))
+                    line(8, 16, 16, 16)
+                }
+                Glyph.Paste -> {
+                    outline(5f, 4f, 14f, 17f)
+                    drawRoundRect(ink, Offset(8f, 2f), Size(8f, 5f), CornerRadius(2f))
+                    line(9, 11, 15, 11); line(9, 15, 13, 15)
+                }
+                Glyph.Files -> {
+                    drawPath(Path().apply {
+                        moveTo(3f, 7.2f); quadraticTo(3f, 5.4f, 4.8f, 5.4f)
+                        lineTo(9.2f, 5.4f); lineTo(11.2f, 7.5f); lineTo(19.2f, 7.5f)
+                        quadraticTo(21f, 7.5f, 21f, 9.3f); lineTo(21f, 17f)
+                        quadraticTo(21f, 18.8f, 19.2f, 18.8f); lineTo(4.8f, 18.8f)
+                        quadraticTo(3f, 18.8f, 3f, 17f); close()
+                    }, ink, style = stroke)
+                }
+                Glyph.Actual -> {
+                    drawCircle(ink, 7f, Offset(10f, 10f), style = stroke)
+                    line(16, 16, 21, 21)
+                    line(10, 8, 11, 7); line(11, 7, 11, 13); line(9, 13, 13, 13)
+                }
+                Glyph.Fit -> {
+                    for (x in listOf(3, 21)) for (y in listOf(4, 20)) {
+                        line(x, y, if (x == 3) 8 else 16, y); line(x, y, x, if (y == 4) 9 else 15)
+                    }
+                    drawCircle(ink, 3.6f, Offset(11f, 11f), style = stroke)
+                    line(13, 13, 17, 17)
+                }
+                Glyph.EnterFullScreen -> {
+                    line(9, 9, 4, 4); line(4, 4, 4, 9); line(4, 4, 9, 4)
+                    line(15, 15, 20, 20); line(20, 20, 20, 15); line(20, 20, 15, 20)
+                }
+                Glyph.ExitFullScreen -> {
+                    line(4, 4, 9, 9); line(9, 9, 5, 9); line(9, 9, 9, 5)
+                    line(20, 20, 15, 15); line(15, 15, 19, 15); line(15, 15, 15, 19)
+                }
+                Glyph.Trackpad -> {
+                    outline(2f, 4f, 20f, 16f)
+                    drawPath(Path().apply {
+                        moveTo(8f, 7f); lineTo(9f, 17f); lineTo(12f, 14f); lineTo(17f, 13f); close()
+                    }, ink)
+                }
+                Glyph.Touch -> {
+                    drawArc(ink, 150f, 240f, false, Offset(3f, 2f), Size(12f, 12f), style = stroke)
+                    drawPath(Path().apply {
+                        moveTo(7f, 15f); lineTo(7f, 8f); cubicTo(7f, 5f, 11f, 5f, 11f, 8f)
+                        lineTo(11f, 12f); lineTo(17f, 12f); quadraticTo(21f, 12f, 20f, 16f)
+                        lineTo(18f, 22f); lineTo(9f, 22f); lineTo(3f, 16f); quadraticTo(2f, 12f, 7f, 15f)
+                    }, ink, style = stroke)
+                }
+                Glyph.Command -> {
+                    outline(1f, 5f, 22f, 14f)
+                    val mark = Stroke(1.3f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    for (x in listOf(9.3f, 14.7f)) for (y in listOf(9.3f, 14.7f)) {
+                        drawCircle(ink, 1.45f, Offset(x, y), style = mark)
+                    }
+                    for (y in listOf(9.3f, 14.7f)) {
+                        drawLine(ink, Offset(9.3f, y), Offset(14.7f, y), 1.3f, StrokeCap.Round)
+                    }
+                    for (x in listOf(9.3f, 14.7f)) {
+                        drawLine(ink, Offset(x, 9.3f), Offset(x, 14.7f), 1.3f, StrokeCap.Round)
+                    }
+                }
+                Glyph.Shortcuts -> {
+                    outline(1f, 5f, 22f, 14f)
+                    drawPath(Path().apply {
+                        moveTo(12.9f, 7.1f); lineTo(8.4f, 12.7f); lineTo(11.3f, 12.7f)
+                        lineTo(10.9f, 16.9f); lineTo(15.6f, 11.1f); lineTo(12.6f, 11.1f); close()
+                    }, ink)
+                }
+                Glyph.VolumeUp, Glyph.VolumeOff -> {
+                    drawPath(Path().apply {
+                        moveTo(4f, 9.5f); lineTo(7.4f, 9.5f); lineTo(12f, 5.6f)
+                        lineTo(12f, 18.4f); lineTo(7.4f, 14.5f); lineTo(4f, 14.5f); close()
+                    }, ink, style = stroke)
+                    if (glyph == Glyph.VolumeUp) {
+                        drawArc(ink, -40f, 80f, false, Offset(12f, 7.5f), Size(6f, 9f), style = stroke)
+                        drawArc(ink, -42f, 84f, false, Offset(12f, 5f), Size(11f, 14f), style = stroke)
+                    } else {
+                        line(15, 9, 20, 15); line(20, 9, 15, 15)
+                    }
+                }
+                Glyph.Hdr -> {
+                    outline(2f, 5f, 20f, 14f)
+                    val text = Stroke(1.35f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    fun glyphLine(x: Float, y: Float, u: Float, v: Float) =
+                        drawLine(ink, Offset(x, y), Offset(u, v), 1.35f, StrokeCap.Round)
+                    // H
+                    glyphLine(5.3f, 9.4f, 5.3f, 14.6f)
+                    glyphLine(7.7f, 9.4f, 7.7f, 14.6f)
+                    glyphLine(5.3f, 12f, 7.7f, 12f)
+                    // D
+                    drawPath(Path().apply {
+                        moveTo(9.9f, 14.6f); lineTo(9.9f, 9.4f); lineTo(11.2f, 9.4f)
+                        cubicTo(12.8f, 9.4f, 13.4f, 10.5f, 13.4f, 12f)
+                        cubicTo(13.4f, 13.5f, 12.8f, 14.6f, 11.2f, 14.6f); close()
+                    }, ink, style = text)
+                    // R
+                    drawPath(Path().apply {
+                        moveTo(15.5f, 14.6f); lineTo(15.5f, 9.4f); lineTo(17.1f, 9.4f)
+                        cubicTo(18.2f, 9.4f, 18.6f, 10.1f, 18.6f, 10.8f)
+                        cubicTo(18.6f, 11.6f, 18.2f, 12.2f, 17.1f, 12.2f); lineTo(15.5f, 12.2f)
+                    }, ink, style = text)
+                    glyphLine(17.0f, 12.2f, 18.5f, 14.6f)
+                }
+                Glyph.Adaptive -> {
+                    drawPath(Path().apply {
+                        moveTo(12f, 3.8f); lineTo(14.3f, 9f); lineTo(20f, 9.5f)
+                        lineTo(15.7f, 13.3f); lineTo(17f, 18.9f); lineTo(12f, 16f)
+                        lineTo(7f, 18.9f); lineTo(8.3f, 13.3f); lineTo(4f, 9.5f); lineTo(9.7f, 9f); close()
+                    }, ink, style = stroke)
+                }
+                Glyph.Curtain -> {
+                    outline(3f, 4f, 18f, 12.5f)
+                    line(8, 20, 16, 20); line(12, 16, 12, 20)
+                    drawRoundRect(ink, Offset(9.3f, 8.5f), Size(5.4f, 4.6f), CornerRadius(1.2f), style = stroke)
+                    drawArc(ink, 180f, 180f, false, Offset(10.3f, 6.3f), Size(3.4f, 4.4f), style = stroke)
+                }
+            }
+        }
+    }
+}
+
+internal fun keyboardTabLabel(tab: KeyboardTab): Int = when (tab) {
+    KeyboardTab.SYSTEM -> R.string.input_panel_system
+    KeyboardTab.MAC -> R.string.input_panel_mac
+    KeyboardTab.SHORTCUTS -> R.string.input_panel_shortcuts
+}
+
+private val NativeTouchDot = Color(0xFF34C759)

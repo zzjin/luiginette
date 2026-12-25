@@ -1,0 +1,296 @@
+// Copyright © 2026 Turing Software, LLC
+// Copyright © 2026 Luiginette contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Kotlin adaptation of Marionette's ARDProtocol pasteboard tests.
+
+package net.zzjin.luiginette.clipboard
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.EOFException
+import java.nio.ByteBuffer
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.Inflater
+import kotlin.random.Random
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MacClipboardTest {
+    private val token = 0xdeadbeef.toInt()
+    private val utf8 = "public.utf8-plain-text"
+
+    @Test fun fetchCarriesAllTokenBitsInNetworkOrder() {
+        assertArrayEquals(byteArrayOf(11, 0, 0, 0, -34, -83, -66, -17), MacClipboard.fetch(token))
+    }
+
+    @Test fun sendFramesOneUtf8ItemInAnUnfinishedSyncFlushedStream() {
+        val text = "héllo\u0000🍎\n"
+        val message = MacClipboard.send(text)
+        val input = DataInputStream(message.inputStream())
+        assertEquals(0x1f000000, input.readInt())
+        assertEquals(0, input.readInt())
+        val expected = item(utf8, text.toByteArray())
+        assertEquals(expected.size, input.readInt())
+        val length = input.readInt()
+        assertEquals(input.available(), length)
+        assertArrayEquals(byteArrayOf(0, 0, -1, -1), message.takeLast(4).toByteArray())
+        val inflater = Inflater()
+        try {
+            inflater.setInput(message, 16, length)
+            val archive = ByteArray(expected.size + 1)
+            assertEquals(expected.size, inflater.inflate(archive))
+            assertArrayEquals(expected, archive.copyOf(expected.size))
+            assertFalse(inflater.finished())
+            assertTrue(inflater.needsInput())
+        } finally {
+            inflater.end()
+        }
+    }
+
+    @Test fun textAndHtmlTravelAsFlavoursOfOneItem() {
+        val content = ClipboardContent("hé 🍎", "<b>hé 🍎</b>")
+        assertEquals(content, receiveContent(MacClipboard.send(content), 0))
+        assertEquals(content.text, receive(MacClipboard.send(content), 0))
+        val separate = item(utf8, "first".toByteArray()) + item("public.html", "second".toByteArray())
+        assertEquals(ClipboardContent("first"), receiveContent(reply(separate)))
+    }
+
+    @Test fun htmlOnlySupportsAppleAndMimeNamesAndStillRequiresTheRequestedToken() {
+        for (name in listOf("public.html", "Apple HTML pasteboard type", "text/html", "")) {
+            val archive = bytes {
+                writeInt(1)
+                flavour(name, "<b>rich</b>".toByteArray(), listOf("public.mime-type" to "text/html"))
+            }
+            assertEquals(ClipboardContent("", "<b>rich</b>"), receiveContent(reply(archive)))
+            assertNull(receiveContent(reply(archive), token + 1))
+            assertNull(receiveContent(reply(archive + byteArrayOf(1))))
+        }
+    }
+
+    @Test fun badOrOversizeHtmlDoesNotLosePlainText() {
+        val over = ClipboardContent("é", "a".repeat(262143))
+        assertFalse(MacClipboard.canSend(over))
+        assertFalse(MacClipboard.canSend(ClipboardContent("a", "\uD800")))
+        assertThrows(IllegalArgumentException::class.java) { MacClipboard.send(over) }
+        for (html in listOf(byteArrayOf(-1), over.html!!.toByteArray(), byteArrayOf())) {
+            val archive = bytes {
+                writeInt(2)
+                flavour("public.html", html)
+                flavour(utf8, over.text.toByteArray())
+            }
+            assertEquals(ClipboardContent(over.text), receiveContent(reply(archive)))
+        }
+    }
+
+    private fun receiveContent(frame: ByteArray, expected: Int = token): ClipboardContent? {
+        val input = DataInputStream(frame.inputStream())
+        return MacClipboard.receiveContent(input.readUnsignedByte(), input, expected)
+    }
+
+    @Test fun emptyTextClearsRatherThanPromisingAFutureValue() {
+        val message = MacClipboard.send("")
+        assertEquals(4, ByteBuffer.wrap(message).getInt(8))
+        assertNull(receive(message, 0))
+    }
+
+    @Test fun onlyTheRequestedTokenCanSupplyText() {
+        val message = reply(item(utf8, "requested".toByteArray()))
+        assertNull(receive(message, null))
+        assertNull(receive(message, token + 1))
+        assertEquals("requested", receive(message))
+        assertNull(receive(message.clone().apply { this[2] = 1 }))
+        assertNull(receive(MacClipboard.send("unsolicited"), null))
+        val cut = bytes { writeInt(0x03000000); field("unrelated".toByteArray()) }
+        assertNull(receive(cut))
+    }
+
+    @Test fun multiTokenMatchesExactWireToken() {
+        val message = reply(item(utf8, "matched".toByteArray()))
+        val input1 = DataInputStream(message.inputStream())
+        val pair = MacClipboard.receiveContent(input1.readUnsignedByte(), input1, setOf(1, token, 2))
+        assertEquals(token, pair?.first)
+        assertEquals(ClipboardContent("matched"), pair?.second)
+        val input2 = DataInputStream(message.inputStream())
+        assertNull(MacClipboard.receiveContent(input2.readUnsignedByte(), input2, setOf(1, 2)))
+    }
+
+    @Test fun skippedArchivesAreDrainedInSmallChunksEvenWhenTheirContentsAreInvalid() {
+        for ((size, expected) in listOf(500_000 to null, 500_000 to token + 1, 8_000_000 to token)) {
+            val frame = bytes {
+                writeInt(0x1f000000)
+                writeInt(token)
+                writeInt(size)
+                writeInt(size)
+                write(ByteArray(size))
+                writeByte(2)
+            }
+            val input = DataInputStream(object : ByteArrayInputStream(frame) {
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    assertTrue(b.size <= 8192)
+                    return super.read(b, off, len)
+                }
+            })
+            assertNull(MacClipboard.receive(input.readUnsignedByte(), input, expected))
+            assertEquals(2, input.readUnsignedByte())
+        }
+    }
+
+    @Test fun impossibleWireLengthsAndTruncatedFramesAreFatal() {
+        for (length in listOf(-1, Int.MAX_VALUE)) {
+            val cut = bytes { writeInt(0x03000000); writeInt(length) }
+            val paste = bytes { writeInt(0x1f000000); writeInt(token); writeInt(4); writeInt(length) }
+            assertThrows(IllegalArgumentException::class.java) { receive(cut) }
+            assertThrows(IllegalArgumentException::class.java) { receive(paste, null) }
+        }
+        val message = reply(item(utf8, "short".toByteArray())).dropLast(1).toByteArray()
+        for (expected in listOf(token, null)) {
+            val input = DataInputStream(message.inputStream())
+            assertThrows(EOFException::class.java) { MacClipboard.receive(input.readUnsignedByte(), input, expected) }
+        }
+    }
+
+    @Test fun theFirstTextItemPrefersUtf8AndIgnoresTagsBinaryFlavoursAndPromises() {
+        val archive = bytes {
+            write(item("public.png", byteArrayOf(-1)))
+            writeInt(4)
+            flavour(utf8, byteArrayOf())
+            flavour("NSStringPboardType", "old".toByteArray())
+            flavour("public.utf16-plain-text", "fallback".toByteArray(Charsets.UTF_16LE))
+            flavour(utf8, "first".toByteArray(), tags = listOf("key" to "value"))
+            write(item(utf8, "next".toByteArray()))
+        }
+        assertEquals("first", receive(reply(archive)))
+        assertNull(receive(reply(item("public.html", "<p>text</p>".toByteArray()))))
+        assertNull(receive(reply(item(utf8, byteArrayOf()))))
+    }
+
+    @Test fun onlyANamelessFlavourCanAcquireItsTypeFromAMimeTag() {
+        fun tagged(name: String) = bytes {
+            writeInt(1)
+            flavour(name, "tagged".toByteArray(), listOf("public.mime-type" to "text/plain"))
+        }
+        assertEquals("tagged", receive(reply(tagged(""))))
+        assertNull(receive(reply(tagged("public.png"))))
+    }
+
+    @Test fun utf16UsesTheByteOrderMarkOrDefaultsToLittleEndian() {
+        val text = "שלום 🌏"
+        for (data in listOf(
+            text.toByteArray(Charsets.UTF_16LE),
+            ("\ufeff" + text).toByteArray(Charsets.UTF_16BE),
+            ("\ufeff" + text).toByteArray(Charsets.UTF_16LE),
+        )) {
+            assertEquals(text, receive(reply(item("public.utf16-external-plain-text", data))))
+        }
+        assertEquals(text, receive(reply(item("public.plain-text", text.toByteArray()))))
+    }
+
+    @Test fun malformedTextIsNeverPastedWithReplacementCharacters() {
+        assertNull(receive(reply(item(utf8, byteArrayOf(-64, -128)))))
+        assertNull(receive(reply(item("public.utf16-plain-text", byteArrayOf(0, 1, 2)))))
+        assertNull(receive(reply(item("public.utf16-plain-text", byteArrayOf(0, -40)))))
+    }
+
+    @Test fun theTextLimitCountsUtf8BytesInBothDirections() {
+        val random = Random(7)
+        val text = buildString { repeat(256 * 1024) { append(random.nextInt(32, 127).toChar()) } }
+        val message = MacClipboard.send(text)
+        assertTrue(message.size > 8192)
+        assertEquals(text, receive(message, 0))
+        val over = "é".repeat(128 * 1024) + "!"
+        assertThrows(IllegalArgumentException::class.java) { MacClipboard.send(over) }
+        assertNull(receive(reply(item(utf8, over.toByteArray()))))
+        assertNull(receive(reply(item("public.utf16-plain-text", over.toByteArray(Charsets.UTF_16LE)))))
+    }
+
+    @Test fun corruptOrMismatchedZlibStreamsDoNotReturnEvenAValidPrefix() {
+        val data = item(utf8, "valid".toByteArray())
+        val complete = reply(data)
+        assertEquals("valid", receive(complete))
+        assertNull(receive(complete.clone().apply { this[lastIndex]++ }))
+        assertNull(receive(complete.clone().apply { this[16] = 0 }))
+        for (length in listOf(0, -1, Int.MAX_VALUE, data.size - 1, data.size + 1)) {
+            assertNull(receive(complete.clone().apply { ByteBuffer.wrap(this).putInt(8, length) }))
+        }
+        assertNull(receive(reply(data + ByteArray(500_000), inflated = data.size)))
+        val flushed = MacClipboard.send("valid").dropLast(1).toByteArray()
+        ByteBuffer.wrap(flushed).putInt(12, flushed.size - 16)
+        assertNull(receive(flushed, 0))
+    }
+
+    @Test fun everyArchiveCountIsBoundedAndTheWholeArchiveMustBeWellFormed() {
+        val text = item(utf8, "text".toByteArray())
+        val tagged = bytes { writeInt(1); flavour("x", byteArrayOf(1), listOf("k" to "v")) }
+        for (offset in listOf(0, 4, 13, 17, 22, 27)) {
+            for (count in listOf(Int.MAX_VALUE, -1)) {
+                val bad = tagged.clone().apply { ByteBuffer.wrap(this).putInt(offset, count) }
+                assertNull(receive(reply(text + bad)))
+            }
+        }
+        assertNull(receive(reply(text + byteArrayOf(1))))
+        assertNull(receive(reply(text + item("x".repeat(1025), byteArrayOf(0)))))
+        assertNull(receive(reply(ByteArray(4096 * 4) + text)))
+    }
+
+    @Test fun mutationsWithinAnArchiveNeverDisturbTheNextMessage() {
+        val random = Random(5)
+        val original = item(utf8, "abc".toByteArray()) + item("public.rtf", ByteArray(40))
+        repeat(500) {
+            val mutated = original.clone()
+            mutated[random.nextInt(mutated.size)] = random.nextInt(256).toByte()
+            receive(reply(mutated))
+        }
+    }
+
+    private fun receive(frame: ByteArray, expected: Int? = token): String? {
+        val input = DataInputStream((frame + 2.toByte()).inputStream())
+        val text = MacClipboard.receive(input.readUnsignedByte(), input, expected)
+        assertEquals(2, input.readUnsignedByte())
+        assertEquals(0, input.available())
+        return text
+    }
+
+    private fun reply(archive: ByteArray, inflated: Int = archive.size): ByteArray = bytes {
+        writeInt(0x1f000000)
+        writeInt(token)
+        writeInt(inflated)
+        val compressed = ByteArrayOutputStream()
+        DeflaterOutputStream(compressed).use { it.write(archive) }
+        field(compressed.toByteArray())
+    }
+
+    private fun item(name: String, data: ByteArray): ByteArray = bytes {
+        writeInt(1)
+        flavour(name, data)
+    }
+
+    private fun DataOutputStream.flavour(name: String, data: ByteArray, tags: List<Pair<String, String>> = emptyList()) {
+        field(name.toByteArray())
+        writeInt(0)
+        writeInt(tags.size)
+        for ((key, value) in tags) {
+            field(key.toByteArray())
+            field(value.toByteArray())
+        }
+        field(data)
+    }
+
+    private fun DataOutputStream.field(data: ByteArray) {
+        writeInt(data.size)
+        write(data)
+    }
+
+    private fun bytes(block: DataOutputStream.() -> Unit): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use(block)
+        return bytes.toByteArray()
+    }
+}

@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "dev.luiginette"
+    namespace = "net.zzjin.luiginette"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
     defaultConfig {
-        applicationId = "dev.luiginette"
+        applicationId = "net.zzjin.luiginette"
         minSdk = 36
         targetSdk = 37
         versionCode = System.getenv("LUIGINETTE_VERSION_CODE")?.toIntOrNull() ?: 1

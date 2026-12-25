@@ -5,19 +5,19 @@
 
 Luiginette 是一个面向 Android 16 及以上版本的 Apple 屏幕共享（Apple Screen Sharing，`RFB 003.889`）客户端，使用 Kotlin 和 Jetpack Compose 编写。它直接连接 macOS 自带的“屏幕共享”服务，使用 Mac 本地账户通过 SRP 登录并加密整个会话，支持标准模式与高性能模式、原生文件传输、剪贴板同步以及 SSH 隧道和 SFTP 文件浏览。
 
-> **项目状态**：0.1.x 开发版，核心功能已完成真机连接验证。标准模式、高性能模式（H.264/HEVC 与 HDR 协商、AAC-ELD 音频、单个或两个虚拟显示器）、文件传输、剪贴板、幕帘以及 SSH/SFTP 等均已实现；实际启用的编码、HDR、双显示器和音频路径由设备解码能力与 Mac 协商结果决定。
+> **项目状态**：0.1.x 开发版，核心功能已完成真机连接验证。标准模式、高性能模式（H.264/HEVC 与 HDR 协商、AAC-ELD 音频、单个或两个虚拟显示器）、文件传输、剪贴板、遮挡 Mac 屏幕（原幕帘模式）以及 SSH/SFTP 等均已实现；实际启用的编码、HDR、双显示器和音频路径由设备解码能力与 Mac 协商结果决定。
 
 ## 功能特性
 
 - **Apple Screen Sharing 协议**：支持 Mac 账户 SRP 登录（类型 36，缺失时回退到类型 30 的 Diffie-Hellman 登录）、服务器证明校验、加密记录层和加密输入封装。仅支持 Apple 协议，不兼容普通 VNC 服务器。
-- **标准模式**：全质量与 Adaptive 画质、多显示器选择、光标形状、只读查看、观察/控制/独占模式、幕帘模式和键盘快捷键目录。
+- **标准模式**：全质量与 Adaptive 画质、多显示器选择、光标形状、只读查看、观察/控制/独占模式、遮挡 Mac 屏幕（原幕帘模式）和统一键盘面板（系统键盘 / Mac 键盘 / 快捷键）。
 - **高性能模式**：HEVC（支持时优先）与 H.264 视频、AAC-ELD 音频、HDR 协商、单个或两个虚拟显示器，以及周期性接收报告、带宽估计和丢包恢复。虚拟显示器可按设备窗口自适应并优先 Retina，也可匹配 Mac 的物理显示器。
 - **媒体实现**：纯 Kotlin/JCA 的 SRTP/SRTCP（RFC 3711 / RFC 6188，`AES_CM_256_HMAC_SHA1_80`）与 Android `MediaCodec` + `AudioTrack` 低延迟播放，无需 NDK 或原生媒体库。
-- **输入方式**：触控模拟指针、触控板模式、原生多点触控（服务器支持时）、物理键盘与鼠标、平滑滚动、触控板捏合/旋转与三指切换空间手势、中文输入法整句提交、修饰键锁定、屏幕辅助键条、Mac 键盘面板和组合键。
-- **文件与剪贴板**：原生文件上传、下载和拖放，带进度、取消和下载队列；文本/HTML 剪贴板手动或自动同步；直连桌面可单独登录 SSH 浏览和传输文件，隧道模式则沿用 SSH 登录。
+- **输入方式**：触控模拟指针、触控板模式、原生多点触控（服务器支持时）、物理键盘与鼠标、平滑滚动、触控板捏合/旋转与三指切换空间手势、中文输入法整句提交、修饰键锁定、单行屏幕辅助键条、悬浮 Mac 键盘面板和分组键帽式快捷键面板。
+- **文件与剪贴板**：原生文件上传、下载和拖放，带进度、取消和下载队列；文本/HTML 剪贴板在开启共享后自动双向同步；直连桌面可单独登录 SSH 浏览和传输文件，隧道模式则沿用 SSH 登录。
 - **发现与电脑库**：通过 DNS-SD 发现局域网中的 Mac，也支持手动添加主机名或地址；电脑配置保存在应用私有 SQLite 中，密码可选保存在 Android Keystore（支持生物识别保护）。
 - **SSH 隧道**：基于 ConnectBot SSH 客户端库（cbssh，Kotlin/JVM，Apache-2.0）的轻量封装，支持带口令的 OpenSSH 私钥（`bcrypt_pbkdf`）、未加密的 OpenSSH/PEM 私钥、密码、公钥和键盘交互认证，以及首次信任（TOFU）主机密钥校验和已知主机管理。
-- **显示与音频细节**：会话详情显示实际模式、编码、帧率、码率、丢包、控制模式、幕帘和声音状态；自动模式在高性能失败时回落到标准模式，显式高性能模式不会静默降级，会话内不提供模式切换。
+- **显示与音频细节**：会话详情显示实际模式、编码、帧率、码率、丢包、控制模式、遮挡 Mac 屏幕和声音状态；自动模式在高性能失败时回落到标准模式，显式高性能模式不会静默降级，会话内不提供模式切换。
 
 ## 系统要求
 
@@ -59,7 +59,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 标准模式通过加密 TCP 传输画面，没有声音；高性能模式提供声音和虚拟显示器。自动模式在连接阶段直接协商高性能，失败时回落到标准模式；显式选择“高性能”时只提示失败原因。会话内不提供模式切换，需要时在电脑设置中修改模式后重新连接。
 - 高性能虚拟显示器可按当前设备窗口大小自动调整并优先 Retina，也可以选择匹配 Mac 的实际显示器；第二块虚拟显示器以画中画显示，并支持独立的输入映射。
 - Android 17 上由系统本地网络选择器授权单台 Mac；显示附近全部电脑或手动连接未授权地址时，才会按需请求本地网络权限。
-- 剪贴板默认手动同步，可在设置中改为自动或关闭；设置中还提供自然滚动、默认触控板模式、触控板速度和默认静音。
+- 每台电脑的共享剪贴板默认开启（自动双向同步），可在电脑设置中关闭；全局设置中还提供自然滚动、默认触控板模式、触控板速度和默认静音。
 - 本应用不参与系统备份；正式构建会禁止截屏和最近任务预览。调试构建保留截屏能力，仅用于开发排查。
 
 ## 从源码构建
@@ -147,8 +147,8 @@ ANDROID_CLI_APKSIM=1 android apksim -- dumpsys --instance luiginette window wind
 ANDROID_CLI_APKSIM=1 android apksim -- logcat luiginette -t 200
 
 # 启动 Activity、结束进程或退出实例
-ANDROID_CLI_APKSIM=1 android apksim -- am --instance luiginette start -n dev.luiginette/.MainActivity
-ANDROID_CLI_APKSIM=1 android apksim -- am --instance luiginette force-stop dev.luiginette
+ANDROID_CLI_APKSIM=1 android apksim -- am --instance luiginette start -n net.zzjin.luiginette/.MainActivity
+ANDROID_CLI_APKSIM=1 android apksim -- am --instance luiginette force-stop net.zzjin.luiginette
 ANDROID_CLI_APKSIM=1 android apksim -- ctl luiginette quit
 ```
 
