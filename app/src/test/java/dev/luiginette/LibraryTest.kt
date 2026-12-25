@@ -115,6 +115,7 @@ class LibraryTest {
             app.onNodeWithTag("more-back").performClick()
             app.onNodeWithTag("more-back").performClick()
             app.onNodeWithTag("keyboard-shortcuts").performClick()
+            app.onNodeWithTag("shortcut-system-spotlight").assertIsDisplayed()
             app.onNodeWithTag("more-back").performClick()
             app.onNodeWithTag("session-details").performScrollTo().performClick()
             app.onNodeWithTag("more-back").performClick()

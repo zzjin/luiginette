@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -37,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -65,6 +66,8 @@ import androidx.compose.ui.unit.dp
 import dev.luiginette.OnProminent
 import dev.luiginette.ProminentFill
 import dev.luiginette.R
+import dev.luiginette.interaction.Shortcut
+import dev.luiginette.interaction.ShortcutCatalog
 import dev.luiginette.interaction.Zoom
 import dev.luiginette.session.ControlMode
 import dev.luiginette.session.SessionState
@@ -359,27 +362,83 @@ private fun FilesPage(
 @Composable
 private fun ShortcutsPage(actions: DesktopActions, dismiss: () -> Unit) {
     val context = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (category in dev.luiginette.interaction.ShortcutCatalog.categories) {
-            val titleRes = when (category) {
-                "system" -> R.string.shortcut_title_system
-                "windows" -> R.string.shortcut_title_windows
-                "editing" -> R.string.shortcut_title_editing
-                else -> R.string.shortcut_title_screenshots
-            }
-            Text(stringResource(titleRes), style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp))
-            for (shortcut in dev.luiginette.interaction.ShortcutCatalog.inCategory(category)) {
-                val resName = "shortcut_" + shortcut.id.replace('.', '_')
-                val resId = context.resources.getIdentifier(resName, "string", context.packageName)
-                val title = if (resId != 0) stringResource(resId) else shortcut.id
-                TextButton(
-                    onClick = { dismiss(); actions.performShortcut(shortcut.id) },
-                    modifier = Modifier.fillMaxWidth().testTag("shortcut-" + shortcut.id.replace('.', '-')),
-                ) {
-                    Text("$title  ${shortcut.symbols}", Modifier.fillMaxWidth())
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = (maxWidth / 104.dp).toInt().coerceIn(3, 6)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (category in ShortcutCatalog.categories) {
+                val titleRes = when (category) {
+                    "system" -> R.string.shortcut_title_system
+                    "windows" -> R.string.shortcut_title_windows
+                    "editing" -> R.string.shortcut_title_editing
+                    else -> R.string.shortcut_title_screenshots
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        stringResource(titleRes),
+                        Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val shortcuts = ShortcutCatalog.inCategory(category)
+                    for (row in shortcuts.chunked(columns)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (shortcut in row) {
+                                ShortcutKey(
+                                    shortcut = shortcut,
+                                    context = context,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { dismiss(); actions.performShortcut(shortcut.id) },
+                                )
+                            }
+                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutKey(
+    shortcut: Shortcut,
+    context: android.content.Context,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val resSuffix = shortcut.id.replace('.', '_')
+    val fullRes = context.resources.getIdentifier("shortcut_$resSuffix", "string", context.packageName)
+    val fullTitle = if (fullRes != 0) stringResource(fullRes) else shortcut.id
+    val shortRes = context.resources.getIdentifier("shortcut_short_$resSuffix", "string", context.packageName)
+    val label = if (shortRes != 0) stringResource(shortRes) else fullTitle
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        modifier = modifier.heightIn(min = 54.dp).testTag("shortcut-" + shortcut.id.replace('.', '-')).clip(shape)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                shortcut.symbols,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
