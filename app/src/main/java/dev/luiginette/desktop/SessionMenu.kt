@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -25,26 +26,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -55,18 +60,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.luiginette.OnProminent
 import dev.luiginette.ProminentFill
 import dev.luiginette.R
 import dev.luiginette.interaction.Zoom
 import dev.luiginette.session.ControlMode
+import dev.luiginette.session.SessionState
+
+private enum class MorePage { Root, Display, Input, Files, FileBrowser, Shortcuts, Details }
 
 private data class MenuEntry(
     val tag: String,
     val label: String,
     val selected: Boolean? = null,
-    val destructive: Boolean = false,
     val enabled: Boolean = true,
     val action: () -> Unit,
 )
@@ -77,11 +85,13 @@ internal fun MoreMenu(
     ui: Controls,
     input: DesktopInput,
     actions: DesktopActions,
+    name: String,
+    size: IntSize,
     enabled: Boolean,
     readOnly: Boolean,
-    slots: Int,
     pickFile: () -> Unit,
     pickFolder: () -> Unit,
+    onSftpUpload: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val dismiss = { ui.panel = Panel.None }
@@ -97,6 +107,10 @@ internal fun MoreMenu(
         }
     }
     if (ui.panel != Panel.More) return
+    var history by remember { mutableStateOf(listOf(MorePage.Root)) }
+    val page = history.last()
+    val openPage: (MorePage) -> Unit = { history = history + it }
+    val goBack: () -> Unit = { if (history.size > 1) history = history.dropLast(1) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = dismiss,
@@ -106,176 +120,386 @@ internal fun MoreMenu(
         dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)) },
         contentWindowInsets = { overlaySafeInsets() },
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Column(Modifier.fillMaxWidth()) {
+            if (page != MorePage.Root) {
+                val title = stringResource(when (page) {
+                    MorePage.Display -> R.string.menu_more_display
+                    MorePage.Input -> R.string.menu_more_input
+                    MorePage.Files -> R.string.menu_section_clipboard
+                    MorePage.FileBrowser -> R.string.files_title
+                    MorePage.Shortcuts -> R.string.shortcuts
+                    MorePage.Details -> R.string.desk_details
+                    MorePage.Root -> R.string.desk_more
+                })
+                PageHeader(title, goBack)
+            }
+            key(page) {
+                Column(
+                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when (page) {
+                        MorePage.Root -> RootPage(
+                            ui = ui,
+                            actions = actions,
+                            options = options,
+                            readOnly = readOnly,
+                            dismiss = dismiss,
+                            onPage = openPage,
+                        )
+                        MorePage.Display -> DisplayPage(input, options, actions, dismiss)
+                        MorePage.Input -> InputPage(ui, actions, options, enabled, readOnly, dismiss)
+                        MorePage.Files -> FilesPage(
+                            context, input, actions, options, enabled, dismiss, pickFile, pickFolder,
+                            onOpenFiles = { openPage(MorePage.FileBrowser) },
+                            onFetch = { fetch = true },
+                        )
+                        MorePage.FileBrowser -> FilesContent(actions, onSftpUpload, Modifier.fillMaxWidth())
+                        MorePage.Shortcuts -> ShortcutsPage(actions, dismiss)
+                        MorePage.Details -> DetailsPage(name, size, readOnly || ui.viewOnly, actions, options)
+                    }
+                }
+            }
+            DisconnectButton {
+                dismiss()
+                ui.panel = Panel.Disconnect
+            }
+        }
+    }
+}
+
+@Composable
+private fun RootPage(
+    ui: Controls,
+    actions: DesktopActions,
+    options: SessionState,
+    readOnly: Boolean,
+    dismiss: () -> Unit,
+    onPage: (MorePage) -> Unit,
+) {
+    val quick = mutableListOf<MenuEntry>()
+    if (options.highPerformance && actions.audioEnabled()) {
+        quick += MenuEntry("mute-sound", stringResource(R.string.mute_sound), selected = actions.isAudioMuted()) {
+            actions.setAudioMuted(!actions.isAudioMuted())
+        }
+    }
+    if (options.highPerformance) {
+        quick += MenuEntry("high-dynamic-range", stringResource(R.string.lib_hdr), selected = actions.hdrEnabled()) {
+            actions.setHdrEnabled(!actions.hdrEnabled())
+        }
+    }
+    if (!options.highPerformance) {
+        quick += MenuEntry("adaptive-quality", stringResource(R.string.adaptive_quality), selected = options.adaptive) {
+            actions.quality(!options.adaptive)
+        }
+    }
+    if (options.canCurtain) {
+        quick += MenuEntry("curtain-mode", stringResource(R.string.curtain_mode), selected = options.isCurtained) {
+            if (options.isCurtained) actions.setCurtained(false) else ui.panel = Panel.Curtain
+        }
+    }
+    if (quick.isNotEmpty()) Tiles(quick, dismiss)
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        MenuRow("more-display", stringResource(R.string.menu_more_display)) { onPage(MorePage.Display) }
+        MenuRow("more-input", stringResource(R.string.menu_more_input)) { onPage(MorePage.Input) }
+        MenuRow("more-clipboard", stringResource(R.string.menu_section_clipboard)) { onPage(MorePage.Files) }
+        if (!readOnly) {
+            MenuRow("keyboard-shortcuts", stringResource(R.string.shortcuts)) { onPage(MorePage.Shortcuts) }
+        }
+        MenuRow("session-details", stringResource(R.string.desk_details)) { onPage(MorePage.Details) }
+    }
+}
+
+@Composable
+private fun DisplayPage(
+    input: DesktopInput,
+    options: SessionState,
+    actions: DesktopActions,
+    dismiss: () -> Unit,
+) {
+    val display = mutableListOf<MenuEntry>()
+    display += MenuEntry("actual-size", stringResource(R.string.desk_actual_size)) { input.setZoom(Zoom.Actual) }
+    display += MenuEntry("scale-to-fit", stringResource(R.string.desk_fit), enabled = input.zoom != Zoom.Fit) {
+        input.setZoom(Zoom.Fit)
+    }
+    Section(stringResource(R.string.menu_section_display)) { Tiles(display, dismiss) }
+    if (!options.highPerformance && (options.displays.size > 1 || options.selected != null)) {
+        Section(stringResource(R.string.menu_section_displays)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("all-displays", stringResource(R.string.all_displays), options.selected == null) {
+                    dismiss(); actions.selectDisplay(null)
+                }
+                options.displays.forEachIndexed { index, id ->
+                    Pill("display-$index", stringResource(R.string.display_number, index + 1), options.selected == id) {
+                        dismiss(); actions.selectDisplay(id)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InputPage(
+    ui: Controls,
+    actions: DesktopActions,
+    options: SessionState,
+    enabled: Boolean,
+    readOnly: Boolean,
+    dismiss: () -> Unit,
+) {
+    val inputTiles = mutableListOf<MenuEntry>()
+    if (enabled) {
+        inputTiles += MenuEntry(
+            "toggle-input-mode",
+            stringResource(if (ui.relative) R.string.desk_relative else R.string.desk_touch),
+            selected = ui.relative,
         ) {
-            val display = mutableListOf<MenuEntry>()
-            display += MenuEntry("actual-size", stringResource(R.string.desk_actual_size)) { input.setZoom(Zoom.Actual) }
-            display += MenuEntry("scale-to-fit", stringResource(R.string.desk_fit), enabled = input.zoom != Zoom.Fit) {
-                input.setZoom(Zoom.Fit)
+            ui.touchChosen = true; ui.nativeTouch = false; ui.relative = !ui.relative
+        }
+        if (options.canTouch) {
+            inputTiles += MenuEntry("native-touch", stringResource(R.string.native_touch), selected = ui.nativeTouch) {
+                ui.touchChosen = true; ui.relative = false; ui.nativeTouch = !ui.nativeTouch
             }
-            if (options.highPerformance && actions.audioEnabled()) {
-                display += MenuEntry("mute-sound", stringResource(R.string.mute_sound), selected = actions.isAudioMuted()) {
-                    actions.setAudioMuted(!actions.isAudioMuted())
+        }
+        inputTiles += MenuEntry("input-panel", stringResource(R.string.desk_keyboard)) {
+            ui.macDeck = false; ui.keyboard = true; ui.collapsed = true
+        }
+        inputTiles += MenuEntry("mac-deck-toggle", stringResource(R.string.desk_mac_deck), selected = ui.macDeck) {
+            ui.keyboard = false; ui.macDeck = !ui.macDeck
+            if (ui.macDeck) ui.collapsed = true
+        }
+    }
+    if (!readOnly) {
+        inputTiles += MenuEntry("view-only", stringResource(R.string.desk_read_only), selected = ui.viewOnly) {
+            ui.viewOnly = !ui.viewOnly
+        }
+    }
+    if (inputTiles.isNotEmpty()) Section(stringResource(R.string.menu_section_input)) { Tiles(inputTiles, dismiss) }
+    if (!readOnly) {
+        Section(stringResource(R.string.menu_section_control)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((mode, tagRes) in listOf(
+                    ControlMode.OBSERVE to "control-observe",
+                    ControlMode.CONTROL to "control-control",
+                    ControlMode.EXCLUSIVE to "control-exclusive",
+                )) {
+                    val label = stringResource(when (mode) {
+                        ControlMode.OBSERVE -> R.string.control_observe
+                        ControlMode.CONTROL -> R.string.control_control
+                        ControlMode.EXCLUSIVE -> R.string.control_exclusive
+                    })
+                    Pill(tagRes, label, options.controlMode == mode, Modifier.weight(1f)) {
+                        dismiss(); actions.setControlMode(mode)
+                    }
                 }
             }
-            if (options.highPerformance) {
-                display += MenuEntry("high-dynamic-range", stringResource(R.string.lib_hdr), selected = actions.hdrEnabled()) {
-                    actions.setHdrEnabled(!actions.hdrEnabled())
+        }
+    }
+    if (options.canCurtain) {
+        Section(stringResource(R.string.menu_section_computer)) {
+            Tiles(listOf(MenuEntry("curtain-mode", stringResource(R.string.curtain_mode), selected = options.isCurtained) {
+                if (options.isCurtained) actions.setCurtained(false) else ui.panel = Panel.Curtain
+            }), dismiss)
+        }
+    } else if (options.curtain != null) {
+        Section(stringResource(R.string.menu_section_computer)) {
+            curtainUnavailableString(options.curtainUnavailable)?.let { reason ->
+                Surface(
+                    Modifier.fillMaxWidth().testTag("curtain-mode-unavailable"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text(stringResource(R.string.curtain_mode), style = MaterialTheme.typography.labelLarge)
+                        Text(stringResource(reason), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
-            if (!options.highPerformance) {
-                display += MenuEntry("adaptive-quality", stringResource(R.string.adaptive_quality), selected = options.adaptive) {
-                    actions.quality(!options.adaptive)
-                }
-            }
-            if (display.isNotEmpty()) Section(stringResource(R.string.menu_section_display)) { Tiles(display, dismiss) }
+        }
+    }
+}
 
-            if (!options.highPerformance && (options.displays.size > 1 || options.selected != null)) {
-                Section(stringResource(R.string.menu_section_displays)) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pill("all-displays", stringResource(R.string.all_displays), options.selected == null) {
-                            dismiss(); actions.selectDisplay(null)
-                        }
-                        options.displays.forEachIndexed { index, id ->
-                            Pill("display-$index", stringResource(R.string.display_number, index + 1), options.selected == id) {
-                                dismiss(); actions.selectDisplay(id)
-                            }
-                        }
-                    }
-                }
-            }
+@Composable
+private fun FilesPage(
+    context: android.content.Context,
+    input: DesktopInput,
+    actions: DesktopActions,
+    options: SessionState,
+    enabled: Boolean,
+    dismiss: () -> Unit,
+    pickFile: () -> Unit,
+    pickFolder: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onFetch: () -> Unit,
+) {
+    val entries = mutableListOf<MenuEntry>()
+    if (enabled) {
+        entries += MenuEntry("paste-text", stringResource(R.string.desk_type_clipboard)) {
+            input.reset(); context.paste(actions, true)
+        }
+        entries += MenuEntry("send-clipboard", stringResource(R.string.desk_send_clipboard)) {
+            context.paste(actions, false)
+        }
+        entries += MenuEntry("fetch-clipboard", stringResource(R.string.desk_fetch_clipboard)) { onFetch() }
+        if (options.canUpload) {
+            entries += MenuEntry("send-file", stringResource(R.string.send_file)) { pickFile() }
+            entries += MenuEntry("send-folder", stringResource(R.string.send_folder)) { pickFolder() }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (entries.isNotEmpty()) Tiles(entries, dismiss)
+        MenuRow("open-files", stringResource(R.string.files_title), onOpenFiles)
+    }
+}
 
-            val inputTiles = mutableListOf<MenuEntry>()
-            if (enabled) {
-                if (slots < 4) {
-                    inputTiles += MenuEntry(
-                        "toggle-input-mode",
-                        stringResource(if (ui.relative) R.string.desk_relative else R.string.desk_touch),
-                        selected = ui.relative,
-                    ) {
-                        ui.touchChosen = true; ui.nativeTouch = false; ui.relative = !ui.relative
-                    }
-                }
-                if (options.canTouch) {
-                    inputTiles += MenuEntry("native-touch", stringResource(R.string.native_touch), selected = ui.nativeTouch) {
-                        ui.touchChosen = true; ui.relative = false; ui.nativeTouch = !ui.nativeTouch
-                    }
-                }
-                if (slots < 3) {
-                    inputTiles += MenuEntry("input-panel", stringResource(R.string.desk_keyboard)) {
-                        ui.macDeck = false; ui.keyboard = true; ui.collapsed = true
-                    }
-                }
-                inputTiles += MenuEntry("mac-deck-toggle", stringResource(R.string.desk_mac_deck), selected = ui.macDeck) {
-                    ui.keyboard = false; ui.macDeck = !ui.macDeck
-                    if (ui.macDeck) ui.collapsed = true
+@Composable
+private fun ShortcutsPage(actions: DesktopActions, dismiss: () -> Unit) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (category in dev.luiginette.interaction.ShortcutCatalog.categories) {
+            val titleRes = when (category) {
+                "system" -> R.string.shortcut_title_system
+                "windows" -> R.string.shortcut_title_windows
+                "editing" -> R.string.shortcut_title_editing
+                else -> R.string.shortcut_title_screenshots
+            }
+            Text(stringResource(titleRes), style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp))
+            for (shortcut in dev.luiginette.interaction.ShortcutCatalog.inCategory(category)) {
+                val resName = "shortcut_" + shortcut.id.replace('.', '_')
+                val resId = context.resources.getIdentifier(resName, "string", context.packageName)
+                val title = if (resId != 0) stringResource(resId) else shortcut.id
+                TextButton(
+                    onClick = { dismiss(); actions.performShortcut(shortcut.id) },
+                    modifier = Modifier.fillMaxWidth().testTag("shortcut-" + shortcut.id.replace('.', '-')),
+                ) {
+                    Text("$title  ${shortcut.symbols}", Modifier.fillMaxWidth())
                 }
             }
-            if (!readOnly) {
-                inputTiles += MenuEntry("view-only", stringResource(R.string.desk_read_only), selected = ui.viewOnly) {
-                    ui.viewOnly = !ui.viewOnly
-                }
-            }
-            if (inputTiles.isNotEmpty()) Section(stringResource(R.string.menu_section_input)) { Tiles(inputTiles, dismiss) }
+        }
+    }
+}
 
-            if (!readOnly) {
-                Section(stringResource(R.string.menu_section_control)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((mode, tagRes) in listOf(
-                            ControlMode.OBSERVE to "control-observe",
-                            ControlMode.CONTROL to "control-control",
-                            ControlMode.EXCLUSIVE to "control-exclusive",
-                        )) {
-                            val label = stringResource(when (mode) {
-                                ControlMode.OBSERVE -> R.string.control_observe
-                                ControlMode.CONTROL -> R.string.control_control
-                                ControlMode.EXCLUSIVE -> R.string.control_exclusive
-                            })
-                            Pill(tagRes, label, options.controlMode == mode, Modifier.weight(1f)) {
-                                dismiss(); actions.setControlMode(mode)
-                            }
-                        }
-                    }
-                }
+@Composable
+private fun DetailsPage(
+    name: String,
+    size: IntSize,
+    viewing: Boolean,
+    actions: DesktopActions,
+    options: SessionState,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(name, style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(
+            when {
+                !options.highPerformance -> R.string.desk_mode
+                options.statistics?.videoCodec == "hevc" -> R.string.desk_mode_hp_hevc
+                else -> R.string.desk_mode_hp
+            },
+        ))
+        Text(stringResource(R.string.desk_encryption))
+        val stats = options.statistics
+        if (stats != null) {
+            Text(stringResource(R.string.desk_stats, stats.framesPerSecond,
+                stats.bitrateBitsPerSecond / 1_000_000.0, stats.packetLoss * 100.0))
+            val codec = stats.videoCodec
+            if (codec != null) Text(stringResource(R.string.desk_codec, codec.uppercase()))
+        }
+        val stats2 = options.secondStatistics
+        if (stats2 != null) {
+            Text(stringResource(R.string.desk_stats_leg, 2, stats2.framesPerSecond,
+                stats2.bitrateBitsPerSecond / 1_000_000.0, stats2.packetLoss * 100.0))
+        }
+        val shownSize = if (options.highPerformance && options.mediaWidth > 0) {
+            IntSize(options.mediaWidth, options.mediaHeight)
+        } else size
+        Text(stringResource(R.string.desk_screen_size, shownSize.width, shownSize.height))
+        Text(stringResource(if (viewing) R.string.desk_read_only else R.string.desk_control))
+        Text(stringResource(when (options.controlMode) {
+            ControlMode.OBSERVE -> R.string.control_observe
+            ControlMode.CONTROL -> R.string.control_control
+            ControlMode.EXCLUSIVE -> R.string.control_exclusive
+        }))
+        Text(stringResource(when {
+            !options.highPerformance -> R.string.desk_audio_standard
+            !actions.audioEnabled() || actions.isAudioMuted() -> R.string.desk_audio_off
+            else -> R.string.desk_audio_on
+        }))
+        if (options.curtain != null) {
+            Text(stringResource(if (options.isCurtained) R.string.desk_curtain_on else R.string.desk_curtain_off))
+            if (!options.canCurtain) {
+                curtainUnavailableString(options.curtainUnavailable)?.let { Text(stringResource(it)) }
             }
-            if (options.canCurtain) {
-                val curtain = MenuEntry("curtain-mode", stringResource(R.string.curtain_mode), selected = options.isCurtained) {
-                    if (options.isCurtained) actions.setCurtained(false) else ui.panel = Panel.Curtain
-                }
-                Tiles(listOf(curtain), dismiss)
-            } else if (options.curtain != null) {
-                curtainUnavailableString(options.curtainUnavailable)?.let { reason ->
-                    Surface(
-                        Modifier.fillMaxWidth().testTag("curtain-mode-unavailable"),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ) {
-                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Text(stringResource(R.string.curtain_mode), style = MaterialTheme.typography.labelLarge)
-                            Text(stringResource(reason), style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
+        }
+        if (options.secureInput) {
+            Text(stringResource(R.string.desk_secure_input))
+        }
+        if (options.remoteDisplaysAsleep) {
+            Text(stringResource(R.string.desk_displays_asleep))
+        }
+        options.mediaError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
 
-            val clipboard = mutableListOf<MenuEntry>()
-            if (enabled) {
-                if (slots < 5) {
-                    clipboard += MenuEntry("paste-text", stringResource(R.string.desk_type_clipboard)) {
-                        input.reset(); context.paste(actions, true)
-                    }
-                }
-                clipboard += MenuEntry("send-clipboard", stringResource(R.string.desk_send_clipboard)) {
-                    context.paste(actions, false)
-                }
-                clipboard += MenuEntry("fetch-clipboard", stringResource(R.string.desk_fetch_clipboard)) { fetch = true }
-                if (options.canUpload) {
-                    clipboard += MenuEntry("send-file", stringResource(R.string.send_file)) { pickFile() }
-                    clipboard += MenuEntry("send-folder", stringResource(R.string.send_folder)) { pickFolder() }
-                }
-            }
-            // Independent SSH file access does not require desktop input permission.
-            clipboard += MenuEntry("open-files", stringResource(R.string.files_title)) { ui.panel = Panel.Files }
-            if (clipboard.isNotEmpty()) Section(stringResource(R.string.menu_section_clipboard)) { Tiles(clipboard, dismiss) }
+@Composable
+private fun PageHeader(title: String, onBack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("more-back")) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.desk_back))
+        }
+        Text(title, style = MaterialTheme.typography.titleLarge)
+    }
+}
 
-            val bottom = mutableListOf(
-                MenuEntry("session-details", stringResource(R.string.desk_details)) { ui.panel = Panel.Details },
-                MenuEntry("disconnect", stringResource(R.string.desk_disconnect), destructive = true) {
-                    ui.panel = Panel.Disconnect
-                },
-            )
-            if (!readOnly) {
-                bottom.add(0, MenuEntry("keyboard-shortcuts", stringResource(R.string.shortcuts)) { ui.panel = Panel.Shortcuts })
-            }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (entry in bottom) {
-                    val shape = RoundedCornerShape(14.dp)
-                    val background = if (entry.destructive) MaterialTheme.colorScheme.errorContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh
-                    val ink = if (entry.destructive) MaterialTheme.colorScheme.onErrorContainer
-                    else MaterialTheme.colorScheme.onSurface
-                    Surface(
-                        Modifier.weight(1f).fillMaxHeight().testTag(entry.tag).clip(shape)
-                            .clickable(role = Role.Button) { dismiss(); entry.action() },
-                        shape = shape, color = background, contentColor = ink,
-                    ) {
-                        Box(
-                            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                entry.label, Modifier.fillMaxWidth(),
-                                style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
+@Composable
+private fun MenuRow(
+    tag: String,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Surface(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag).clip(shape)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun DisconnectButton(onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 20.dp)
+            .testTag("disconnect").clip(shape).clickable(role = Role.Button, onClick = onClick),
+        shape = shape,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center) {
+            Text(stringResource(R.string.desk_disconnect), style = MaterialTheme.typography.labelLarge,
+                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -310,13 +534,8 @@ private fun Tiles(entries: List<MenuEntry>, onDismiss: () -> Unit) {
 @Composable
 private fun Tile(entry: MenuEntry, modifier: Modifier, onDismiss: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
-    val background = when {
-        entry.destructive -> MaterialTheme.colorScheme.errorContainer
-        entry.selected == true -> ProminentFill
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
+    val background = if (entry.selected == true) ProminentFill else MaterialTheme.colorScheme.surfaceContainerHigh
     val ink = when {
-        entry.destructive -> MaterialTheme.colorScheme.onErrorContainer
         entry.selected == true -> OnProminent
         !entry.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         else -> MaterialTheme.colorScheme.onSurface
@@ -331,7 +550,7 @@ private fun Tile(entry: MenuEntry, modifier: Modifier, onDismiss: () -> Unit) {
     Surface(
         modifier = modifier.heightIn(min = 52.dp).testTag(entry.tag).clip(shape).then(interaction),
         shape = shape, color = background, contentColor = ink,
-        border = if (entry.selected == true || entry.destructive) null
+        border = if (entry.selected == true) null
         else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
     ) {
         Row(

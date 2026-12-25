@@ -294,11 +294,12 @@ class ControlStripDisplayModeTest {
             // switch, and the Standard-only physical display items stay hidden.
             app.onNodeWithTag("more-menu").performClick()
             app.onAllNodesWithTag("toggle-high-performance").assertCountEquals(0)
+            app.onNodeWithTag("more-display").performClick()
             app.onAllNodesWithTag("all-displays").assertCountEquals(0)
             app.onAllNodesWithTag("display-0").assertCountEquals(0)
             app.onAllNodesWithTag("display-1").assertCountEquals(0)
 
-            app.onNodeWithTag("disconnect").performScrollTo().performClick()
+            app.onNodeWithTag("disconnect").performClick()
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
             peer.get(10, TimeUnit.SECONDS)
