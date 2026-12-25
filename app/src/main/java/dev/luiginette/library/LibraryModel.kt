@@ -158,6 +158,12 @@ internal class LibraryModel(private val app: Application) : AndroidViewModel(app
     private var searchTimer: Job? = null
     private var read: Job? = null
 
+    init {
+        viewModelScope.launch {
+            LibraryUpdates.changes.collect { reload() }
+        }
+    }
+
     fun start() {
         if (!writing) reload()
         refreshSshStore()

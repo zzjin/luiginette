@@ -50,11 +50,12 @@ internal fun HighPerformanceSurface(
             }
         }
     }
+    val secure = !LocalContext.current.isDebuggableBuild()
     key(actions, second, size) {
         AndroidExternalSurface(
             modifier = modifier.testTag(if (second) "second-display-surface" else "high-performance-surface"),
             surfaceSize = size,
-            isSecure = true,
+            isSecure = secure,
         ) {
             onSurface { surface, _, _ ->
                 if (!surface.isValid) return@onSurface

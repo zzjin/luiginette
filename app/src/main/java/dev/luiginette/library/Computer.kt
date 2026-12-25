@@ -10,6 +10,8 @@ import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Network
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 
 /** How a connection starts. Mirrors the reference `ComputerConfiguration.Mode`. */
 enum class ConnectionMode { AUTOMATIC, HIGH_PERFORMANCE, STANDARD }
@@ -82,6 +84,8 @@ internal data class SavedComputer(
     val service: String? = null,
     val lastConnected: Long? = null,
     val lastMode: String? = null,
+    /** JPEG of the last frame a session showed, or null before the first connection. */
+    val thumbnail: ByteArray? = null,
 )
 
 /** Called on an I/O dispatcher on the first frame. A late frame cannot recreate a deleted record. */
@@ -100,6 +104,27 @@ fun markConnected(context: Context, computer: Computer, lastMode: String? = null
     }
 }
 
+/**
+ * Saves the last frame's JPEG as the computer's library thumbnail. A late frame cannot recreate a
+ * deleted record or replace a thumbnail after its address changed.
+ */
+fun saveThumbnail(context: Context, computerId: String, jpeg: ByteArray) {
+    try {
+        ComputerStore(context).use { store ->
+            if (store.setThumbnail(computerId, jpeg) > 0) LibraryUpdates.notifyChanged()
+        }
+    } catch (_: SQLiteException) {
+        // A full disk must not break leaving a session.
+    }
+}
+
+/** Lets the open library reload when another component changes what it shows. */
+internal object LibraryUpdates {
+    private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val changes: SharedFlow<Unit> = _changes
+    fun notifyChanged() { _changes.tryEmit(Unit) }
+}
+
 internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "library.db", null, DATABASE_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -115,7 +140,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
                 password_cipher TEXT, tunnel_enabled INTEGER NOT NULL DEFAULT 0,
                 tunnel_host TEXT NOT NULL DEFAULT '', tunnel_port INTEGER NOT NULL DEFAULT 22,
                 tunnel_username TEXT NOT NULL DEFAULT '', tunnel_password_cipher TEXT, tunnel_key_name TEXT,
-                last_mode TEXT
+                last_mode TEXT, thumbnail BLOB
             )""",
         )
     }
@@ -142,13 +167,14 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
                 "last_mode TEXT",
             )) db.execSQL("ALTER TABLE computers ADD COLUMN $column")
         }
+        if (oldVersion < 3) db.execSQL("ALTER TABLE computers ADD COLUMN thumbnail BLOB")
     }
 
     fun records(): List<SavedComputer> {
         val sql = """SELECT id, name, host, port, account, read_only, service, last_connected, mode, quality,
             display_kind, prefers_retina, hdr_enabled, secondary_display, audio_enabled, clipboard_enabled, protection,
             password_cipher, tunnel_enabled, tunnel_host, tunnel_port, tunnel_username, tunnel_password_cipher,
-            tunnel_key_name, last_mode FROM computers ORDER BY rowid"""
+            tunnel_key_name, last_mode, thumbnail FROM computers ORDER BY rowid"""
         return readableDatabase.rawQuery(sql, null).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -173,7 +199,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
                         tunnelKeyName = cursor.getString(23),
                     )
                     add(SavedComputer(computer, cursor.getString(6), if (cursor.isNull(7)) null else cursor.getLong(7),
-                        cursor.getString(24)))
+                        cursor.getString(24), if (cursor.isNull(25)) null else cursor.getBlob(25)))
                 }
             }
         }
@@ -208,6 +234,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
             put("last_mode", record.lastMode)
             if (original?.computer?.host != computer.host || original.computer.port != computer.port) {
                 putNull("last_connected")
+                putNull("thumbnail")
             }
         }
         if (original == null) {
@@ -221,7 +248,15 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
         writableDatabase.delete("computers", "id = ?", arrayOf(id))
     }
 
-    private companion object { const val DATABASE_VERSION = 2 }
+    /** Stores or clears the thumbnail; returns the number of matching records. */
+    fun setThumbnail(id: String, thumbnail: ByteArray?): Int {
+        val values = ContentValues().apply {
+            if (thumbnail == null) putNull("thumbnail") else put("thumbnail", thumbnail)
+        }
+        return writableDatabase.update("computers", values, "id = ?", arrayOf(id))
+    }
+
+    private companion object { const val DATABASE_VERSION = 3 }
 }
 
 private inline fun <reified T : Enum<T>> android.database.Cursor.enumAt(index: Int, fallback: T): T =

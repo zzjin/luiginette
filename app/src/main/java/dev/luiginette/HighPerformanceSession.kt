@@ -4,6 +4,7 @@
 package dev.luiginette
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import dev.luiginette.interaction.VirtualDisplaySizer
@@ -152,6 +153,11 @@ internal class HighPerformanceSession(
 
     fun ready() {
         if (session.state.value.mediaState == State.STARTED) pending?.let { offer(it, useOpening = false) }
+    }
+
+    /** Copies the last presented frame of the primary display for the library thumbnail. */
+    fun snapshot(width: Int, height: Int, onResult: (Bitmap?) -> Unit) {
+        displays[0].snapshot(width, height, onResult = onResult)
     }
 
     private fun offer(pane: Pane, useOpening: Boolean, force: Boolean = false): Boolean {

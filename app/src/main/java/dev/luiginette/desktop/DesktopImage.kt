@@ -14,8 +14,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.createBitmap
+import dev.luiginette.ThumbnailEncoder
 import dev.luiginette.display.Bounds
 import dev.luiginette.display.CursorState
 import dev.luiginette.interaction.Viewport
@@ -85,6 +87,18 @@ class DesktopImage {
         viewport.value = null
         size.value = IntSize.Zero
         revision.value++
+    }
+
+    /** A copy of the latest complete frame, scaled down to fit [maximumPixelDimension]; null before one arrives. */
+    @Synchronized
+    fun snapshot(maximumPixelDimension: Int = ThumbnailEncoder.MAX_PIXEL_DIMENSION): Bitmap? {
+        val source = frame ?: return null
+        val (width, height) = ThumbnailEncoder.fit(source.width, source.height, maximumPixelDimension)
+        return if (width == source.width && height == source.height) {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            Bitmap.createScaledBitmap(source, width, height, true)
+        }
     }
 
     @Synchronized
@@ -162,7 +176,8 @@ internal class SurfaceCanvas(private val surface: Surface) {
 /** The surface owns its render job. A replacement surface also draws the last stationary frame. */
 @Composable
 internal fun DisplaySurface(image: DesktopImage, frames: StateFlow<DisplayFrame?>, modifier: Modifier) {
-    AndroidExternalSurface(modifier = modifier, isSecure = true) {
+    val secure = !LocalContext.current.isDebuggableBuild()
+    AndroidExternalSurface(modifier = modifier, isSecure = secure) {
         onSurface { surface, width, height ->
             val target = SurfaceCanvas(surface)
             val dimensions = MutableStateFlow(IntSize(width, height))
