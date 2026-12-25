@@ -558,8 +558,8 @@ private fun DesktopPreviewArtwork(modifier: Modifier, dimmed: Boolean = false) {
     Canvas(modifier.alpha(if (dimmed) 0.55f else 1f)) {
         val w = size.width
         val h = size.height
-        // Menu bar hint
-        drawRoundRect(ink, Offset(0f, h * 0.02f), Size(w, h * 0.045f), CornerRadius(h * 0.02f))
+        // Menu bar hint, flush with the card's top edge so full-bleed previews read as one screen.
+        drawRect(ink, Offset(0f, 0f), Size(w, h * 0.05f))
         // Main window
         val left = w * 0.10f
         val top = h * 0.20f
