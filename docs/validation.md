@@ -29,7 +29,7 @@
 默认测试使用本地回环对端和随仓库测试数据，不访问真实网络。可选的本地 sshd/SFTP 集成测试需要环境中有 `/usr/sbin/sshd`、`ssh-keygen` 并设置：
 
 ```sh
-LUIGINETTE_LIVE_SSH=1 ./gradlew :core:test --rerun --tests 'dev.luiginette.ssh.*'
+LUIGINETTE_LIVE_SSH=1 ./gradlew :core:test --rerun --tests 'net.zzjin.luiginette.ssh.*'
 ```
 
 ### `app` 测试

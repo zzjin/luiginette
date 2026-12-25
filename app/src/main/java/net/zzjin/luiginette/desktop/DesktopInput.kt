@@ -1,0 +1,745 @@
+// Copyright © 2026 Luiginette contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package net.zzjin.luiginette.desktop
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import android.view.Surface
+import android.hardware.input.InputManager
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.PointerIcon
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.animation.PathInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import net.zzjin.luiginette.interaction.Auxiliary
+import net.zzjin.luiginette.interaction.Keyboard
+import net.zzjin.luiginette.interaction.Latch
+import net.zzjin.luiginette.interaction.Layout
+import net.zzjin.luiginette.interaction.Pixel
+import net.zzjin.luiginette.interaction.Point
+import net.zzjin.luiginette.interaction.PointerInput
+import net.zzjin.luiginette.interaction.Thresholds
+import net.zzjin.luiginette.interaction.Viewport
+import net.zzjin.luiginette.interaction.Zoom
+import net.zzjin.luiginette.session.Finger
+import net.zzjin.luiginette.session.SessionState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/** Input and session intents for the current connection. Masks use RFB button order. */
+interface DesktopActions {
+    val options: StateFlow<SessionState>
+    val preferences: net.zzjin.luiginette.SessionPreferences
+        get() = net.zzjin.luiginette.SessionPreferences()
+    fun touch(fingers: List<Finger>)
+    fun quality(adaptive: Boolean)
+    fun resizeHighPerformance(width: Double, height: Double, deviceScale: Double) {}
+    fun setControlMode(mode: net.zzjin.luiginette.session.ControlMode) {}
+    fun setCurtained(curtained: Boolean, note: String = "") {}
+    fun performShortcut(id: String) {}
+    fun setAudioMuted(muted: Boolean) {}
+    fun setKeyboardTab(tab: net.zzjin.luiginette.KeyboardTab) {}
+    fun setFloatingKeyboardPosition(
+        tab: net.zzjin.luiginette.KeyboardTab,
+        position: net.zzjin.luiginette.FloatingKeyboardPosition,
+    ) {}
+    fun setFullScreen(fullScreen: Boolean) {}
+    fun audioEnabled(): Boolean = true
+    fun isAudioMuted(): Boolean = false
+    /** Files being dragged on the Mac right now, or null. */
+    val remoteDragFiles: List<String>? get() = null
+    val remoteDragPreview: ByteArray? get() = null
+    /** Local file names waiting for a drop position on the desktop, or null. */
+    val dragPendingNames: List<String>? get() = null
+    val completedDownloads: List<java.io.File> get() = emptyList()
+    val downloadProgress: Double? get() = null
+    val transferQueue: net.zzjin.luiginette.transfer.TransferQueue? get() = null
+    fun takeRemoteDrag() {}
+    fun downloadRemoteDrag() {}
+    fun dismissRemoteDrag() {}
+    fun fetchMacFile(path: String) {}
+    fun cancelDownload() {}
+    fun cancelTransfer(id: String) {}
+    fun clearCompletedTransfers() {}
+    fun deleteDownload(file: java.io.File) {}
+    fun refreshDownloads() {}
+    fun beginDragMode(names: List<String>) {}
+    fun dropDragAt(x: Int, y: Int) {}
+    /** SSH tunnel state for the in-session file browser (null path = not opened yet). */
+    val sftpPath: String? get() = null
+    val sftpEntries: List<net.zzjin.luiginette.ssh.SftpEntry> get() = emptyList()
+    val sftpBusy: Boolean get() = false
+    val fileLoginBusy: Boolean get() = false
+    val fileLoginError: String? get() = null
+    val canSignOutFiles: Boolean get() = false
+    fun sshAvailable(): Boolean = false
+    fun signInFiles() {}
+    fun signOutFiles() {}
+    fun sftpOpen(path: String) {}
+    fun sftpParent() {}
+    fun sftpDownload(remotePath: String) {}
+    fun sftpUpload(uri: Uri, remoteDirectory: String) {}
+    fun sftpUpload(uris: List<Uri>, remoteDirectory: String) {
+        uris.forEach { sftpUpload(it, remoteDirectory) }
+    }
+    fun attachVideoSurface(surface: Surface, width: Int, height: Int)
+    fun detachVideoSurface(surface: Surface)
+    fun attachSecondVideoSurface(surface: Surface, width: Int, height: Int) {}
+    fun detachSecondVideoSurface(surface: Surface) {}
+    fun hdrEnabled(): Boolean = true
+    fun setHdrEnabled(enabled: Boolean) {}
+    fun selectDisplay(id: Int?)
+    fun selectedDocument(uri: Uri)
+    fun key(keysym: Int, down: Boolean)
+    fun pointer(x: Int, y: Int, mask: Int)
+    fun scroll(
+        x: Int,
+        y: Int,
+        deltaX: Int,
+        deltaY: Int,
+        phase: Int = 0,
+        momentumPhase: Int = 0,
+        flags: Int = 1 shl 1, // Continuous scroll (MacEvents.SCROLL_FLAG_CONTINUOUS)
+    ) {}
+    fun gesture(kind: Int, x: Int, y: Int, value: Double = 0.0, phase: Long = 0, mask: Long = 4) {}
+    fun text(text: String)
+    fun sendClipboard(text: String)
+    fun sendClipboard(text: net.zzjin.luiginette.clipboard.ClipboardContent) = sendClipboard(text.text)
+    fun fetchClipboard()
+    fun disconnect()
+    fun releaseInput()
+}
+
+internal data class DisplayArea(val origin: Point, val layout: Layout, val left: Int, val top: Int) {
+    fun contains(at: Point) = (at - origin).let { it.x >= 0 && it.y >= 0 && it.x < layout.width && it.y < layout.availableHeight }
+    fun global(pixel: Pixel) = Pixel(pixel.x + left, pixel.y + top)
+    fun local(pixel: Pixel) = Pixel(pixel.x - left, pixel.y - top)
+    fun sameRemoteDisplay(other: DisplayArea?): Boolean = other != null &&
+        left == other.left && top == other.top &&
+        layout.frameWidth == other.layout.frameWidth &&
+        layout.frameHeight == other.layout.frameHeight
+}
+
+private fun DisplayArea?.sameRemoteDisplayAs(other: DisplayArea?): Boolean =
+    if (this == null) other == null else sameRemoteDisplay(other)
+
+internal data class CursorOverlay(val point: Point, val scale: Float, val update: CursorUpdate)
+
+/** Matching safe-area bounds and viewport for one rendered frame. */
+internal data class DisplayFrame(val area: DisplayArea, val viewport: Viewport)
+
+/** Keep zoomed content at its old physical screen point across safe-area/inset changes. */
+private fun anchoredViewport(
+    oldViewport: Viewport?,
+    oldArea: DisplayArea?,
+    main: DisplayArea?,
+    layout: Layout,
+    remoteAreasChanged: Boolean,
+): Viewport? {
+    if (remoteAreasChanged || oldViewport == null || oldArea == null || main == null) return null
+    if (layout.frameWidth != oldArea.layout.frameWidth || layout.frameHeight != oldArea.layout.frameHeight) return null
+    // Fit still centres because Viewport places content smaller than the pane in its centre.
+    val oldCentre = oldArea.origin + Point(oldArea.layout.width / 2f, oldArea.layout.availableHeight / 2f)
+    return oldViewport.resized(layout, oldArea.layout.centre, oldCentre - main.origin)
+}
+
+/** Main-thread input bridge; high-performance layout reads snapshot state and standard drawing reads [renderFrame]. */
+internal class DesktopInput(val actions: DesktopActions, val viewport: MutableStateFlow<Viewport?>) {
+    var cursor by mutableStateOf<CursorOverlay?>(null)
+        private set
+    var composingText by mutableStateOf("")
+    var modifiers by mutableStateOf<Map<Auxiliary, Latch>>(emptyMap())
+    var zoom by mutableStateOf(Zoom.Fit)
+        private set
+    private var held = 0
+    private var position: Pixel? = null
+    private var remote = CursorUpdate()
+    val keyboard = Keyboard(actions::key, actions::text)
+    var pointer: PointerInput? = null
+        private set
+    /** Snapshot state read during layout so projection sees the viewport configured in the same frame. */
+    var renderViewport by mutableStateOf<Viewport?>(null)
+        private set
+    /** Atomic area + viewport pair for the full-window standard renderer. */
+    val renderFrame = MutableStateFlow<DisplayFrame?>(null)
+    private var primary: DisplayArea? = null
+    private var secondary: DisplayArea? = null
+    private var inset: PointerInput? = null
+    private var onInset = false
+    val current get() = if (onInset) inset else pointer
+    private val area get() = if (onInset) secondary else primary
+
+    fun select(at: Point) {
+        if (held == 0) onInset = secondary?.contains(at) == true
+    }
+
+    fun local(at: Point) = area?.let { at - it.origin } ?: at
+    fun pixel(at: Point, clip: Boolean = false): Pixel? {
+        val view = current?.view ?: return null
+        if (!clip && !view.contains(local(at))) return null
+        val pixel = view.pixel(local(at))
+        return area?.global(pixel) ?: pixel
+    }
+
+    var writable = false
+        private set
+    /** When set, the next touch-down is offered here first (file-drag drop positioning). */
+    var dragTap: ((Point) -> Boolean)? = null
+    var naturalScrolling = false
+    var pointerSpeed = 1f
+    private var zoomAnimator: ValueAnimator? = null
+    private var zoomAnimating = false
+
+    /** Change a local zoom mode; returning to Fit animates the stored viewport back to centre. */
+    fun zoomTo(mode: Zoom, animate: Boolean) {
+        val p = pointer ?: return
+        cancelZoomAnimation()
+        val before = p.view
+        p.zoom(mode)
+        val target = p.view
+        val alreadyThere = before.scale == target.scale && before.origin == target.origin &&
+            before.zoom == target.zoom
+        if (!animate || mode != Zoom.Fit || before.layout != target.layout || alreadyThere) {
+            publish()
+            return
+        }
+        zoom = mode
+        zoomAnimating = true
+        p.adoptViewport(before)
+        render(before)
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SessionMotionMillis.toLong()
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener { animation ->
+                val fraction = animation.animatedValue as Float
+                p.adoptViewport(before.interpolatedTo(target, fraction))
+                publish()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (zoomAnimator === animation) {
+                        zoomAnimator = null
+                        zoomAnimating = false
+                        p.adoptViewport(target)
+                        publish()
+                    }
+                }
+            })
+        }
+        zoomAnimator = animator
+        animator.start()
+    }
+
+    fun cancelZoomAnimation() {
+        val animator = zoomAnimator ?: return
+        zoomAnimator = null
+        zoomAnimating = false
+        animator.cancel()
+        zoom = pointer?.view?.zoom ?: zoom
+    }
+
+    fun configure(layout: Layout?, thresholds: Thresholds, relative: Boolean, enabled: Boolean,
+                  main: DisplayArea?, second: DisplayArea?) {
+        val oldArea = primary
+        val oldViewport = viewport.value
+        val remoteAreasChanged = !main.sameRemoteDisplayAs(primary) || !second.sameRemoteDisplayAs(secondary)
+        if (remoteAreasChanged) {
+            reset()
+            primary = main
+            secondary = second
+            onInset = false
+            position = null
+            pointer = null
+            inset = second?.let {
+                wire(PointerInput(Viewport(it.layout), thresholds, ::point))
+            }
+        } else {
+            primary = main
+            secondary = second
+        }
+        if (layout == null) {
+            reset()
+            pointer = null
+            renderViewport = null
+            renderFrame.value = null
+            writable = false
+            cursor = null
+            return
+        }
+        val anchored = anchoredViewport(oldViewport, oldArea, main, layout, remoteAreasChanged)
+        val initial = anchored ?: oldViewport?.resized(layout)
+        val input = pointer ?: wire(PointerInput(initial ?: Viewport(layout), thresholds, ::point))
+            .also { created ->
+                position = position?.takeIf(created::remoteCursor)
+                pointer = created
+            }
+        val previous = input.view.layout
+        val remoteFrameChanged = previous.frameWidth != layout.frameWidth || previous.frameHeight != layout.frameHeight
+        if (writable != enabled || relative != input.trackpad || remoteFrameChanged) {
+            reset()
+        } else if (layout != previous) {
+            // Local pane resizes (such as the soft keyboard or IME candidate bar opening) must not
+            // bump the session input epoch or discard committed text and latched modifiers.
+            pointer?.cancel()
+            inset?.cancel()
+        }
+        writable = enabled
+        input.configure(layout, relative, enabled, anchored)
+        input.naturalScrolling = naturalScrolling
+        input.pointerSpeed = pointerSpeed
+        input.pointerAcceleration = true
+        inset?.let {
+            it.configure(second?.layout ?: it.view.layout, relative, enabled)
+            it.naturalScrolling = naturalScrolling
+            it.pointerSpeed = pointerSpeed
+            it.pointerAcceleration = true
+        }
+        if (remoteFrameChanged) {
+            position = position?.takeIf(input::remoteCursor)
+        }
+        publish()
+    }
+
+    /** Keep the last position across a temporary loss of layout, including before the first frame. */
+    fun remoteCursor(update: CursorUpdate) {
+        if (remote.moves != update.moves) {
+            val x = update.state.x
+            val y = update.state.y
+            if (x != null && y != null) {
+                val global = Pixel(x.toFloat(), y.toFloat())
+                val second = secondary?.local(global)?.takeIf { inset?.view?.layout?.clamp(it) == it }
+                val pixel = second ?: primary?.local(global) ?: global
+                val target = if (second != null) inset else pointer
+                if (held == 0 && target?.remoteCursor(pixel) != false) {
+                    onInset = second != null
+                    position = pixel
+                }
+            } else position = null
+        }
+        remote = update
+        current?.let(::publishCursor)
+    }
+
+    private fun publishCursor(input: PointerInput) {
+        cursor = if (remote.state.visible && (position != null || writable && input.trackpad)) {
+            CursorOverlay(input.view.project(input.cursor) + (area?.origin ?: Point(0f, 0f)), input.view.scale, remote)
+        } else null
+    }
+
+    private fun render(view: Viewport) {
+        viewport.value = view
+        renderViewport = view
+        renderFrame.value = primary?.let { DisplayFrame(it, view) }
+    }
+
+    fun publish() {
+        val p = pointer ?: return
+        render(p.view)
+        if (!zoomAnimating) zoom = p.view.zoom
+        current?.let(::publishCursor)
+        if (modifiers.any { (key, value) -> keyboard.state(key) != value }) refreshModifiers()
+    }
+
+    fun modifier(key: Auxiliary) {
+        if (!writable) return
+        keyboard.tap(key)
+        refreshModifiers()
+    }
+
+    private fun refreshModifiers() {
+        modifiers = Auxiliary.entries.associateWith { keyboard.state(it) }
+    }
+
+    private fun point(x: Int, y: Int, mask: Int) {
+        actions.pointer(x + (area?.left ?: 0), y + (area?.top ?: 0), mask)
+        position = current?.cursor
+        if (held != 0 && mask == 0) keyboard.consumeOnce()
+        held = mask
+    }
+
+    private fun scroll(x: Int, y: Int, deltaX: Int, deltaY: Int, phase: Int, momentumPhase: Int, flags: Int) {
+        actions.scroll(x + (area?.left ?: 0), y + (area?.top ?: 0), deltaX, deltaY, phase, momentumPhase, flags)
+    }
+
+    private fun wire(input: PointerInput) = input.apply {
+        onScroll = ::scroll
+        onMagnify = ::magnify
+        onRotate = ::rotate
+        onSmartMagnify = ::smartMagnify
+        onLookUp = ::lookUp
+        onShortcut = actions::performShortcut
+    }
+
+    private fun magnify(x: Int, y: Int, delta: Double, phase: Long) {
+        actions.gesture(3, x + (area?.left ?: 0), y + (area?.top ?: 0), value = delta, phase = phase)
+    }
+
+    private fun rotate(x: Int, y: Int, degrees: Double, phase: Long) {
+        actions.gesture(5, x + (area?.left ?: 0), y + (area?.top ?: 0), value = degrees, phase = phase)
+    }
+
+    private fun smartMagnify(x: Int, y: Int) {
+        actions.gesture(4, x + (area?.left ?: 0), y + (area?.top ?: 0))
+    }
+
+    private fun lookUp(x: Int, y: Int) {
+        actions.gesture(7, x + (area?.left ?: 0), y + (area?.top ?: 0))
+    }
+
+    fun reset() {
+        cancelZoomAnimation()
+        pointer?.cancel()
+        inset?.cancel()
+        if (writable) actions.releaseInput()
+        keyboard.reset()
+        composingText = ""
+        modifiers = emptyMap()
+    }
+}
+
+/** A transparent editor receives Android's stable pointer IDs, physical devices and IME commits. */
+// Compose is the sole constructor and exposes both primary and secondary clicks as semantic actions.
+@SuppressLint("ViewConstructor", "ClickableViewAccessibility")
+internal class InputView(context: Context, private val input: DesktopInput) : View(context), InputManager.InputDeviceListener {
+    private val devices = context.getSystemService(InputManager::class.java)!!
+    private val ime = context.getSystemService(InputMethodManager::class.java)!!
+    private val thresholds = Thresholds(
+        resources.displayMetrics.density, ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+        ViewConfiguration.getLongPressTimeout().toLong(), ViewConfiguration.getDoubleTapTimeout().toLong(),
+    )
+    private var editor: RemoteEditor? = null
+    private var showing = false
+    private var first = -1
+    private var second = -1
+    private var third = -1
+    private var triple = false
+    private var ignoring = false
+    private var previousTick = 0L
+    private var nativeTouch = false
+    private val fingers = mutableMapOf<Int, Int>()
+    private var pendingTarget: PointerInput? = null
+    private val tick = object : Runnable {
+        override fun run() {
+            val pointer = input.current ?: return
+            if (!pointer.dragging) return
+            pointer.advanceDrag(drawingTime - previousTick)
+            previousTick = drawingTime
+            input.publish()
+            postOnAnimation(this)
+        }
+    }
+    private val pendingTick = object : Runnable {
+        override fun run() {
+            val pointer = pendingTarget ?: return
+            val deadline = pointer.pendingDeadline ?: return
+            val now = SystemClock.uptimeMillis()
+            if (now < deadline) {
+                postDelayed(this, deadline - now)
+                return
+            }
+            pointer.advance(now)
+            input.publish()
+            syncPending(pointer)
+        }
+    }
+
+    init {
+        isFocusableInTouchMode = true
+        isSaveEnabled = false
+        importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    fun update(layout: Layout?, relative: Boolean, enabled: Boolean, keyboard: Boolean, native: Boolean,
+               main: DisplayArea?, second: DisplayArea?) {
+        val old = input.writable
+        if (nativeTouch != native || !enabled || layout != input.pointer?.view?.layout) {
+            if (fingers.isNotEmpty() || nativeTouch != native) cancelInput(discardEditor = false)
+            nativeTouch = native
+        }
+        input.configure(layout, thresholds, relative, enabled, main, second)
+        val show = keyboard && input.writable
+        if (show != showing || old != input.writable) {
+            if (showing && !show && input.writable) input.reset()
+            showing = show
+            editor?.invalidate()
+            post {
+                if (!isAttachedToWindow) return@post
+                if (showing) {
+                    requestFocus()
+                    ime.restartInput(this)
+                    ime.showSoftInput(this, 0)
+                } else {
+                    ime.hideSoftInputFromWindow(windowToken, 0)
+                    ime.restartInput(this)
+                }
+            }
+        } else if (showing && (!hasFocus() || editor?.isValid == false)) {
+            post {
+                if (isAttachedToWindow && showing) {
+                    requestFocus()
+                    if (editor?.isValid == false) ime.restartInput(this)
+                }
+            }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        devices.registerInputDeviceListener(this, null)
+        requestFocus()
+    }
+
+    override fun onDetachedFromWindow() {
+        devices.unregisterInputDeviceListener(this)
+        cancelInput()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onInputDeviceAdded(deviceId: Int) = Unit
+    override fun onInputDeviceChanged(deviceId: Int) = Unit
+    override fun onInputDeviceRemoved(deviceId: Int) {
+        cancelInput()
+        if (showing && hasWindowFocus()) ime.restartInput(this)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) cancelInput()
+        else if (showing) {
+            requestFocus()
+            ime.restartInput(this)
+        }
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        if (!gainFocus) {
+            if (showing && hasWindowFocus() && isAttachedToWindow) {
+                // Reclaim focus when sibling Compose buttons (e.g. keyboard modifiers) take View focus,
+                // without invalidating the active InputConnection or releasing latched modifiers.
+                post {
+                    if (showing && isAttachedToWindow && hasWindowFocus() && !hasFocus()) {
+                        requestFocus()
+                    }
+                }
+            } else {
+                cancelInput()
+            }
+        }
+    }
+
+    private fun resetPointers() {
+        first = -1
+        second = -1
+        third = -1
+        triple = false
+        ignoring = false
+    }
+
+    private fun cancelInput(discardEditor: Boolean = true) {
+        removeCallbacks(tick)
+        removeCallbacks(pendingTick)
+        pendingTarget = null
+        fingers.clear()
+        resetPointers()
+        if (discardEditor) editor?.invalidate()
+        input.reset()
+    }
+
+    private fun syncPending(pointer: PointerInput) {
+        removeCallbacks(pendingTick)
+        val deadline = pointer.pendingDeadline
+        if (deadline == null) {
+            if (pendingTarget === pointer) pendingTarget = null
+            return
+        }
+        pendingTarget = pointer
+        postDelayed(pendingTick, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0))
+    }
+
+    override fun onCheckIsTextEditor() = showing
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        editor?.invalidate()
+        if (!showing) return null
+        return RemoteEditor(this, outAttrs, input, ime).also { editor = it }
+    }
+
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
+        // Hide the OS pointer over an active remote session so it does not float ahead of the Mac's cursor.
+        if (input.writable && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+        }
+        return super.onResolvePointerIcon(event, pointerIndex)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (input.writable && hasWindowFocus() && input.keyboard.handle(event)) {
+            input.publish()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** Keep stable slot identifiers even when Android renumbers the remaining pointer indices. */
+    private fun digitizer(event: MotionEvent) {
+        val action = event.actionMasked
+        val changed = event.actionIndex
+        fun at(index: Int) = Point(event.getX(index), event.getY(index))
+        if (action == MotionEvent.ACTION_DOWN) fingers.clear()
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (input.pixel(at(changed)) != null) {
+                val slot = (0..4).firstOrNull { it !in fingers.values } ?: return
+                fingers[event.getPointerId(changed)] = slot
+            }
+        }
+        val lifting = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
+        val contacts = fingers.mapNotNull { (id, slot) ->
+            val index = event.findPointerIndex(id)
+            if (index < 0) return@mapNotNull null
+            val pixel = input.pixel(at(index), clip = true) ?: return@mapNotNull null
+            Finger(slot, pixel.x, pixel.y, !(lifting && index == changed))
+        }
+        if (contacts.isNotEmpty()) input.actions.touch(contacts)
+        if (lifting) fingers.remove(event.getPointerId(changed))
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (input.pointer == null) return false
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_CANCEL || event.flags and MotionEvent.FLAG_CANCELED != 0) {
+            cancelInput(discardEditor = false)
+            return true
+        }
+        if (action == MotionEvent.ACTION_DOWN) requestFocus()
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return mouse(event)
+        if (action == MotionEvent.ACTION_DOWN) {
+            val down = Point(event.x, event.y)
+            input.select(down)
+            if (input.dragTap?.invoke(down) == true) return true
+        }
+        val p = input.current ?: return false
+        if (nativeTouch && input.writable && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+            digitizer(event)
+            return true
+        }
+        fun at(index: Int) = input.local(Point(event.getX(index), event.getY(index)))
+        val time = event.eventTime
+        p.advance(time)
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                resetPointers()
+                first = event.getPointerId(0)
+                p.begin(at(0), time)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val id = event.getPointerId(event.actionIndex)
+                if (ignoring || triple) {
+                    // Ignore extra fingers until all current fingers lift.
+                } else if (event.pointerCount == 2 && first >= 0) {
+                    val a = event.findPointerIndex(first)
+                    if (a < 0) {
+                        ignoring = true
+                    } else {
+                        second = id
+                        p.pair(at(a), at(event.actionIndex), time)
+                    }
+                } else if (event.pointerCount == 3 && first >= 0 && second >= 0) {
+                    val a = event.findPointerIndex(first)
+                    val b = event.findPointerIndex(second)
+                    if (a >= 0 && b >= 0 && p.thirdDown(at(a), at(b), at(event.actionIndex), time)) {
+                        third = id
+                        triple = true
+                    }
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (ignoring) {
+                    // Wait for every finger to lift after a completed gesture.
+                } else if (triple) {
+                    val a = event.findPointerIndex(first)
+                    val b = event.findPointerIndex(second)
+                    val c = event.findPointerIndex(third)
+                    if (a >= 0 && b >= 0 && c >= 0) p.moveTriple(at(a), at(b), at(c))
+                } else if (first >= 0 && second >= 0) {
+                    val a = event.findPointerIndex(first)
+                    val b = event.findPointerIndex(second)
+                    if (a >= 0 && b >= 0) p.movePair(at(a), at(b))
+                } else {
+                    val a = event.findPointerIndex(first)
+                    if (a >= 0) {
+                        val dragging = p.dragging
+                        p.move(at(a), time)
+                        if (!dragging && p.dragging) {
+                            previousTick = drawingTime
+                            removeCallbacks(tick)
+                            postOnAnimation(tick)
+                        }
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                val id = event.getPointerId(event.actionIndex)
+                val last = action == MotionEvent.ACTION_UP
+                when {
+                    triple -> {
+                        if (id == first || id == second || id == third) {
+                            p.endTriple(time)
+                            triple = false
+                            if (last) resetPointers() else ignoring = true
+                        }
+                    }
+                    ignoring -> if (last) resetPointers()
+                    id == first || id == second -> {
+                        p.end(time)
+                        if (last) resetPointers() else {
+                            first = -1
+                            second = -1
+                            ignoring = true
+                        }
+                    }
+                    else -> if (last) resetPointers()
+                }
+            }
+        }
+        input.publish()
+        syncPending(p)
+        return true
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) mouse(event) else super.onGenericMotionEvent(event)
+
+    override fun onHoverEvent(event: MotionEvent): Boolean =
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) mouse(event) else super.onHoverEvent(event)
+
+    private fun mouse(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) return true
+        var mask = 0
+        if (event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)) mask = mask or 1
+        if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) mask = mask or 2
+        if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) mask = mask or 4
+        val at = Point(event.x, event.y)
+        input.select(at)
+        input.current?.mouse(input.local(at), mask,
+            event.getAxisValue(MotionEvent.AXIS_HSCROLL), event.getAxisValue(MotionEvent.AXIS_VSCROLL))
+        input.publish()
+        return true
+    }
+}
