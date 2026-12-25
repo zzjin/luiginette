@@ -342,20 +342,14 @@ private fun ConnectionProgress(stage: Stage, reconnecting: Boolean) {
         }
         return
     }
-    val current = when (stage) {
-        Stage.CONNECTING -> 0
-        Stage.VERIFYING, Stage.WAITING_PERMISSION -> 1
-        Stage.ENCRYPTING -> 2
-        else -> 3
-    }
-    val status = when (stage) {
-        Stage.CONNECTING -> R.string.connecting
-        Stage.VERIFYING -> R.string.verifying
-        Stage.WAITING_PERMISSION -> R.string.permission_wait
-        Stage.ENCRYPTING -> R.string.encrypting
-        Stage.PREPARING -> R.string.preparing
-        Stage.STARTING_MEDIA -> R.string.starting_media
-        Stage.LIVE -> R.string.reconnecting
+    val (current, status) = when (stage) {
+        Stage.CONNECTING -> 0 to R.string.connecting
+        Stage.VERIFYING -> 1 to R.string.verifying
+        Stage.WAITING_PERMISSION -> 1 to R.string.permission_wait
+        Stage.ENCRYPTING -> 2 to R.string.encrypting
+        Stage.PREPARING -> 3 to R.string.preparing
+        Stage.STARTING_MEDIA -> 3 to R.string.starting_media
+        Stage.LIVE -> 3 to R.string.reconnecting
     }
     ConnectionSteps(current)
     Text(
