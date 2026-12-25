@@ -22,7 +22,11 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
+import dev.luiginette.library.Computer
 import dev.luiginette.library.ComputerStore
+import dev.luiginette.library.LibraryUpdates
+import dev.luiginette.library.SavedComputer
+import dev.luiginette.library.saveThumbnail
 import dev.luiginette.media.HevcPicture
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -35,6 +39,7 @@ import java.net.ServerSocket
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -279,6 +284,178 @@ class LibraryTest {
             waitFor("computer-library")
             peer.get(5, TimeUnit.SECONDS)
         }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun fullScreenQuickDisconnectConfirmsAndCancelKeepsFullScreen() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 15_000
+                    val mac = ScriptedMac(offerSelect = true)
+                    mac.handshake(socket)
+                    mac.sendFrame()
+                    while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("Full screen close desktop")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            waitForText("Full screen close desktop")
+            app.onNodeWithText("Full screen close desktop").performClick()
+            waitFor("login-account")
+            app.onNodeWithTag("login-account").performTextInput("dev")
+            app.onNodeWithTag("login-password").performTextInput("test-only")
+            app.onNodeWithTag("login-submit").performClick()
+            waitFor("session-ask")
+            app.onNodeWithTag("session-ask").performClick()
+            waitFor("remote-display")
+            waitForFullScreen(false)
+            app.onNodeWithTag("enter-full-screen").performClick()
+            waitForFullScreen(true)
+            app.onAllNodesWithTag("session-toolbar").assertCountEquals(0)
+            waitFor("exit-full-screen")
+            waitFor("full-screen-close")
+            app.onNodeWithTag("exit-full-screen").assertIsDisplayed()
+            app.onNodeWithTag("full-screen-close").assertIsDisplayed()
+
+            // The full-screen X shares the disconnect confirmation and does not force-disconnect.
+            app.onNodeWithTag("full-screen-close").performClick()
+            waitFor("confirm-disconnect")
+            app.onNodeWithTag("cancel-disconnect").assertIsDisplayed().performClick()
+            waitUntilGone("confirm-disconnect")
+            waitForFullScreen(true)
+            app.onAllNodesWithTag("session-toolbar").assertCountEquals(0)
+            app.onNodeWithTag("exit-full-screen").assertIsDisplayed()
+
+            // Reopening and confirming from the same full-screen X ends the session back to the library.
+            app.onNodeWithTag("full-screen-close").performClick()
+            waitFor("confirm-disconnect")
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37], qualifiers = "w320dp-h640dp")
+    @Test fun narrowFullScreenControlStripKeepsEveryActionInsideBounds() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            listener.soTimeout = 15_000
+            val peer = CompletableFuture.runAsync {
+                listener.accept().use { socket ->
+                    socket.soTimeout = 15_000
+                    val mac = ScriptedMac(offerSelect = true)
+                    mac.handshake(socket)
+                    mac.sendFrame()
+                    while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+                }
+            }
+            app.onNodeWithTag("add-computer").performClick()
+            app.onNodeWithTag("computer-name").performTextInput("Narrow desktop")
+            app.onNodeWithTag("computer-host").performTextInput("localhost")
+            app.onNodeWithTag("computer-port").performScrollTo().performTextReplacement(listener.localPort.toString())
+            app.onNodeWithTag("save-computer").performClick()
+            waitFor("computer-library")
+            waitForText("Narrow desktop")
+            app.onNodeWithText("Narrow desktop").performClick()
+            waitFor("login-account")
+            app.onNodeWithTag("login-account").performTextInput("dev")
+            app.onNodeWithTag("login-password").performTextInput("test-only")
+            app.onNodeWithTag("login-submit").performClick()
+            waitFor("session-ask")
+            app.onNodeWithTag("session-ask").performClick()
+            waitFor("remote-display")
+            waitForFullScreen(false)
+            app.onNodeWithTag("enter-full-screen").performClick()
+            waitForFullScreen(true)
+            waitFor("exit-full-screen")
+            waitFor("full-screen-close")
+
+            val display = app.onNodeWithTag("remote-display").fetchSemanticsNode().boundsInRoot
+            val density = app.activity.resources.displayMetrics.density
+            assertTrue("expected narrow 320dp display, was ${display.width / density}dp",
+                display.width / density <= 321f)
+            val strip = app.onNodeWithTag("control-strip").fetchSemanticsNode().boundsInRoot
+            assertTrue("control strip out of display: $strip vs $display",
+                strip.left >= display.left - 0.5f && strip.right <= display.right + 0.5f &&
+                    strip.top >= display.top - 0.5f && strip.bottom <= display.bottom + 0.5f)
+            for (tag in listOf("more-menu", "exit-full-screen", "full-screen-close")) {
+                val node = app.onNodeWithTag(tag)
+                node.assertIsDisplayed()
+                val bounds = node.fetchSemanticsNode().boundsInRoot
+                assertTrue("$tag out of control strip: $bounds vs $strip",
+                    bounds.left >= strip.left - 0.5f && bounds.right <= strip.right + 0.5f &&
+                        bounds.top >= strip.top - 0.5f && bounds.bottom <= strip.bottom + 0.5f)
+                assertTrue("$tag out of display: $bounds vs $display",
+                    bounds.left >= display.left - 0.5f && bounds.right <= display.right + 0.5f &&
+                        bounds.top >= display.top - 0.5f && bounds.bottom <= display.bottom + 0.5f)
+            }
+
+            app.onNodeWithTag("full-screen-close").performClick()
+            waitFor("confirm-disconnect")
+            app.onNodeWithTag("confirm-disconnect").performClick()
+            waitFor("computer-library")
+            peer.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Config(sdk = [36, 37])
+    @Test fun libraryCardsRenderWithAndWithoutThumbnailAndKeepTheirActionsMenu() {
+        val plainId = "previewless-card"
+        val thumbId = "thumbnail-card"
+        val jpeg = java.util.Base64.getDecoder().decode(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDOooor7I+ZP//Z",
+        )
+        app.runOnIdle {
+            ComputerStore(app.activity).use { store ->
+                store.save(SavedComputer(Computer(id = plainId, name = "Previewless Mac", host = "192.0.2.20")), null)
+                store.save(SavedComputer(Computer(id = thumbId, name = "Thumbnail Mac", host = "192.0.2.21")), null)
+            }
+            saveThumbnail(app.activity, thumbId, jpeg)
+            LibraryUpdates.notifyChanged()
+        }
+        waitFor("computer-$plainId")
+        app.onNodeWithTag("computer-library").performScrollToNode(hasTestTag("computer-$plainId"))
+        app.onNodeWithTag("computer-$plainId").assertIsDisplayed()
+        app.onAllNodes(hasTestTag("thumbnail-$plainId"), useUnmergedTree = true).assertCountEquals(0)
+
+        // The top-right menu stays usable on the default artwork card.
+        app.onNodeWithTag("computer-actions-$plainId", useUnmergedTree = true).performClick()
+        waitFor("connect-$plainId")
+        waitFor("edit-$plainId")
+        waitFor("delete-$plainId")
+        app.onNodeWithTag("delete-$plainId").assertIsDisplayed().performClick()
+        waitFor("library-confirm")
+        app.onNodeWithTag("library-cancel").assertIsDisplayed().performClick()
+        waitUntilGone("library-confirm")
+
+        // The saved JPEG fills the card preview edge to edge, and the menu opens edit.
+        app.onNodeWithTag("computer-library").performScrollToNode(hasTestTag("computer-$thumbId"))
+        app.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            app.onAllNodes(hasTestTag("thumbnail-$thumbId"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        app.onNodeWithTag("computer-$thumbId").assertIsDisplayed()
+        val card = app.onNodeWithTag("computer-$thumbId").fetchSemanticsNode().boundsInRoot
+        val thumbnail = app.onAllNodes(hasTestTag("thumbnail-$thumbId"), useUnmergedTree = true)
+            .fetchSemanticsNodes().single().boundsInRoot
+        assertEquals(card.left, thumbnail.left, 1f)
+        assertEquals(card.right, thumbnail.right, 1f)
+        assertEquals(card.top, thumbnail.top, 1f)
+        assertEquals(thumbnail.width / 1.6f, thumbnail.height, 2f)
+
+        app.onNodeWithTag("computer-actions-$thumbId", useUnmergedTree = true).performClick()
+        waitFor("edit-$thumbId")
+        app.onNodeWithTag("edit-$thumbId").assertIsDisplayed().performClick()
+        waitFor("cancel-edit")
+        app.onNodeWithTag("cancel-edit").performClick()
+        waitUntilGone("cancel-edit")
+        waitFor("computer-$thumbId")
     }
 
     @Config(sdk = [36, 37])

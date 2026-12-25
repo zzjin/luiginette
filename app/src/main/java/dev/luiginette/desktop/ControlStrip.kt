@@ -126,9 +126,9 @@ internal fun ControlStrip(
             .padding(end = extraEnd, bottom = extraBottom)
             .padding(8.dp),
     ) {
-        val vertical = maxWidth > maxHeight && maxHeight >= 260.dp && !ui.keyboard
+        val vertical = maxWidth > maxHeight && maxHeight >= 268.dp && !ui.keyboard
         val length = if (vertical) maxHeight else maxWidth
-        val slots = ((length - 72.dp) / 48.dp).toInt() - if (ui.fullScreen) 1 else 0
+        val slots = ((length - 72.dp) / 48.dp).toInt() - if (ui.fullScreen) 2 else 0
         val compact = slots < 5
         val showFit = input.zoom != Zoom.Fit
         val hasLeadingTools = !readOnly && slots >= 3
@@ -197,8 +197,29 @@ internal fun ControlStrip(
                         enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
                         exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
                     ) {
-                        Tool("exit-full-screen", R.string.desk_exit_full, onClick = { onFullScreen(false) }) {
-                            Glyph(Glyph.ExitFullScreen, true)
+                        val exitFullScreen: @Composable () -> Unit = {
+                            Tool("exit-full-screen", R.string.desk_exit_full, onClick = { onFullScreen(false) }) {
+                                Glyph(Glyph.ExitFullScreen, true)
+                            }
+                        }
+                        val closeSession: @Composable () -> Unit = {
+                            Tool("full-screen-close", R.string.desk_disconnect, onClick = {
+                                ui.keyboard = false
+                                ui.panel = Panel.Disconnect
+                            }) {
+                                Glyph(Glyph.Close, true, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        if (vertical) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                exitFullScreen()
+                                closeSession()
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                exitFullScreen()
+                                closeSession()
+                            }
                         }
                     }
                 }
@@ -257,7 +278,7 @@ internal fun SessionToolbar(visible: Boolean, onClose: () -> Unit, onEnterFullSc
             ) {
                 Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Tool("close-session", R.string.desk_disconnect, onClick = onClose) {
-                        Glyph(Glyph.Close, true)
+                        Glyph(Glyph.Close, true, color = MaterialTheme.colorScheme.error)
                     }
                     Tool("enter-full-screen", R.string.desk_enter_full, onClick = onEnterFullScreen) {
                         Glyph(Glyph.EnterFullScreen, true)
@@ -427,8 +448,8 @@ private enum class Glyph { Close, Touch, Trackpad, Keyboard, Paste, Actual, Fit,
 
 /** Device-independent 24 unit strokes for the desktop commands absent from material-icons-core. */
 @Composable
-private fun Glyph(glyph: Glyph, enabled: Boolean) {
-    val ink = Color.White.copy(alpha = if (enabled) 1f else 0.45f)
+private fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White) {
+    val ink = color.copy(alpha = if (enabled) 1f else 0.45f)
     Canvas(Modifier.size(24.dp)) {
         val stroke = Stroke(1.75f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         scale(size.width / 24f, pivot = Offset.Zero) {
