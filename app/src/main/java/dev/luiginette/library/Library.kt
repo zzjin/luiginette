@@ -86,7 +86,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.luiginette.CardShapeLarge
-import dev.luiginette.InsetShape
+import dev.luiginette.CardTopShape
 import dev.luiginette.LuiginetteCard
 import dev.luiginette.MenuShape
 import dev.luiginette.PrimaryCapsule
@@ -437,94 +437,92 @@ private fun ComputerCard(
             ),
     ) {
         LuiginetteCard(Modifier.fillMaxWidth()) {
-            Box(Modifier.fillMaxWidth().padding(10.dp)) {
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(1.6f).clip(InsetShape)
-                        .background(
-                            Brush.linearGradient(
-                                if (isDarkColors()) listOf(Color(0xFF2A3448), Color(0xFF1D2433))
-                                else listOf(Color(0xFFE8EEF9), Color(0xFFD4E0F2)),
-                            ),
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(1.6f).clip(CardTopShape)
+                    .background(
+                        Brush.linearGradient(
+                            if (isDarkColors()) listOf(Color(0xFF2A3448), Color(0xFF1D2433))
+                            else listOf(Color(0xFFE8EEF9), Color(0xFFD4E0F2)),
                         ),
+                    ),
+            ) {
+                val thumbnail = remember(record.thumbnail) {
+                    record.thumbnail?.let { bytes ->
+                        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                    }
+                }
+                if (thumbnail != null) {
+                    Image(
+                        thumbnail.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().testTag("thumbnail-$id"),
+                    )
+                } else {
+                    DesktopPreviewArtwork(Modifier.fillMaxSize(), dimmed = !online && service != null)
+                }
+                Column(
+                    Modifier.align(Alignment.TopStart).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val thumbnail = remember(record.thumbnail) {
-                        record.thumbnail?.let { bytes ->
-                            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-                        }
-                    }
-                    if (thumbnail != null) {
-                        Image(
-                            thumbnail.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize().testTag("thumbnail-$id"),
+                    if (visible) {
+                        StatusCapsule(
+                            text = stringResource(R.string.lib_visible),
+                            container = Color.Black.copy(alpha = 0.42f),
+                            contentColor = Color.White,
+                            dot = Color(0xFF34C759),
                         )
-                    } else {
-                        DesktopPreviewArtwork(Modifier.fillMaxSize().padding(10.dp), dimmed = !online && service != null)
                     }
-                    Column(
-                        Modifier.align(Alignment.TopStart).padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    if (computer.readOnly) {
+                        StatusCapsule(
+                            text = stringResource(R.string.lib_read_only),
+                            container = Color.Black.copy(alpha = 0.42f),
+                            contentColor = Color.White,
+                        )
+                    }
+                }
+                Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+                    Box(
+                        Modifier.size(48.dp).clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = { expanded = true })
+                            .testTag("computer-actions-$id"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (visible) {
-                            StatusCapsule(
-                                text = stringResource(R.string.lib_visible),
-                                container = Color.Black.copy(alpha = 0.42f),
-                                contentColor = Color.White,
-                                dot = Color(0xFF34C759),
-                            )
-                        }
-                        if (computer.readOnly) {
-                            StatusCapsule(
-                                text = stringResource(R.string.lib_read_only),
-                                container = Color.Black.copy(alpha = 0.42f),
-                                contentColor = Color.White,
-                            )
+                        Surface(
+                            shape = CircleShape,
+                            color = cardColorForOverlay(),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (isDarkColors()) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.06f),
+                            ),
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.MoreVert, action, Modifier.size(18.dp))
+                            }
                         }
                     }
-                    Box(Modifier.align(Alignment.TopEnd).padding(2.dp)) {
-                        Box(
-                            Modifier.size(48.dp).clip(CircleShape)
-                                .clickable(role = Role.Button, onClick = { expanded = true })
-                                .testTag("computer-actions-$id"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = cardColorForOverlay(),
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                border = BorderStroke(
-                                    0.75.dp,
-                                    if (isDarkColors()) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.06f),
-                                ),
-                                modifier = Modifier.size(34.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.MoreVert, action, Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                        DropdownMenu(
-                            expanded, onDismissRequest = { expanded = false },
-                            shape = MenuShape,
-                            containerColor = cardColor(),
-                            tonalElevation = 0.dp,
-                            shadowElevation = 8.dp,
-                            border = BorderStroke(0.75.dp, hairlineColor()),
-                        ) {
-                            MenuAction(R.string.lib_connect, "connect-$id") { expanded = false; model.connect(record, service) }
-                            if (service == null) {
-                                MenuAction(R.string.lib_edit, "edit-$id") { expanded = false; model.edit(record) }
-                                MenuAction(R.string.lib_delete, "delete-$id") { expanded = false; model.prompt = Prompt.Delete(record) }
-                            } else {
-                                MenuAction(R.string.lib_add, "add-$id") { expanded = false; model.add(service) }
-                            }
+                    DropdownMenu(
+                        expanded, onDismissRequest = { expanded = false },
+                        shape = MenuShape,
+                        containerColor = cardColor(),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 8.dp,
+                        border = BorderStroke(0.75.dp, hairlineColor()),
+                    ) {
+                        MenuAction(R.string.lib_connect, "connect-$id") { expanded = false; model.connect(record, service) }
+                        if (service == null) {
+                            MenuAction(R.string.lib_edit, "edit-$id") { expanded = false; model.edit(record) }
+                            MenuAction(R.string.lib_delete, "delete-$id") { expanded = false; model.prompt = Prompt.Delete(record) }
+                        } else {
+                            MenuAction(R.string.lib_add, "add-$id") { expanded = false; model.add(service) }
                         }
                     }
                 }
             }
             Column(
-                Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                Modifier.padding(start = 14.dp, top = 10.dp, end = 14.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(

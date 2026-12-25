@@ -31,7 +31,8 @@ internal val CardShape = RoundedCornerShape(22.dp)
 internal val CardShapeLarge = RoundedCornerShape(28.dp)
 internal val MenuShape = RoundedCornerShape(18.dp)
 internal val SheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-internal val DeckShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+internal val CardTopShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+internal val DeckShape = CardTopShape
 
 /** Complete shape scale exposed through [MaterialTheme.shapes] so native Material controls match our shells. */
 internal fun luiginetteShapes() = Shapes(
