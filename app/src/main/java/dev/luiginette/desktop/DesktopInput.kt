@@ -15,6 +15,7 @@ import android.hardware.input.InputManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.PathInterpolator
@@ -155,6 +156,7 @@ private fun anchoredViewport(
 internal class DesktopInput(val actions: DesktopActions, val viewport: MutableStateFlow<Viewport?>) {
     var cursor by mutableStateOf<CursorOverlay?>(null)
         private set
+    var composingText by mutableStateOf("")
     var modifiers by mutableStateOf<Map<Auxiliary, Latch>>(emptyMap())
     var zoom by mutableStateOf(Zoom.Fit)
         private set
@@ -294,10 +296,12 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         input.configure(layout, relative, enabled, anchored)
         input.naturalScrolling = naturalScrolling
         input.pointerSpeed = pointerSpeed
+        input.pointerAcceleration = true
         inset?.let {
             it.configure(second?.layout ?: it.view.layout, relative, enabled)
             it.naturalScrolling = naturalScrolling
             it.pointerSpeed = pointerSpeed
+            it.pointerAcceleration = true
         }
         if (remoteFrameChanged) {
             position = position?.takeIf(input::remoteCursor)
@@ -397,6 +401,7 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         inset?.cancel()
         if (writable) actions.releaseInput()
         keyboard.reset()
+        composingText = ""
         modifiers = emptyMap()
     }
 }
@@ -568,7 +573,15 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         editor?.invalidate()
         if (!showing) return null
-        return RemoteEditor(this, outAttrs, input).also { editor = it }
+        return RemoteEditor(this, outAttrs, input, ime).also { editor = it }
+    }
+
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
+        // Hide the OS pointer over an active remote session so it does not float ahead of the Mac's cursor.
+        if (input.writable && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+        }
+        return super.onResolvePointerIcon(event, pointerIndex)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

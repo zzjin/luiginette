@@ -3,8 +3,11 @@
 
 package dev.luiginette.desktop
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -26,14 +30,23 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -42,20 +55,28 @@ import dev.luiginette.OnProminent
 import dev.luiginette.ProminentFill
 import dev.luiginette.R
 import dev.luiginette.interaction.Auxiliary
+import dev.luiginette.interaction.Keyboard
 import dev.luiginette.interaction.Latch
 import dev.luiginette.interaction.MacKeyboardLayout
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Compact in-session Mac keyboard deck; wide windows show typing and control keys side by side. */
 @Composable
 internal fun MacKeyboardDeck(input: DesktopInput, close: () -> Unit) {
     BoxWithConstraints(
-        Modifier.fillMaxWidth().background(DeckSurface)
+        Modifier.fillMaxWidth().background(DeckSurface, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
             .windowInsetsPadding(bottomOverlaySafeInsets())
-            .padding(horizontal = 6.dp, vertical = 6.dp).testTag("mac-keyboard-deck"),
+            .padding(horizontal = 8.dp, vertical = 6.dp).testTag("mac-keyboard-deck"),
     ) {
         val wide = maxWidth >= 600.dp
         val rows = MacKeyboardLayout.rows
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(
+                Modifier.align(Alignment.CenterHorizontally).padding(top = 2.dp).size(36.dp, 4.dp)
+                    .background(Color.White.copy(alpha = 0.22f), CircleShape),
+            )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     stringResource(R.string.desk_mac_deck), Modifier.weight(1f).padding(start = 6.dp),
@@ -98,20 +119,76 @@ private fun DeckRow(row: MacKeyboardLayout.Row, input: DesktopInput, baseHeight:
                 key.label.uppercase()
             } else key.label
             val character = (key.action as? MacKeyboardLayout.KeyAction.Symbol)?.keysym in 0x21..0x7E
+            val pressId = remember(key.id) { 0x10000 or (key.id.hashCode() and 0xffff) }
+            var pressed by remember(key.id) { mutableStateOf(false) }
+            val currentInput by rememberUpdatedState(input)
+            val currentAction by rememberUpdatedState(key.action)
+            DisposableEffect(key.id) {
+                onDispose {
+                    if (currentInput.keyboard.onScreenUp(pressId)) currentInput.publish()
+                }
+            }
             Box(
-                Modifier.weight(key.weight).height(rowHeight).clip(RoundedCornerShape(6.dp))
-                    .background(when {
-                        active -> ProminentFill
-                        character -> KeyCharacterFace
-                        else -> KeyControlFace
-                    })
+                Modifier.weight(key.weight).height(rowHeight).clip(RoundedCornerShape(7.dp))
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            when {
+                                active -> listOf(ProminentFill, ProminentFill.copy(alpha = 0.88f))
+                                pressed -> listOf(ProminentFill.copy(alpha = 0.85f), ProminentFill.copy(alpha = 0.68f))
+                                character -> listOf(KeyCharacterFace, KeyCharacterFace.copy(alpha = 0.86f))
+                                else -> listOf(KeyControlFace, KeyControlFace.copy(alpha = 0.86f))
+                            },
+                        ),
+                    )
                     .testTag("deck-${key.id}")
-                    .clickable(role = Role.Button) {
-                        when (val action = key.action) {
-                            is MacKeyboardLayout.KeyAction.Modifier -> input.modifier(action.auxiliary)
-                            is MacKeyboardLayout.KeyAction.Symbol -> {
-                                input.keyboard.stroke(action.keysym)
-                                input.publish()
+                    .semantics {
+                        role = Role.Button
+                        onClick {
+                            when (val action = currentAction) {
+                                is MacKeyboardLayout.KeyAction.Modifier -> currentInput.modifier(action.auxiliary)
+                                is MacKeyboardLayout.KeyAction.Symbol -> {
+                                    currentInput.keyboard.stroke(action.keysym)
+                                    currentInput.publish()
+                                }
+                            }
+                            true
+                        }
+                    }
+                    .pointerInput(key.id) {
+                        coroutineScope {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                when (val action = currentAction) {
+                                    is MacKeyboardLayout.KeyAction.Modifier -> {
+                                        pressed = true
+                                        try {
+                                            currentInput.modifier(action.auxiliary)
+                                            waitForUpOrCancellation()
+                                        } finally {
+                                            pressed = false
+                                        }
+                                    }
+                                    is MacKeyboardLayout.KeyAction.Symbol -> {
+                                        pressed = true
+                                        currentInput.keyboard.onScreenDown(pressId, action.keysym)
+                                        currentInput.publish()
+                                        val repeater = launch {
+                                            delay(Keyboard.REPEAT_DELAY_MS)
+                                            while (currentInput.keyboard.onScreenRepeat(pressId)) {
+                                                delay(Keyboard.REPEAT_INTERVAL_MS)
+                                            }
+                                        }
+                                        try {
+                                            waitForUpOrCancellation()
+                                        } finally {
+                                            repeater.cancel()
+                                            pressed = false
+                                            if (currentInput.keyboard.onScreenUp(pressId)) {
+                                                currentInput.publish()
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     },
