@@ -198,6 +198,7 @@ class StandardSession(
     private var acceptsTouch = false
     @Volatile private var highPerformance: HighPerformanceController? = null
     @Volatile private var firstFrameTimer: Job? = null
+    @Volatile private var loggedPictureSizeMismatch = false
     private var decodedLegs = 0
     @Volatile private var pendingOffer = false
     @Volatile private var hpLayoutSinceChange = false
@@ -497,10 +498,7 @@ class StandardSession(
                 closeSocket()
             }
         }
-        firstFrameTimer = launch {
-            delay(timing.firstFrameMs.toLong())
-            abort(Failure.TIMEOUT)
-        }
+        armFirstFrameTimer()
         val fallback = launch {
             delay(timing.layoutGraceMs)
             request(display.assumeLayout(session.server.width, session.server.height))
@@ -521,7 +519,10 @@ class StandardSession(
                     if (!stopping) {
                         observer.frame(frame)
                         if (state.value.stage != Stage.LIVE) {
-                            cancelFirstFrameTimer()
+                            // A buffered Standard frame is hidden while the initial High Performance
+                            // attempt is still starting; it must not disarm the first-visible-frame
+                            // deadline until it is actually revealed.
+                            if (!awaitingInitialHighPerformance) cancelFirstFrameTimer()
                             connection.soTimeout = timing.silenceMs
                         }
                         presented(frame.generation)
@@ -612,6 +613,41 @@ class StandardSession(
     }
 
     /**
+     * Arms the deadline for the first visible picture. If the initial High Performance attempt
+     * reaches it without publishing a picture, the attempt fails through the normal High
+     * Performance path (automatic mode falls back to Standard, explicit mode reports why)
+     * instead of ending the whole connection with a generic timeout.
+     */
+    private fun armFirstFrameTimer() {
+        val scope = sessionScope ?: return
+        firstFrameTimer?.cancel()
+        firstFrameTimer = scope.launch {
+            delay(timing.firstFrameMs.toLong())
+            var standardFallback = false
+            val outcome = synchronized(this@StandardSession) {
+                when {
+                    stopping || state.value.stage == Stage.LIVE -> 0
+                    awaitingInitialHighPerformance && highPerformance != null -> {
+                        val automatic = observer.modePreference() == ModePreference.AUTOMATIC
+                        observer.notice(
+                            "High Performance produced no visible picture within ${timing.firstFrameMs} ms; " +
+                                if (automatic) "falling back to Standard" else "failing High Performance",
+                        )
+                        failHighPerformance("High Performance produced no first picture in time")
+                        standardFallback = automatic
+                        1
+                    }
+                    else -> 2
+                }
+            }
+            when {
+                outcome == 2 -> abort(Failure.TIMEOUT)
+                standardFallback && state.value.stage != Stage.LIVE -> armFirstFrameTimer()
+            }
+        }
+    }
+
+    /**
      * Abandons a pending initial High Performance attempt and lets the Standard stream become
      * visible. Used when automatic mode falls back, or when no pane measurement ever arrived.
      */
@@ -623,6 +659,7 @@ class StandardSession(
         }
         if (state.value.generation > 0) {
             mutableState.update { it.copy(stage = Stage.LIVE) }
+            cancelFirstFrameTimer()
         }
         applyInitialAdaptive()
         refreshInput()
@@ -863,6 +900,7 @@ class StandardSession(
         display.highPerformance = true
         pendingOffer = false
         hpLayoutSinceChange = false
+        loggedPictureSizeMismatch = false
         lastHpLayout = display.layout
         reassertsWithoutVirtualLayout = 0
         mutableState.update {
@@ -956,11 +994,15 @@ class StandardSession(
         val current = state.value
         val expectedWidth = if (leg == 0) current.mediaWidth else current.secondMediaWidth
         val expectedHeight = if (leg == 0) current.mediaHeight else current.secondMediaHeight
-        // Match Swift ARDSessionCore.decoded: a picture of the size the layout promises is the
-        // display coming up. Otherwise it is not published or acknowledged.
         if (width > 0 && height > 0 && expectedWidth > 0 && expectedHeight > 0 &&
-            (width != expectedWidth || height != expectedHeight)
-        ) return
+            (width != expectedWidth || height != expectedHeight) && !loggedPictureSizeMismatch
+        ) {
+            loggedPictureSizeMismatch = true
+            observer.notice(
+                "leg $leg decoded picture ${width}x${height} differs from layout " +
+                    "${expectedWidth}x${expectedHeight}; publishing it anyway",
+            )
+        }
         pipeline.decoded(picture)
         decodedLegs = decodedLegs or (1 shl leg)
         publishIfReady(controller)

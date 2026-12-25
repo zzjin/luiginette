@@ -113,8 +113,10 @@ class HevcVideoDecoder(
         for (name in HevcCapability.names(hdr)) {
             var created: MediaCodec? = null
             try {
+                // Configure the cropped display size Android codecs expect; the SPS conformance
+                // window may describe a padded coded size larger than the picture shown.
                 val format = MediaFormat.createVideoFormat(
-                    MediaFormat.MIMETYPE_VIDEO_HEVC, dimensions.codedWidth, dimensions.codedHeight,
+                    MediaFormat.MIMETYPE_VIDEO_HEVC, dimensions.width, dimensions.height,
                 )
                 format.setByteBuffer("csd-0", ByteBuffer.wrap(csd))
                 format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_ACCESS_UNIT_BYTES)

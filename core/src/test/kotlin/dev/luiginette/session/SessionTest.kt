@@ -143,12 +143,14 @@ class SessionTest {
         }
     }
 
-    @Test fun highPerformancePictureMustMatchLayoutSizeBeforeGoingLive() {
+    @Test fun highPerformanceMismatchedPictureIsLoggedAndPublished() {
+        val notices = mutableListOf<String>()
         val viewer = object : SessionObserver {
             override suspend fun login() = Login("dev", "test-only".toCharArray())
             override suspend fun choose(choices: Set<Choice>) = Choice.ASK
             override fun modePreference() = ModePreference.AUTOMATIC
             override fun frame(frame: DesktopFrame) {}
+            override fun notice(message: String) { notices += message }
         }
         runLoopback(viewer, server = { socket ->
             val peer = ScriptedMac(highPerformance = true)
@@ -165,13 +167,57 @@ class SessionTest {
             assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
             withTimeout(5_000) { while (!session.mediaAnswered()) delay(20) }
             session.decoded(0, HevcPicture(emptyList(), 1L, 1L, true, false, false), 402, 300)
-            delay(100)
-            assertEquals(Stage.STARTING_MEDIA, session.state.value.stage)
-            assertEquals(HighPerformanceController.State.OFFER_SENT, session.state.value.mediaState)
-            session.decoded(0, HevcPicture(emptyList(), 2L, 1L, true, false, false), 400, 300)
             withTimeout(5_000) {
                 session.state.first { it.stage == Stage.LIVE && it.mediaState == HighPerformanceController.State.STARTED }
             }
+            assertTrue(notices.any { "402x300" in it && "400x300" in it && "publishing" in it })
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun automaticHighPerformanceFallsBackToStandardWhenNoPictureArrives() {
+        lateinit var sessionRef: StandardSession
+        val notices = mutableListOf<String>()
+        val viewer = object : SessionObserver {
+            override suspend fun login() = Login("dev", "test-only".toCharArray())
+            override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+            override fun modePreference() = ModePreference.AUTOMATIC
+            override fun frame(frame: DesktopFrame) {}
+            override fun notice(message: String) { notices += message }
+            override fun mediaState(state: HighPerformanceController.State) {
+                if (state == HighPerformanceController.State.FAILED) {
+                    sessionRef.stopHighPerformance()
+                    sessionRef.showStandard()
+                }
+            }
+        }
+        runLoopback(
+            viewer,
+            timing = Timing(firstFrameMs = 1_000, inputGraceMs = 0, displayChangeHoldMs = 0),
+            server = { socket ->
+                val peer = ScriptedMac(highPerformance = true)
+                peer.handshake(socket)
+                peer.sendFrame()
+                peer.nextMessage(0x1d)
+                peer.sendMediaPorts(audio = 61_060, video = 61_061)
+                peer.sendLayout(400, 300)
+                peer.sendRawPixel()
+                peer.readMediaOffer()
+                peer.sendMediaAnswer(videoLegs = 1)
+                while (socket.getInputStream().read() != -1) { /* Drain until the viewer closes. */ }
+            },
+        ) { session, end ->
+            withTimeout(5_000) {
+                while (!session.state.value.canHighPerformance || session.state.value.generation == 0L) delay(10)
+            }
+            sessionRef = session
+            assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
+            withTimeout(5_000) {
+                session.state.first { it.stage == Stage.LIVE && !it.highPerformance }
+            }
+            assertTrue(notices.any { "no visible picture" in it && "falling back to Standard" in it })
+            assertFalse(end.isCompleted)
             session.disconnect()
             assertEquals(null, end.await())
         }
