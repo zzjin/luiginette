@@ -101,6 +101,15 @@ class VideoDecoderTest {
         assertEquals(null, H264Sps.dimensions(byteArrayOf(0x68, 0x42, 0x00, 0x1f)))
     }
 
+    @Test fun realHevc444TenBitSpsDecodesItsDisplaySize() {
+        // Main 4:4:4 10 Intra SPS for a 2520×1680 virtual display.
+        val sps = hex("4201010408000003009c280000030000969000276400d226cb7524995e02d010000003001000000300108000")
+        assertEquals(PictureDimensions(2520, 1680), HevcSps.dimensions(sps))
+    }
+
+    private fun hex(value: String): ByteArray =
+        value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
     private fun h264Sps(width: Int, height: Int, highProfile: Boolean = true): ByteArray {
         val mbsWidth = (width + 15) / 16
         val mbsHeight = (height + 15) / 16
