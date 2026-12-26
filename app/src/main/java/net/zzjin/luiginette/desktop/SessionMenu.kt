@@ -7,7 +7,6 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,9 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -69,9 +66,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import net.zzjin.luiginette.CardSection
-import net.zzjin.luiginette.HairlineDivider
+import net.zzjin.luiginette.ChoicePills
+import net.zzjin.luiginette.ControlHeight
+import net.zzjin.luiginette.ControlIconSize
+import net.zzjin.luiginette.ControlShape
 import net.zzjin.luiginette.KeepDialogSystemBarsHidden
 import net.zzjin.luiginette.LuiginetteCard
+import net.zzjin.luiginette.PillOption
 import net.zzjin.luiginette.R
 import net.zzjin.luiginette.SectionLabel
 import net.zzjin.luiginette.SheetShape
@@ -93,6 +94,7 @@ private fun SessionSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 500
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -100,7 +102,7 @@ private fun SessionSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 8.dp)) {
+            Box(Modifier.padding(top = if (compactHeight) 6.dp else 10.dp, bottom = if (compactHeight) 4.dp else 8.dp)) {
                 Box(
                     Modifier.size(38.dp, 4.dp).background(
                         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f),
@@ -116,6 +118,8 @@ private fun SessionSheet(
     }
 }
 
+private enum class MorePage { Root, Details, Files }
+
 @Composable
 internal fun MoreMenu(
     ui: Controls,
@@ -123,67 +127,49 @@ internal fun MoreMenu(
     name: String,
     size: IntSize,
     input: DesktopInput,
-) {
-    if (ui.panel != Panel.More) return
-    val dismiss = { ui.panel = Panel.None }
-    val options by actions.options.collectAsState()
-    var details by remember { mutableStateOf(false) }
-    SessionSheet(ui.fullScreen, onDismiss = dismiss) {
-        if (details) {
-            PageHeader(stringResource(R.string.desk_details)) { details = false }
-        } else {
-            SessionHeader(name, options) { details = true }
-        }
-        key(details) {
-            Column(
-                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp).padding(bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (details) {
-                    DetailsPage(name, size, actions, options, input)
-                } else {
-                    RootPage(ui, actions, options, dismiss)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun FilesMenu(
-    ui: Controls,
-    actions: DesktopActions,
+    readOnly: Boolean,
     enabled: Boolean,
     pickFile: () -> Unit,
     pickFolder: () -> Unit,
     onSftpUpload: (String) -> Unit,
 ) {
-    if (ui.panel != Panel.Files) return
+    if (ui.panel != Panel.More) return
     val dismiss = { ui.panel = Panel.None }
     val options by actions.options.collectAsState()
-    var browser by remember { mutableStateOf(false) }
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 500
+    var page by remember { mutableStateOf(MorePage.Root) }
     SessionSheet(ui.fullScreen, onDismiss = dismiss) {
-        if (browser) {
-            PageHeader(stringResource(R.string.files_title)) { browser = false }
-        } else {
-            Text(
-                stringResource(R.string.files_title),
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 10.dp)
-                    .semantics { heading() },
-                style = MaterialTheme.typography.titleLarge,
-            )
+        when (page) {
+            MorePage.Root -> SessionHeader(name, options, compactHeight) { page = MorePage.Details }
+            MorePage.Details -> PageHeader(stringResource(R.string.desk_details)) { page = MorePage.Root }
+            MorePage.Files -> PageHeader(stringResource(R.string.files_title)) { page = MorePage.Root }
         }
-        key(browser) {
+        key(page) {
             Column(
                 Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp).padding(bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(horizontal = 16.dp).padding(bottom = if (compactHeight) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactHeight) 10.dp else 14.dp),
             ) {
-                if (browser) {
-                    FilesContent(actions, onSftpUpload, Modifier.fillMaxWidth())
-                } else {
-                    FilesPage(options, enabled, dismiss, pickFile, pickFolder) { browser = true }
+                when (page) {
+                    MorePage.Root -> RootPage(
+                        ui = ui,
+                        actions = actions,
+                        options = options,
+                        readOnly = readOnly,
+                        enabled = enabled,
+                        compactHeight = compactHeight,
+                        dismiss = dismiss,
+                        pickFile = pickFile,
+                        pickFolder = pickFolder,
+                        onOpenFiles = { page = MorePage.Files },
+                    )
+                    MorePage.Details -> DetailsPage(name, size, actions, options, input)
+                    MorePage.Files -> FilesContent(
+                        actions = actions,
+                        onSftpUpload = onSftpUpload,
+                        canNativeFetch = enabled && options.canUpload,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -191,7 +177,7 @@ internal fun FilesMenu(
 }
 
 @Composable
-private fun SessionHeader(name: String, options: SessionState, onDetails: () -> Unit) {
+private fun SessionHeader(name: String, options: SessionState, compactHeight: Boolean, onDetails: () -> Unit) {
     val mode = stringResource(
         when {
             !options.highPerformance -> R.string.desk_mode
@@ -199,7 +185,14 @@ private fun SessionHeader(name: String, options: SessionState, onDetails: () -> 
             else -> R.string.desk_mode_hp
         },
     )
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 6.dp)) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(
+            start = 20.dp,
+            end = 8.dp,
+            top = if (compactHeight) 0.dp else 2.dp,
+            bottom = if (compactHeight) 2.dp else 6.dp,
+        ),
+    ) {
         val wide = maxWidth >= 420.dp
         if (wide) {
             Row(
@@ -286,11 +279,19 @@ private fun RootPage(
     ui: Controls,
     actions: DesktopActions,
     options: SessionState,
+    readOnly: Boolean,
+    enabled: Boolean,
+    compactHeight: Boolean,
     dismiss: () -> Unit,
+    pickFile: () -> Unit,
+    pickFolder: () -> Unit,
+    onOpenFiles: () -> Unit,
 ) {
     val context = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Section(stringResource(R.string.quick_actions)) {
+    val sectionGap = if (compactHeight) 10.dp else 14.dp
+    val headerGap = if (compactHeight) 5.dp else 8.dp
+    Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) {
+        Section(stringResource(R.string.quick_actions), headerGap) {
             FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -360,50 +361,49 @@ private fun RootPage(
         }
 
         if (!options.highPerformance && (options.displays.size > 1 || options.selected != null)) {
-            Section(stringResource(R.string.menu_section_displays)) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Pill("all-displays", stringResource(R.string.all_displays), options.selected == null) {
-                        dismiss(); actions.selectDisplay(null)
-                    }
-                    options.displays.forEachIndexed { index, id ->
-                        Pill("display-$index", stringResource(R.string.display_number, index + 1), options.selected == id) {
-                            dismiss(); actions.selectDisplay(id)
+            Section(stringResource(R.string.menu_section_displays), headerGap) {
+                ChoicePills(
+                    options = buildList {
+                        add(PillOption("all-displays", stringResource(R.string.all_displays), options.selected == null) {
+                            dismiss(); actions.selectDisplay(null)
+                        })
+                        options.displays.forEachIndexed { index, id ->
+                            add(PillOption("display-$index", stringResource(R.string.display_number, index + 1), options.selected == id) {
+                                dismiss(); actions.selectDisplay(id)
+                            })
                         }
-                    }
-                }
+                    },
+                    scrollable = true,
+                )
             }
         }
 
         val effectiveMode = if (!options.canControl) ControlMode.OBSERVE else options.controlMode
-        Section(stringResource(R.string.menu_section_control)) {
+        Section(stringResource(R.string.menu_section_control), headerGap) {
             LuiginetteCard(Modifier.fillMaxWidth()) {
                 Column(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                    Modifier.fillMaxWidth().padding(if (compactHeight) 10.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compactHeight) 6.dp else 8.dp),
                 ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((mode, tag) in listOf(
+                    ChoicePills(
+                        listOf(
                             ControlMode.OBSERVE to "control-observe",
                             ControlMode.CONTROL to "control-control",
                             ControlMode.EXCLUSIVE to "control-exclusive",
-                        )) {
+                        ).map { (mode, tag) ->
                             val label = stringResource(when (mode) {
                                 ControlMode.OBSERVE -> R.string.control_observe
                                 ControlMode.CONTROL -> R.string.control_control
                                 ControlMode.EXCLUSIVE -> R.string.control_exclusive
                             })
-                            Pill(
+                            PillOption(
                                 tag = tag,
                                 label = label,
                                 selected = effectiveMode == mode,
-                                modifier = Modifier.weight(1f),
                                 enabled = mode == ControlMode.OBSERVE || options.canControl,
                             ) { actions.setControlMode(mode) }
-                        }
-                    }
+                        },
+                    )
                     Text(
                         stringResource(when (effectiveMode) {
                             ControlMode.OBSERVE -> R.string.control_observe_desc
@@ -433,6 +433,56 @@ private fun RootPage(
                 }
             }
         }
+
+        val queue = actions.transferQueue?.items?.collectAsState()?.value.orEmpty()
+        val activeItems = queue.filter { it.isActive }
+        val downloadProgress = actions.downloadProgress
+        val hasActiveTransfer = downloadProgress != null || activeItems.isNotEmpty()
+        val activePercent = when {
+            downloadProgress != null -> (downloadProgress.coerceIn(0.0, 1.0) * 100).toInt()
+            activeItems.isNotEmpty() -> ((activeItems.sumOf { it.progress.coerceIn(0.0, 1.0) } / activeItems.size) * 100).toInt()
+            else -> 0
+        }
+        val activeCount = maxOf(activeItems.size, if (downloadProgress != null) 1 else 0)
+        val filesLabel = when {
+            !hasActiveTransfer -> stringResource(R.string.files_transfers_row)
+            activeCount > 1 -> stringResource(R.string.files_transfer_progress_multi, activeCount, activePercent)
+            else -> stringResource(R.string.files_transfer_progress, activePercent)
+        }
+        Section(stringResource(R.string.files_title), headerGap) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (options.canUpload && !readOnly) {
+                    FileActionChip(
+                        tag = "send-file",
+                        label = stringResource(R.string.files_send_file_short),
+                        description = stringResource(R.string.send_file),
+                        glyph = Glyph.SendFile,
+                        enabled = enabled,
+                    ) { dismiss(); pickFile() }
+                    FileActionChip(
+                        tag = "send-folder",
+                        label = stringResource(R.string.files_send_folder_short),
+                        description = stringResource(R.string.send_folder),
+                        glyph = Glyph.SendFolder,
+                        enabled = enabled,
+                    ) { dismiss(); pickFolder() }
+                }
+                FileActionChip(
+                    tag = "open-files",
+                    label = filesLabel,
+                    description = stringResource(R.string.files_transfers_row),
+                    glyph = Glyph.Files,
+                    highlighted = hasActiveTransfer,
+                    trailingChevron = true,
+                    state = if (hasActiveTransfer) filesLabel else null,
+                    onClick = onOpenFiles,
+                )
+            }
+        }
     }
 }
 
@@ -444,39 +494,42 @@ private fun AudioQuickButton(
     onToggle: () -> Unit,
     onUnavailable: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
     if (available) {
         val description = stringResource(if (muted) R.string.unmute_sound else R.string.mute_sound)
         val state = stringResource(if (muted) R.string.desk_audio_off else R.string.desk_audio_on)
         Surface(
-            modifier = Modifier.size(42.dp).testTag("audio-toggle").clip(shape)
+            modifier = Modifier.size(ControlHeight).testTag("audio-toggle").clip(ControlShape)
                 .clickable(role = Role.Button, onClick = onToggle)
                 .semantics {
                     contentDescription = description
                     stateDescription = state
                 },
-            shape = shape,
+            shape = ControlShape,
             color = if (!muted) MaterialTheme.colorScheme.primary else cardColor(),
             contentColor = if (!muted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
             border = if (!muted) null else BorderStroke(0.75.dp, hairlineColor()),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Glyph(if (muted) Glyph.VolumeOff else Glyph.VolumeUp, true,
-                    if (!muted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                Glyph(
+                    if (muted) Glyph.VolumeOff else Glyph.VolumeUp,
+                    true,
+                    if (!muted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    iconSize = ControlIconSize,
+                )
             }
         }
     } else {
         Surface(
-            modifier = Modifier.size(42.dp).testTag("audio-toggle").clip(shape)
+            modifier = Modifier.size(ControlHeight).testTag("audio-toggle").clip(ControlShape)
                 .clickable(role = Role.Button, onClick = onUnavailable)
                 .semantics { contentDescription = unavailable },
-            shape = shape,
+            shape = ControlShape,
             color = cardColor(),
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             border = BorderStroke(0.75.dp, hairlineColor()),
         ) {
             Box(Modifier.alpha(0.55f), contentAlignment = Alignment.Center) {
-                Glyph(Glyph.VolumeOff, true, MaterialTheme.colorScheme.onSurfaceVariant)
+                Glyph(Glyph.VolumeOff, true, MaterialTheme.colorScheme.onSurfaceVariant, iconSize = ControlIconSize)
             }
         }
     }
@@ -491,7 +544,6 @@ private fun QuickChip(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
     val ink = when {
         selected -> MaterialTheme.colorScheme.onPrimary
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -499,105 +551,85 @@ private fun QuickChip(
     }
     val state = stringResource(if (selected) R.string.state_on else R.string.state_off)
     Surface(
-        modifier = Modifier.heightIn(min = 42.dp).testTag(tag).clip(shape)
+        modifier = Modifier.heightIn(min = ControlHeight).testTag(tag).clip(ControlShape)
             .toggleable(value = selected, enabled = enabled, role = Role.Switch) {
                 onClick()
             }
             .semantics { stateDescription = state },
-        shape = shape,
+        shape = ControlShape,
         color = if (selected) MaterialTheme.colorScheme.primary else cardColor(),
         contentColor = ink,
         border = if (selected) null else BorderStroke(0.75.dp, hairlineColor()),
     ) {
         Row(
-            Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Glyph(glyph, enabled, if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+            Glyph(
+                glyph,
+                enabled,
+                if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                iconSize = ControlIconSize,
+            )
             Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
-private fun FilesPage(
-    options: SessionState,
-    enabled: Boolean,
-    dismiss: () -> Unit,
-    pickFile: () -> Unit,
-    pickFolder: () -> Unit,
-    onOpenFiles: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (options.canUpload) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                LuiginetteCard(Modifier.fillMaxWidth()) {
-                    ActionRow(
-                        tag = "send-file",
-                        label = stringResource(R.string.send_file),
-                        subtitle = stringResource(R.string.send_file_subtitle),
-                        enabled = enabled,
-                        trailing = stringResource(R.string.send_to_mac_direction),
-                    ) { dismiss(); pickFile() }
-                    HairlineDivider(Modifier.padding(start = 16.dp))
-                    ActionRow(
-                        tag = "send-folder",
-                        label = stringResource(R.string.send_folder),
-                        subtitle = stringResource(R.string.send_folder_subtitle),
-                        enabled = enabled,
-                        trailing = stringResource(R.string.send_to_mac_direction),
-                    ) { dismiss(); pickFolder() }
-                }
-            }
-        }
-        LuiginetteCard(Modifier.fillMaxWidth()) {
-            MenuRow(
-                tag = "open-files",
-                label = stringResource(R.string.files_transfers_row),
-                subtitle = stringResource(R.string.files_transfers_subtitle),
-                onClick = onOpenFiles,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ActionRow(
+private fun FileActionChip(
     tag: String,
     label: String,
-    subtitle: String,
-    enabled: Boolean,
-    trailing: String,
+    description: String,
+    glyph: Glyph,
+    enabled: Boolean = true,
+    highlighted: Boolean = false,
+    trailingChevron: Boolean = false,
+    state: String? = null,
     onClick: () -> Unit,
 ) {
-    val ink = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-    val subInk = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else ink
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).testTag(tag)
+    val ink = when {
+        highlighted -> MaterialTheme.colorScheme.onPrimary
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val iconInk = when {
+        highlighted -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        modifier = Modifier.heightIn(min = ControlHeight).testTag(tag).clip(ControlShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .semantics {
+                contentDescription = description
+                if (state != null) stateDescription = state
+            },
+        shape = ControlShape,
+        color = if (highlighted) MaterialTheme.colorScheme.primary else cardColor(),
+        contentColor = ink,
+        border = if (highlighted) null else BorderStroke(0.75.dp, hairlineColor()),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = ink,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = subInk,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Surface(
-            shape = CircleShape,
-            color = insetColor(),
-            contentColor = subInk,
-            border = BorderStroke(0.75.dp, hairlineColor()),
+        Row(
+            Modifier.padding(
+                start = 10.dp,
+                end = if (trailingChevron) 6.dp else 10.dp,
+                top = 6.dp,
+                bottom = 6.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (trailingChevron) 5.dp else 6.dp),
         ) {
-            Text(
-                trailing,
-                Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-            )
+            Glyph(glyph, enabled, iconInk, iconSize = ControlIconSize)
+            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (trailingChevron) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = iconInk,
+                )
+            }
         }
     }
 }
@@ -783,6 +815,7 @@ private fun DetailsPage(
             }
             val devices = buildList {
                 if (input.hardwareKeyboard) add(stringResource(R.string.desk_input_keyboard))
+                if (input.hardwarePointer) add(stringResource(R.string.desk_input_pointer))
                 if (input.stylus) add(stringResource(R.string.desk_input_stylus))
             }
             DetailRow(
@@ -854,78 +887,13 @@ private fun PageHeader(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun MenuRow(
-    tag: String,
-    label: String,
-    subtitle: String,
-    onClick: () -> Unit,
+private fun Section(
+    title: String,
+    spacing: androidx.compose.ui.unit.Dp = 8.dp,
+    content: @Composable () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag(tag)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
         SectionLabel(title, Modifier.padding(start = 4.dp))
         content()
-    }
-}
-
-@Composable
-private fun Pill(
-    tag: String,
-    label: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val shape = CircleShape
-    val background = when {
-        selected -> MaterialTheme.colorScheme.primary
-        else -> cardColor()
-    }
-    val ink = when {
-        selected -> MaterialTheme.colorScheme.onPrimary
-        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    Surface(
-        modifier = modifier.heightIn(min = 44.dp).testTag(tag).clip(shape)
-            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
-        shape = shape,
-        color = background,
-        contentColor = ink,
-        border = if (selected) null else BorderStroke(0.75.dp, hairlineColor()),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            if (selected) {
-                Icon(Icons.Default.Check, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-            }
-            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
     }
 }

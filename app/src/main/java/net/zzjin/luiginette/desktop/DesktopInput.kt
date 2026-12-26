@@ -165,6 +165,9 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
     /** A physical keyboard is attached; typing already arrives through [InputView]. */
     var hardwareKeyboard by mutableStateOf(false)
         private set
+    /** A physical mouse or touchpad is attached; it drives an absolute pointer over the remote display. */
+    var hardwarePointer by mutableStateOf(false)
+        private set
     /** A stylus is attached; tip touches map to an absolute primary-button pointer. */
     var stylus by mutableStateOf(false)
         private set
@@ -201,12 +204,22 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         return area?.global(pixel) ?: pixel
     }
 
+    /** True when [at] lies inside the rendered primary or secondary remote display (excluding letterbox). */
+    fun containsDesktop(at: Point): Boolean {
+        val secondArea = secondary
+        if (secondArea != null && secondArea.contains(at)) {
+            return inset?.view?.contains(at - secondArea.origin) == true
+        }
+        val mainArea = primary ?: return false
+        return pointer?.view?.contains(at - mainArea.origin) == true
+    }
+
     var writable = false
         private set
     /** When set, the next touch-down is offered here first (file-drag drop positioning). */
     var dragTap: ((Point) -> Boolean)? = null
-    var naturalScrolling = false
-    var pointerSpeed = 1f
+    var naturalScrolling = actions.preferences.naturalScrolling
+    var pointerSpeed = actions.preferences.pointerSpeed
     private var zoomAnimator: ValueAnimator? = null
     private var zoomAnimating = false
 
@@ -383,19 +396,9 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
 
     private fun wire(input: PointerInput) = input.apply {
         onScroll = ::scroll
-        onMagnify = ::magnify
-        onRotate = ::rotate
         onSmartMagnify = ::smartMagnify
         onLookUp = ::lookUp
         onShortcut = actions::performShortcut
-    }
-
-    private fun magnify(x: Int, y: Int, delta: Double, phase: Long) {
-        actions.gesture(3, x + (area?.left ?: 0), y + (area?.top ?: 0), value = delta, phase = phase)
-    }
-
-    private fun rotate(x: Int, y: Int, degrees: Double, phase: Long) {
-        actions.gesture(5, x + (area?.left ?: 0), y + (area?.top ?: 0), value = degrees, phase = phase)
     }
 
     private fun smartMagnify(x: Int, y: Int) {
@@ -416,10 +419,15 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         modifiers = emptyMap()
     }
 
-    /** Tracks keyboards and pens that arrive through Android's [InputManager]. */
-    fun updateExternalDevices(keyboardAttached: Boolean, stylusAttached: Boolean) {
+    /** Tracks keyboards, pointers and pens that arrive through Android's [InputManager]. */
+    fun updateExternalDevices(
+        keyboardAttached: Boolean,
+        stylusAttached: Boolean,
+        pointerAttached: Boolean = false,
+    ) {
         hardwareKeyboard = keyboardAttached
         stylus = stylusAttached
+        hardwarePointer = pointerAttached
     }
 }
 
@@ -430,6 +438,14 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
 internal fun isHardwareKeyboardDevice(sources: Int, virtual: Boolean, keyboardType: Int): Boolean =
     !virtual && keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
         (sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
+
+/** A physical mouse or touchpad (Bluetooth, USB or keyboard dock), excluding virtual devices. */
+internal fun isHardwarePointerDevice(sources: Int, virtual: Boolean): Boolean =
+    !virtual && (
+        (sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+            (sources and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD ||
+            (sources and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+        )
 
 /** Active and Bluetooth styluses both report a stylus source. */
 internal fun isStylusDevice(sources: Int): Boolean =
@@ -457,6 +473,12 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     private var nativeTouch = false
     private val fingers = mutableMapOf<Int, Int>()
     private var pendingTarget: PointerInput? = null
+    private enum class PointerGesture { None, Scroll, Pinch, Ignored }
+    private var pointerGesture = PointerGesture.None
+    private var pointerGestureAnchor = Point(0f, 0f)
+    private var pointerGestureLast = Point(0f, 0f)
+    private var pointerPinchSpan: Float? = null
+    private var implicitPrimary = false
     private val tick = object : Runnable {
         override fun run() {
             val pointer = input.current ?: return
@@ -540,13 +562,15 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     private fun refreshDevices() {
         var keyboard = false
         var pen = false
+        var pointer = false
         for (id in devices.inputDeviceIds) {
             val device = devices.getInputDevice(id) ?: continue
             val sources = device.sources
             if (isHardwareKeyboardDevice(sources, device.isVirtual, device.keyboardType)) keyboard = true
             if (isStylusDevice(sources)) pen = true
+            if (isHardwarePointerDevice(sources, device.isVirtual)) pointer = true
         }
-        input.updateExternalDevices(keyboard, pen)
+        input.updateExternalDevices(keyboard, pen, pointer)
     }
 
     override fun onInputDeviceAdded(deviceId: Int) = refreshDevices()
@@ -597,6 +621,9 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         pendingTarget = null
         fingers.clear()
         resetPointers()
+        pointerGesture = PointerGesture.None
+        pointerPinchSpan = null
+        implicitPrimary = false
         if (discardEditor) editor?.invalidate()
         input.reset()
     }
@@ -621,8 +648,12 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     }
 
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
-        // Hide the OS pointer over an active remote session so it does not float ahead of the Mac's cursor.
-        if (input.writable && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+        // Hide the OS pointer over the active remote picture so it does not double-draw over the
+        // Mac's cursor, while keeping it visible over letterbox bars and Android UI chrome.
+        if (input.writable && isHardwarePointerEvent(event) &&
+            pointerIndex in 0 until event.pointerCount &&
+            input.containsDesktop(Point(event.getX(pointerIndex), event.getY(pointerIndex)))
+        ) {
             return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
         }
         return super.onResolvePointerIcon(event, pointerIndex)
@@ -667,7 +698,7 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
             return true
         }
         if (action == MotionEvent.ACTION_DOWN) requestFocus()
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return mouse(event)
+        if (isHardwarePointerEvent(event)) return pointerTouch(event)
         if (isStylusEvent(event)) return stylus(event)
         if (action == MotionEvent.ACTION_DOWN) {
             val down = Point(event.x, event.y)
@@ -763,11 +794,174 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         return true
     }
 
-    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE) || isStylusEvent(event)) mouse(event) else super.onGenericMotionEvent(event)
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (isHardwarePointerEvent(event)) {
+            if (pointerGesture != PointerGesture.None) return true
+            return mouse(event)
+        }
+        return if (isStylusEvent(event)) mouse(event) else super.onGenericMotionEvent(event)
+    }
 
     override fun onHoverEvent(event: MotionEvent): Boolean =
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE) || isStylusEvent(event)) mouse(event) else super.onHoverEvent(event)
+        if (isHardwarePointerEvent(event) || isStylusEvent(event)) mouse(event) else super.onHoverEvent(event)
+
+    private fun isHardwarePointerEvent(event: MotionEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true
+        for (index in 0 until event.pointerCount) {
+            if (event.getToolType(index) == MotionEvent.TOOL_TYPE_MOUSE) return true
+        }
+        return false
+    }
+
+    private fun startPointerGesture(classification: Int, anchor: Point): PointerGesture = when (classification) {
+        MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE -> {
+            pointerGestureAnchor = anchor
+            pointerGestureLast = anchor
+            input.select(anchor)
+            input.current?.pointerScrollBegin(input.local(anchor))
+            input.publish()
+            PointerGesture.Scroll
+        }
+        MotionEvent.CLASSIFICATION_PINCH -> {
+            pointerGestureAnchor = anchor
+            pointerPinchSpan = null
+            input.select(anchor)
+            PointerGesture.Pinch
+        }
+        MotionEvent.CLASSIFICATION_NONE -> PointerGesture.None
+        else -> PointerGesture.Ignored
+    }
+
+    private fun pointerTouch(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        val classification = event.classification
+        if (action == MotionEvent.ACTION_DOWN) {
+            implicitPrimary = false
+            val down = Point(event.x, event.y)
+            pointerGesture = startPointerGesture(classification, down)
+            if (pointerGesture != PointerGesture.None) return true
+            input.select(down)
+            if (input.dragTap?.invoke(down) == true) {
+                pointerGesture = PointerGesture.Ignored
+                return true
+            }
+            return mouse(event)
+        }
+
+        if (pointerGesture == PointerGesture.None && classification != MotionEvent.CLASSIFICATION_NONE) {
+            val at = Point(event.x, event.y)
+            if (implicitPrimary) {
+                implicitPrimary = false
+                input.current?.mouse(input.local(at), 0)
+            }
+            pointerGesture = startPointerGesture(classification, at)
+        }
+
+        return when (pointerGesture) {
+            PointerGesture.Scroll -> {
+                when (action) {
+                    MotionEvent.ACTION_MOVE -> {
+                        val delta = touchpadScrollDelta(event)
+                        input.current?.pointerScrollMove(delta, input.local(pointerGestureAnchor))
+                        input.publish()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        input.current?.pointerScrollEnd(cancelled = action == MotionEvent.ACTION_CANCEL)
+                        pointerGesture = PointerGesture.None
+                        input.publish()
+                    }
+                }
+                true
+            }
+            PointerGesture.Pinch -> {
+                when (action) {
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        if (event.pointerCount >= 2) {
+                            val a = Point(event.getX(0), event.getY(0))
+                            val b = Point(event.getX(1), event.getY(1))
+                            pointerGestureAnchor = (a + b) * 0.5f
+                            pointerPinchSpan = (a - b).length
+                        }
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val factor = touchpadPinchFactor(event)
+                        if (factor != null) {
+                            input.current?.pointerMagnify(factor, input.local(pointerGestureAnchor))
+                            input.publish()
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        input.current?.pointerMagnifyEnd()
+                        pointerGesture = PointerGesture.None
+                        pointerPinchSpan = null
+                        input.publish()
+                    }
+                }
+                true
+            }
+            PointerGesture.Ignored -> {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    pointerGesture = PointerGesture.None
+                }
+                true
+            }
+            PointerGesture.None -> mouse(event)
+        }
+    }
+
+    /**
+     * Reads Android 14+ touchpad scroll distance across batched samples; falls back to fake-finger
+     * displacement when the scroll axes are absent. Returns finger-direction view-pixel delta.
+     */
+    private fun touchpadScrollDelta(event: MotionEvent): Point {
+        var scrollX = 0f
+        var scrollY = 0f
+        for (h in 0 until event.historySize) {
+            scrollX += event.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, 0, h)
+            scrollY += event.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, 0, h)
+        }
+        scrollX += event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, 0)
+        scrollY += event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, 0)
+        val current = Point(event.x, event.y)
+        val fallback = current - pointerGestureLast
+        pointerGestureLast = current
+        return if (scrollX != 0f || scrollY != 0f) Point(-scrollX, -scrollY) else fallback
+    }
+
+    /** Reads Android 14+ touchpad pinch scale across batched samples; falls back to two-finger span. */
+    private fun touchpadPinchFactor(event: MotionEvent): Float? {
+        var factor = 1f
+        var sawAxis = false
+        for (h in 0 until event.historySize) {
+            val sample = event.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, 0, h)
+            if (sample.isFinite() && sample > 0f) {
+                factor *= sample
+                sawAxis = true
+            }
+        }
+        val current = event.getAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, 0)
+        if (current.isFinite() && current > 0f) {
+            factor *= current
+            sawAxis = true
+        }
+        if (sawAxis) {
+            if (event.pointerCount >= 2) {
+                val a = Point(event.getX(0), event.getY(0))
+                val b = Point(event.getX(1), event.getY(1))
+                pointerPinchSpan = (a - b).length
+            }
+            return factor
+        }
+        if (event.pointerCount >= 2) {
+            val a = Point(event.getX(0), event.getY(0))
+            val b = Point(event.getX(1), event.getY(1))
+            val span = (a - b).length
+            val previous = pointerPinchSpan
+            pointerPinchSpan = span
+            if (previous != null && previous > 1f && span > 0f) return span / previous
+        }
+        return null
+    }
 
     private fun isStylusEvent(event: MotionEvent): Boolean {
         if (event.isFromSource(InputDevice.SOURCE_STYLUS)) return true
@@ -798,15 +992,52 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     }
 
     private fun mouse(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) return true
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_HOVER_EXIT) {
+            input.current?.mouseHoverExit()
+            return true
+        }
         var mask = 0
         if (event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)) mask = mask or 1
         if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) mask = mask or 2
         if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) mask = mask or 4
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                if (mask == 0) {
+                    implicitPrimary = true
+                    mask = 1
+                } else {
+                    implicitPrimary = false
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (mask == 0 && implicitPrimary) mask = 1
+                else if (mask != 0) implicitPrimary = false
+            }
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL,
+            MotionEvent.ACTION_BUTTON_RELEASE,
+            MotionEvent.ACTION_HOVER_ENTER,
+            MotionEvent.ACTION_HOVER_MOVE -> {
+                implicitPrimary = false
+            }
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                implicitPrimary = false
+                if (mask == 0) {
+                    mask = when (event.actionButton) {
+                        MotionEvent.BUTTON_PRIMARY -> 1
+                        MotionEvent.BUTTON_TERTIARY -> 2
+                        MotionEvent.BUTTON_SECONDARY -> 4
+                        else -> 0
+                    }
+                }
+            }
+        }
         val at = Point(event.x, event.y)
         input.select(at)
-        input.current?.mouse(input.local(at), mask,
-            event.getAxisValue(MotionEvent.AXIS_HSCROLL), event.getAxisValue(MotionEvent.AXIS_VSCROLL))
+        val horizontal = if (action == MotionEvent.ACTION_SCROLL) event.getAxisValue(MotionEvent.AXIS_HSCROLL) else 0f
+        val vertical = if (action == MotionEvent.ACTION_SCROLL) event.getAxisValue(MotionEvent.AXIS_VSCROLL) else 0f
+        input.current?.mouse(input.local(at), mask, horizontal, vertical)
         input.publish()
         return true
     }

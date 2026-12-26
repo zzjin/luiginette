@@ -8,6 +8,7 @@ import android.net.Uri
 import android.text.InputType
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
@@ -45,6 +46,7 @@ class DesktopInputTest {
         val keys = mutableListOf<Pair<Int, Boolean>>()
         val texts = mutableListOf<String>()
         val pointers = mutableListOf<Triple<Int, Int, Int>>()
+        val scrolls = mutableListOf<List<Int>>()
         var touches = 0
         var releases = 0
 
@@ -56,6 +58,9 @@ class DesktopInputTest {
         override fun selectedDocument(uri: Uri) = Unit
         override fun key(keysym: Int, down: Boolean) { keys += keysym to down }
         override fun pointer(x: Int, y: Int, mask: Int) { pointers += Triple(x, y, mask) }
+        override fun scroll(x: Int, y: Int, deltaX: Int, deltaY: Int, phase: Int, momentumPhase: Int, flags: Int) {
+            scrolls += listOf(x, y, deltaX, deltaY, phase, momentumPhase, flags)
+        }
         override fun text(text: String) { texts += text }
         override fun sendClipboard(text: String) = Unit
         override fun fetchClipboard() = Unit
@@ -217,6 +222,211 @@ class DesktopInputTest {
         assertTrue(isStylusDevice(InputDevice.SOURCE_STYLUS))
         assertTrue(isStylusDevice(InputDevice.SOURCE_BLUETOOTH_STYLUS))
         assertFalse(isStylusDevice(InputDevice.SOURCE_MOUSE))
+        assertTrue(isHardwarePointerDevice(InputDevice.SOURCE_MOUSE, false))
+        assertTrue(isHardwarePointerDevice(InputDevice.SOURCE_TOUCHPAD, false))
+        assertTrue(isHardwarePointerDevice(InputDevice.SOURCE_MOUSE or InputDevice.SOURCE_TOUCHPAD, false))
+        assertFalse(isHardwarePointerDevice(InputDevice.SOURCE_MOUSE, true))
+        assertFalse(isHardwarePointerDevice(InputDevice.SOURCE_TOUCHSCREEN, false))
+    }
+
+    @Test fun externalTouchpadTwoFingerSwipeScrollsWithoutMovingCursorAndWorksInBothTouchModes() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val inputView = InputView(activity, input)
+        activity.setContentView(inputView, ViewGroup.LayoutParams(400, 400))
+        controller.windowFocusChanged(true)
+        shadowOf(activity.mainLooper).idle()
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 800, frameHeight = 800)
+
+        for (relative in listOf(false, true)) {
+            actions.pointers.clear()
+            actions.scrolls.clear()
+            inputView.update(
+                layout = layout,
+                relative = relative,
+                enabled = true,
+                keyboard = false,
+                native = !relative,
+                main = DisplayArea(Point(0f, 0f), layout, 0, 0),
+                second = null,
+            )
+            shadowOf(activity.mainLooper).idle()
+
+            fun swipeEvent(
+                action: Int,
+                x: Float,
+                y: Float,
+                scrollX: Float = 0f,
+                scrollY: Float = 0f,
+                time: Long,
+            ): MotionEvent {
+                val props = arrayOf(MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                })
+                val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                    this.x = x
+                    this.y = y
+                    setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, scrollX)
+                    setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, scrollY)
+                })
+                return MotionEvent.obtain(
+                    100, time, action, 1, props, coords,
+                    0, 0, 1f, 1f, 0, 0,
+                    InputDevice.SOURCE_MOUSE, 0, 0,
+                    MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE,
+                )!!
+            }
+
+            // Two fingers swipe UP on touchpad -> fake finger moves up (y decreases), AXIS_GESTURE_SCROLL_Y_DISTANCE > 0.
+            val down = swipeEvent(MotionEvent.ACTION_DOWN, 200f, 200f, time = 100)
+            val move1 = swipeEvent(MotionEvent.ACTION_MOVE, 200f, 180f, scrollY = 20f, time = 116)
+            val move2 = swipeEvent(MotionEvent.ACTION_MOVE, 190f, 165f, scrollX = 10f, scrollY = 15f, time = 132)
+            val up = swipeEvent(MotionEvent.ACTION_UP, 190f, 165f, time = 148)
+            try {
+                assertTrue(inputView.dispatchTouchEvent(down))
+                assertTrue(inputView.dispatchTouchEvent(move1))
+                assertTrue(inputView.dispatchTouchEvent(move2))
+                assertTrue(inputView.dispatchTouchEvent(up))
+            } finally {
+                down.recycle()
+                move1.recycle()
+                move2.recycle()
+                up.recycle()
+            }
+
+            // Cursor stays anchored at (400, 400), never dragged to fake swipe coords and never clicks.
+            assertTrue(actions.pointers.all { it.first == 400 && it.second == 400 && it.third == 0 })
+            assertEquals(listOf(1, 2, 4), actions.scrolls.map { it[4] })
+            assertTrue(actions.scrolls[0][3] < 0) // Scrolling down page sends negative Mac deltaY
+            assertTrue(actions.scrolls[1][2] < 0) // Swiping content left sends negative Mac deltaX
+            assertEquals(0, actions.touches)
+        }
+    }
+
+    @Test fun externalTouchpadPinchZoomsViewportWithoutSendingRemotePointerOrTouch() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val inputView = InputView(activity, input)
+        activity.setContentView(inputView, ViewGroup.LayoutParams(400, 400))
+        controller.windowFocusChanged(true)
+        shadowOf(activity.mainLooper).idle()
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 800, frameHeight = 800)
+        inputView.update(
+            layout = layout,
+            relative = false,
+            enabled = true,
+            keyboard = false,
+            native = true,
+            main = DisplayArea(Point(0f, 0f), layout, 0, 0),
+            second = null,
+        )
+        shadowOf(activity.mainLooper).idle()
+
+        fun pinchEvent(action: Int, scaleFactor: Float, time: Long): MotionEvent {
+            val props = arrayOf(MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                x = 200f
+                y = 200f
+                setAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, scaleFactor)
+            })
+            return MotionEvent.obtain(
+                100, time, action, 1, props, coords,
+                0, 0, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_MOUSE, 0, 0,
+                MotionEvent.CLASSIFICATION_PINCH,
+            )!!
+        }
+
+        val down = pinchEvent(MotionEvent.ACTION_DOWN, 1f, 100)
+        val zoomIn = pinchEvent(MotionEvent.ACTION_MOVE, 1.5f, 116)
+        val up = pinchEvent(MotionEvent.ACTION_UP, 1f, 132)
+        try {
+            assertTrue(inputView.dispatchTouchEvent(down))
+            assertTrue(inputView.dispatchTouchEvent(zoomIn))
+            assertTrue(inputView.dispatchTouchEvent(up))
+        } finally {
+            down.recycle()
+            zoomIn.recycle()
+            up.recycle()
+        }
+
+        assertEquals(Zoom.Manual, input.zoom)
+        assertTrue(actions.pointers.isEmpty())
+        assertTrue(actions.scrolls.isEmpty())
+        assertEquals(0, actions.touches)
+    }
+
+    @Test fun externalTouchpadTapToClickAndPointerIconHideOnlyOverDesktop() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val inputView = InputView(activity, input)
+        activity.setContentView(inputView, ViewGroup.LayoutParams(400, 400))
+        controller.windowFocusChanged(true)
+        shadowOf(activity.mainLooper).idle()
+        // 800x400 desktop fitted into 400x400 view leaves 100px letterbox top & bottom (y in [100, 300)).
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 800, frameHeight = 400)
+        inputView.update(
+            layout = layout,
+            relative = false,
+            enabled = true,
+            keyboard = false,
+            native = true,
+            main = DisplayArea(Point(0f, 0f), layout, 0, 0),
+            second = null,
+        )
+        shadowOf(activity.mainLooper).idle()
+
+        fun mouseEvent(action: Int, x: Float, y: Float, buttonState: Int = 0, time: Long = 100): MotionEvent {
+            val props = arrayOf(MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+            })
+            return MotionEvent.obtain(
+                100, time, action, 1, props, coords,
+                0, buttonState, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_MOUSE, 0, 0,
+                MotionEvent.CLASSIFICATION_NONE,
+            )!!
+        }
+
+        // System cursor is hidden over the desktop picture, but kept visible in the letterbox.
+        val overDesktop = mouseEvent(MotionEvent.ACTION_HOVER_MOVE, 200f, 200f)
+        val overLetterbox = mouseEvent(MotionEvent.ACTION_HOVER_MOVE, 200f, 20f)
+        try {
+            val hiddenIcon = inputView.onResolvePointerIcon(overDesktop, 0)
+            val letterboxIcon = inputView.onResolvePointerIcon(overLetterbox, 0)
+            assertEquals(PointerIcon.getSystemIcon(activity, PointerIcon.TYPE_NULL), hiddenIcon)
+            assertFalse(PointerIcon.getSystemIcon(activity, PointerIcon.TYPE_NULL) == letterboxIcon)
+        } finally {
+            overDesktop.recycle()
+            overLetterbox.recycle()
+        }
+
+        // Tap-to-click with buttonState == 0 still sends primary click press + release.
+        val down = mouseEvent(MotionEvent.ACTION_DOWN, 200f, 200f, buttonState = 0, time = 100)
+        val up = mouseEvent(MotionEvent.ACTION_UP, 200f, 200f, buttonState = 0, time = 120)
+        try {
+            assertTrue(inputView.dispatchTouchEvent(down))
+            assertTrue(inputView.dispatchTouchEvent(up))
+        } finally {
+            down.recycle()
+            up.recycle()
+        }
+        assertEquals(listOf(Triple(400, 200, 1), Triple(400, 200, 0)), actions.pointers)
     }
 
     @Test fun stylusTipDragsAsAnAbsolutePrimaryPointer() {

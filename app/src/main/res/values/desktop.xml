@@ -18,6 +18,7 @@
     <string name="desk_too_long">一次最多可键入 4,096 个字符。</string>
     <string name="desk_clipboard_size">剪贴板文本不能超过 256 KiB。</string>
     <string name="desk_fit">适合窗口</string>
+    <string name="desk_fit_native_touch_hint">原生多点触控下双指缩放会直接发送给 Mac，切至触控板模式可缩放本地画面</string>
     <string name="desk_more">更多</string>
     <string name="quick_actions">快捷操作</string>
     <string name="menu_section_displays">显示器</string>
@@ -39,6 +40,7 @@
     <string name="desk_detail_secure_input">安全输入</string>
     <string name="desk_detail_input_devices">输入设备</string>
     <string name="desk_input_keyboard">外接键盘</string>
+    <string name="desk_input_pointer">外接鼠标 / 触摸板</string>
     <string name="desk_input_stylus">手写笔</string>
     <string name="desk_input_touch_only">本机触控</string>
     <string name="desk_section_session">会话状态</string>
@@ -78,9 +80,9 @@
     <string name="control_exclusive_desc">独占控制：只有你能操作，Mac 本机键鼠暂停响应。</string>
     <string name="control_unavailable_note">当前会话未获得控制权限，只能观察。</string>
     <string name="control_curtain_note">「独占控制」只控制输入权限；「遮挡 Mac 屏幕」只影响 Mac 屏幕显示，两者可同时开启。</string>
-    <string name="send_to_mac_direction">手机 → Mac</string>
-    <string name="send_file_subtitle">保存到 Mac 的“下载”文件夹</string>
-    <string name="send_folder_subtitle">保留文件夹层级</string>
+    <string name="files_send_file_short">发送文件</string>
+    <string name="files_send_folder_short">发送文件夹</string>
     <string name="files_transfers_row">文件与传输</string>
-    <string name="files_transfers_subtitle">浏览 Mac 文件、下载与传输队列</string>
+    <string name="files_transfer_progress">传输中 %1$d%%</string>
+    <string name="files_transfer_progress_multi">传输中 %1$d · %2$d%%</string>
 </resources>

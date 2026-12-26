@@ -47,8 +47,9 @@ class PointerInput(
     private var lastClick: Click? = null
     private var wheelX = 0f
     private var wheelY = 0f
-    private var scrollActive = false
-    private var scrollAnchor: Pixel? = null
+    private val touchScroll = SmoothScroll()
+    private val pointerScroll = SmoothScroll()
+    private var lastMouseAt: Point? = null
     private var magnifyActive = false
     private var magnifyAnchor: Pixel? = null
     private var rotateActive = false
@@ -57,6 +58,21 @@ class PointerInput(
     private var three: ThreeFinger? = null
     private val dp get() = thresholds.density
 
+    private class SmoothScroll {
+        var active = false
+        var pending = false
+        var anchor: Pixel? = null
+        var remX = 0f
+        var remY = 0f
+
+        fun reset() {
+            active = false
+            pending = false
+            anchor = null
+            remX = 0f
+            remY = 0f
+        }
+    }
     private data class Click(val time: Long, val point: Point, val pixel: Pixel)
     private data class PendingSecondary(val time: Long, val pixel: Pixel)
     private data class ThreeFinger(val start: Point, val time: Long, var maxTravel: Float = 0f, var latched: Boolean = false)
@@ -121,16 +137,12 @@ class PointerInput(
         lastClick = null
         wheelX = 0f
         wheelY = 0f
+        lastMouseAt = null
     }
 
     private fun endActiveGestures(cancelled: Boolean) {
-        if (scrollActive) {
-            val anchor = scrollAnchor ?: cursor
-            val flags = SCROLL_CONTINUOUS or if (naturalScrolling) SCROLL_INVERTED else 0
-            onScroll?.invoke(anchor.x.toInt(), anchor.y.toInt(), 0, 0, if (cancelled) 8 else 4, 0, flags)
-            scrollActive = false
-            scrollAnchor = null
-        }
+        endSmoothScroll(touchScroll, cancelled)
+        endSmoothScroll(pointerScroll, cancelled)
         if (magnifyActive) {
             val anchor = magnifyAnchor ?: cursor
             onMagnify?.invoke(anchor.x.toInt(), anchor.y.toInt(), 0.0, if (cancelled) 8L else 4L)
@@ -286,23 +298,29 @@ class PointerInput(
             val pinch = abs(span - startSpan)
             val travel = (centre - s.start).length
             val turned = abs(s.rotation) * startSpan
-            if (trackpad && writable) {
-                // A Mac trackpad's forwarded gestures: whichever motion started first wins.
+            if (trackpad && writable && (onMagnify != null || onRotate != null)) {
+                // Forwarded trackpad gestures (only when a caller wires onMagnify/onRotate).
                 val scroll = travel / (8 * dp)
                 val magnify = pinch / (16 * dp)
-                val rotate = turned / (16 * dp)
+                val rotate = if (onRotate != null) turned / (16 * dp) else 0f
                 if (maxOf(scroll, magnify, rotate) >= 1f) {
                     firePendingSecondary()
                     s.motion = when {
                         travel > maxOf(pinch, turned) -> Motion.Scroll
-                        turned > pinch -> Motion.Rotate
+                        onRotate != null && turned > pinch -> Motion.Rotate
                         else -> Motion.Zoom
                     }
                 }
             } else {
                 s.motion = when {
-                    pinch >= 16 * dp -> Motion.Zoom
-                    travel >= 8 * dp -> if (writable) Motion.Scroll else Motion.Pan
+                    pinch >= 16 * dp -> {
+                        firePendingSecondary()
+                        Motion.Zoom
+                    }
+                    travel >= 8 * dp -> {
+                        firePendingSecondary()
+                        if (writable) Motion.Scroll else Motion.Pan
+                    }
                     else -> Motion.Pending
                 }
             }
@@ -340,23 +358,7 @@ class PointerInput(
             }
             Motion.Pan -> view = view.pan(delta)
             Motion.Scroll -> if (trackpad || view.contains(s.start)) {
-                val scroll = onScroll
-                if (scroll != null) {
-                    val anchor = scrollAnchor ?: target(s.start)
-                    val dx = ((if (naturalScrolling) delta.x else -delta.x) / dp).toInt()
-                    val dy = ((if (naturalScrolling) -delta.y else delta.y) / dp).toInt()
-                    val flags = SCROLL_CONTINUOUS or if (naturalScrolling) SCROLL_INVERTED else 0
-                    val phase = if (!scrollActive) {
-                        scrollActive = true
-                        scrollAnchor = anchor
-                        1
-                    } else 2
-                    if (dx != 0 || dy != 0 || phase == 1) {
-                        scroll(anchor.x.toInt(), anchor.y.toInt(), dx, dy, phase, 0, flags)
-                    }
-                } else {
-                    wheel(target(s.start), -delta.x / (32 * dp), delta.y / (32 * dp))
-                }
+                emitSmoothScroll(touchScroll, touchScroll.anchor ?: target(s.start), delta)
             }
             else -> Unit
         }
@@ -402,20 +404,119 @@ class PointerInput(
         if (mask == 0) ignoreMousePress = false
         if (!writable || stroke != null || (!view.contains(at) && buttons == 0)) {
             if (mask != 0) ignoreMousePress = true
+            if (mask == 0) lastMouseAt = null
             return
         }
         if (ignoreMousePress) return
+        pointerScrollEnd(cancelled = false)
         lastClick = null
+        panZoomedAtEdge(at)
+        lastMouseAt = at
         point(view.pixel(at), mask)
         val scroll = onScroll
         if (scroll != null && (horizontal != 0f || vertical != 0f)) {
-            val dx = (horizontal * 10f).toInt()
+            val dx = ((if (naturalScrolling) horizontal else -horizontal) * 10f).toInt()
             val dy = ((if (naturalScrolling) -vertical else vertical) * 10f).toInt()
             val flags = if (naturalScrolling) SCROLL_INVERTED else 0
             if (dx != 0 || dy != 0) scroll(cursor.x.toInt(), cursor.y.toInt(), dx, dy, 0, 0, flags)
         } else {
             wheel(cursor, horizontal, vertical)
         }
+    }
+
+    /** Clears edge-pan tracking when the OS pointer leaves the view. */
+    fun mouseHoverExit() {
+        lastMouseAt = null
+    }
+
+    /** Starts a smooth two-finger scroll from an external touchpad, anchored at [at]. */
+    fun pointerScrollBegin(at: Point) {
+        if (!writable || stroke != null || !view.contains(at)) return
+        endSmoothScroll(pointerScroll, cancelled = true)
+        val anchor = view.pixel(at)
+        if (anchor.x.toInt() != lastSentX || anchor.y.toInt() != lastSentY) {
+            point(anchor, buttons)
+        }
+        pointerScroll.anchor = anchor
+        pointerScroll.pending = true
+    }
+
+    /** Continues an external touchpad scroll with finger-direction view-pixel [delta]. */
+    fun pointerScrollMove(delta: Point, at: Point? = null) {
+        if (!writable || stroke != null) return
+        if (!pointerScroll.pending && !pointerScroll.active) {
+            if (at != null && view.contains(at)) pointerScrollBegin(at) else return
+        }
+        emitSmoothScroll(pointerScroll, pointerScroll.anchor ?: cursor, delta)
+    }
+
+    /** Ends an external touchpad scroll, emitting a balanced ended/cancelled phase if it began. */
+    fun pointerScrollEnd(cancelled: Boolean = false) = endSmoothScroll(pointerScroll, cancelled)
+
+    private fun continuousScrollFlags() = SCROLL_CONTINUOUS or if (naturalScrolling) SCROLL_INVERTED else 0
+
+    private fun emitSmoothScroll(state: SmoothScroll, anchor: Pixel, delta: Point) {
+        val dxPx = if (delta.x.isFinite()) delta.x else 0f
+        val dyPx = if (delta.y.isFinite()) delta.y else 0f
+        val scroll = onScroll
+        if (scroll == null) {
+            wheel(anchor, -dxPx / (32 * dp), dyPx / (32 * dp))
+            return
+        }
+        val sign = if (naturalScrolling) 1f else -1f
+        state.remX += dxPx * sign / dp
+        state.remY += dyPx * sign / dp
+        val dx = state.remX.toInt()
+        val dy = state.remY.toInt()
+        state.remX -= dx
+        state.remY -= dy
+        if (dx == 0 && dy == 0) return
+        val phase = if (!state.active) {
+            state.active = true
+            state.pending = false
+            state.anchor = anchor
+            1
+        } else 2
+        scroll(anchor.x.toInt(), anchor.y.toInt(), dx, dy, phase, 0, continuousScrollFlags())
+    }
+
+    private fun endSmoothScroll(state: SmoothScroll, cancelled: Boolean) {
+        if (state.active) {
+            val anchor = state.anchor ?: cursor
+            onScroll?.invoke(anchor.x.toInt(), anchor.y.toInt(), 0, 0, if (cancelled) 8 else 4, 0, continuousScrollFlags())
+        }
+        state.reset()
+    }
+
+    /** Zooms the local viewport around [at] for an external touchpad pinch. */
+    fun pointerMagnify(factor: Float, at: Point) {
+        if (!factor.isFinite() || factor <= 0f || !at.x.isFinite() || !at.y.isFinite()) return
+        pointerScrollEnd(cancelled = true)
+        view = view.pinch(factor, at, at)
+    }
+
+    /** Settles a finished external touchpad pinch, snapping back to Fit when within 3%. */
+    fun pointerMagnifyEnd() {
+        view = view.settled()
+    }
+
+    /** Gently pans a zoomed viewport when an external pointer pushes into its edge. */
+    private fun panZoomedAtEdge(at: Point) {
+        if (!view.pannable) return
+        val previous = lastMouseAt ?: return
+        val margin = minOf(16 * dp, view.layout.width / 4f, view.layout.availableHeight / 4f)
+        if (margin <= 0f) return
+        val dx = when {
+            at.x < margin && at.x <= previous.x -> margin - at.x
+            at.x > view.layout.width - margin && at.x >= previous.x -> (view.layout.width - margin) - at.x
+            else -> 0f
+        }
+        val dy = when {
+            at.y < margin && at.y <= previous.y -> margin - at.y
+            at.y > view.layout.availableHeight - margin && at.y >= previous.y -> (view.layout.availableHeight - margin) - at.y
+            else -> 0f
+        }
+        if (dx != 0f || dy != 0f) view = view.pan(Point(dx, dy))
     }
 
     fun clickCursor(right: Boolean) {

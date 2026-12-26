@@ -70,3 +70,5 @@ internal fun sessionVerticalExit(): ExitTransition =
         fadeOut(animationSpec = sessionTween())
 
 internal val SessionToolbarVerticalPadding = 8.dp
+/** Top padding for top-centred session status pills when the non-full-screen toolbar is shown. */
+internal val SessionStatusToolbarClearance = SessionToolbarVerticalPadding + 48.dp + 8.dp

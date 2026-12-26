@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -102,7 +103,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import android.view.WindowInsets as PlatformInsets
 
-internal enum class Panel { None, More, Files, Disconnect, Curtain }
+internal enum class Panel { None, More, Disconnect, Curtain }
 
 internal fun nativeTouchActive(relative: Boolean, canTouch: Boolean): Boolean = !relative && canTouch
 
@@ -360,10 +361,22 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 else -> null
                             }
                             if (status != null) {
+                                val statusTopPadding by animateDpAsState(
+                                    targetValue = if (controls.fullScreen) 8.dp else SessionStatusToolbarClearance,
+                                    animationSpec = sessionTween(),
+                                    label = "session-status-top-padding",
+                                )
                                 Box(Modifier.fillMaxSize().windowInsetsPadding(overlaySafeInsets())) {
-                                    Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).testTag("session-status")
-                                        .semantics { liveRegion = LiveRegionMode.Polite }, shape = CircleShape, color = Chrome,
-                                        contentColor = Color.White, border = Rim) {
+                                    Surface(
+                                        Modifier.align(Alignment.TopCenter)
+                                            .padding(start = 8.dp, end = 8.dp, top = statusTopPadding, bottom = 8.dp)
+                                            .testTag("session-status")
+                                            .semantics { liveRegion = LiveRegionMode.Polite },
+                                        shape = CircleShape,
+                                        color = Chrome,
+                                        contentColor = Color.White,
+                                        border = Rim,
+                                    ) {
                                         Text(stringResource(status), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                                     }
                                 }

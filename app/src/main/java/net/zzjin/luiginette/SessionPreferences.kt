@@ -23,7 +23,7 @@ data class FloatingKeyboardPosition(val x: Float = 0.5f, val y: Float = 1f) {
  * SharedPreferences, read once per Attempt and applied live where the UI allows.
  */
 data class SessionPreferences(
-    val naturalScrolling: Boolean = false,
+    val naturalScrolling: Boolean = true,
     val pointerSpeed: Float = 1f,
     val relativeByDefault: Boolean = false,
     val audioMutedByDefault: Boolean = false,
@@ -69,7 +69,7 @@ data class SessionPreferences(
         fun load(context: Context): SessionPreferences {
             val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             return SessionPreferences(
-                naturalScrolling = prefs.getBoolean(KEY_NATURAL, false),
+                naturalScrolling = prefs.getBoolean(KEY_NATURAL, true),
                 pointerSpeed = prefs.getFloat(KEY_SPEED, 1f).coerceIn(0.25f, 3f),
                 relativeByDefault = prefs.getBoolean(KEY_RELATIVE, false),
                 audioMutedByDefault = prefs.getBoolean(KEY_MUTED, false),
