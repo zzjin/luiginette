@@ -42,6 +42,8 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
     var onCursor: (CursorState) -> Unit = {}
     var onTransfer: (ByteArray) -> Unit = {}
     var onResize: () -> Unit = {}
+    /** Called after [layout] is replaced, including High Performance layouts that carry no Standard frame. */
+    var onLayout: (DesktopLayout) -> Unit = {}
     var onQualityFallback: () -> Unit = {}
     var onMediaReply: (ByteArray) -> Unit = {}
     var onKeyboardSource: (inputSourceId: String, secureInput: Boolean) -> Unit = { _, _ -> }
@@ -333,6 +335,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
             framebuffer.resize(next)
         }
         layout = next
+        onLayout(next)
         if (highPerformance) return armForHighPerformance(wantsClipboard = true)
         // Even a repeated layout disarms automatic updates on the Mac.
         return arm()

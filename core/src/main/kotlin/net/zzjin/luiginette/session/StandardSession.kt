@@ -430,6 +430,7 @@ class StandardSession(
             }
             if (state.value.stage == Stage.LIVE) releaseInput()
         }
+        display.onLayout = ::layoutChanged
         display.onQualityFallback = {
             mutableState.update { it.copy(adaptive = false) }
             observer.qualityFallback()
@@ -704,9 +705,22 @@ class StandardSession(
 
     private fun phase(stage: Stage) = mutableState.update { it.copy(stage = stage) }
 
+    /**
+     * Keeps the derived touch capability current even when a layout is the last thing the
+     * control stream delivers, as in High Performance where pictures travel over media legs
+     * and never complete a Standard framebuffer.
+     */
+    @Synchronized private fun layoutChanged(layout: DesktopLayout) {
+        if (stopping) return
+        val current = state.value
+        val touch = touchAllowed(layout, current.canControl)
+        if (touch == current.canTouch) return
+        mutableState.update { it.copy(canTouch = touch) }
+    }
+
     /** Whether touch can be forwarded natively for [layout] when the viewer has control permission. */
     private fun touchAllowed(layout: DesktopLayout, canControl: Boolean): Boolean =
-        canControl && acceptsTouch && layout.flags and 4 != 0 && layout.screens.size == 1
+        canControl && acceptsTouch && layout.flags and Curtain.FLAG_ON_CONSOLE != 0
 
     /**
      * Applies the Mac's capability word (status 9/10). A computer configured read-only or a server
@@ -1288,9 +1302,18 @@ class StandardSession(
 
     @Synchronized fun touch(fingers: List<Finger>) {
         val layout = display.layout ?: return
-        val screen = layout.screens.singleOrNull() ?: return
-        if (!state.value.canTouch || fingers.size !in 1..5 || layout.flags and 4 == 0) return
-        submit(Event.Touch(Digitizer(screen.id, layout.width, layout.height), fingers.toList()))
+        if (!state.value.canTouch || fingers.size !in 1..5 || layout.flags and Curtain.FLAG_ON_CONSOLE == 0) return
+        // Desktop coordinates from the view are resolved to the Mac display under the first
+        // finger, then scaled against that display's own pixel size, as Swift's TouchEvent does.
+        val anchor = fingers.first()
+        val screen = layout.screens.firstOrNull { screen ->
+            anchor.x >= screen.pixels.left && anchor.x < screen.pixels.right &&
+                anchor.y >= screen.pixels.top && anchor.y < screen.pixels.bottom
+        } ?: layout.screens.singleOrNull() ?: return
+        val contacts = fingers
+            .sortedBy { it.id }
+            .map { Finger(it.id, it.x - screen.pixels.left, it.y - screen.pixels.top, it.down) }
+        submit(Event.Touch(Digitizer(screen.id, screen.pixels.width, screen.pixels.height), contacts))
     }
 
     fun key(keysym: Int, down: Boolean) = submit(Event.Key(keysym, down))

@@ -3,6 +3,8 @@
 
 package net.zzjin.luiginette.session
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -27,5 +29,20 @@ class DigitizerTest {
         assertEquals(1, packets.last()[21].toInt())
         assertEquals(4, packets.last()[23].toInt())
         assertEquals(64, packets.last()[76].toInt())
+    }
+
+    @Test fun changingDisplayCancelsTheFingersStillDownOnTheOldOne() {
+        val packets = mutableListOf<ByteArray>()
+        val writer = MacEvents(null) { packets += it }
+        writer.touch(Event.Touch(Digitizer(77, 400, 300), listOf(Finger(0, 10f, 20f, true))))
+        writer.touch(Event.Touch(Digitizer(78, 400, 300), listOf(Finger(0, 30f, 40f, true))))
+        assertEquals(3, packets.size)
+        val old = ByteBuffer.wrap(packets[1]).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(77, old.getInt(14))
+        assertEquals(0, packets[1][23].toInt() and 0xc0)
+        assertEquals(0x40, packets[1][76].toInt() and 0xff)
+        val next = ByteBuffer.wrap(packets[2]).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(78, next.getInt(14))
+        assertEquals(0xc0, packets[2][23].toInt() and 0xff)
     }
 }

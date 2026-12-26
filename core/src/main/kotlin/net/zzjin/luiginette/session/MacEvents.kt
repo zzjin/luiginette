@@ -53,6 +53,12 @@ internal class MacEvents(private val cipher: InputCipher?, private val send: (By
     }
 
     fun touch(event: Event.Touch) {
+        val held = contacts
+        if (held != null && held.target.screen != event.target.screen) {
+            // A touch sequence moved to another display: let go on the previous touch screen.
+            send(held.target.report(held.fingers, cancel = true))
+            contacts = null
+        }
         send(event.target.report(event.fingers))
         val down = event.fingers.filter { it.down }
         contacts = if (down.isEmpty()) null else Event.Touch(event.target, down)

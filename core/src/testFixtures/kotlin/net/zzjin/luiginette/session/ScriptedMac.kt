@@ -35,6 +35,16 @@ class ScriptedMac(
     private lateinit var records: RecordLayer
     private val recordKey = ByteArray(16) { (0x80 + it).toByte() }
 
+    /** One virtual display in a [sendLayout] with several screens, all density 1. */
+    data class Screen(
+        val id: Int,
+        val left: Int,
+        val top: Int,
+        val width: Int,
+        val height: Int,
+        val main: Boolean = false,
+    )
+
     /** The caller owns the socket. Stop at a refusal or the last clear rectangle, before setup. */
     fun handshake(socket: Socket) {
         require(socket.inetAddress.isLoopbackAddress)
@@ -210,6 +220,12 @@ class ScriptedMac(
         output.write(records.seal(layoutMessage(width, height, flags = flags, screenFlags = screenFlags)))
     }
 
+    /** Replaces the desktop with a layout of several side-by-side virtual displays. */
+    fun sendLayout(screens: List<Screen>, flags: Int = 5) {
+        require(screens.isNotEmpty())
+        output.write(records.seal(layoutMessage(screens, flags)))
+    }
+
     /** Sends a two-screen physical console layout (non-main screen first, main screen second) plus a pixel. */
     fun sendDualPhysicalFrame(secondaryId: Int = 202, mainId: Int = 101) {
         val multiLayout = update(0x451) {
@@ -244,7 +260,7 @@ class ScriptedMac(
     }
 
     /** A High Performance port announcement (0x3f2), as the Mac sends before the offer. */
-    fun sendMediaPorts(audio: Int, video: Int) {
+    fun sendMediaPorts(audio: Int, video: Int, secondVideo: Int = 0) {
         val body = packet {
             writeShort(1) // Ports message.
             writeShort(0)
@@ -253,8 +269,8 @@ class ScriptedMac(
             writeInt(0)
             writeShort(video)
             writeInt(0) // Video port flags: SDR.
-            writeShort(0)
-            writeInt(0)
+            writeShort(secondVideo)
+            writeInt(if (secondVideo != 0) 1 else 0) // Second leg present.
             write(ByteArray(10)) // Reserved tail, within the bounded body.
         }
         output.write(records.seal(update(0x3f2) {
@@ -291,6 +307,7 @@ class ScriptedMac(
             writeShort(0) // First video stream length.
             writeShort(if (videoLegs >= 2) 1 else 0) // Second video stream length.
             writeInt(0)
+            if (videoLegs >= 2) write(ByteArray(1)) // The second stream's body byte.
         }
         output.write(records.seal(update(0x3f2) {
             writeShort(body.size)
@@ -312,6 +329,31 @@ class ScriptedMac(
         repeat(2) { writeInt(0); writeShort(height); writeShort(width) }
         writeInt(screenFlags)
         write(ByteArray(16))
+    }
+
+    private fun layoutMessage(screens: List<Screen>, flags: Int): ByteArray {
+        val width = screens.maxOf { it.left + it.width }
+        val height = screens.maxOf { it.top + it.height }
+        return update(0x451) {
+            writeShort(20 + 56 * screens.size)
+            writeShort(1)
+            writeShort(width); writeShort(height) // Desktop in points.
+            writeShort(width); writeShort(height) // Framebuffer in pixels.
+            writeInt(-1)
+            writeInt(flags)
+            writeShort(screens.size)
+            for (screen in screens) {
+                writeDouble(1.0)
+                writeDouble(1.0)
+                writeInt(screen.id)
+                repeat(2) {
+                    writeShort(screen.top); writeShort(screen.left)
+                    writeShort(screen.top + screen.height); writeShort(screen.left + screen.width)
+                }
+                writeInt(if (screen.main) 1 else 0)
+                write(ByteArray(16))
+            }
+        }
     }
 
     private val events = ArrayDeque<ByteArray>()
