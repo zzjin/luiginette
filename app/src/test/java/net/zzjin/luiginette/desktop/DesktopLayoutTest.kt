@@ -6,6 +6,7 @@ package net.zzjin.luiginette.desktop
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import net.zzjin.luiginette.interaction.Layout
 import net.zzjin.luiginette.interaction.Viewport
 import net.zzjin.luiginette.interaction.Zoom
@@ -96,6 +97,12 @@ class DesktopLayoutTest {
     @Test fun collapsedWindowLeavesNoUsableDesktopArea() {
         assertNull(desktopBounds(100, 100, left = 0, top = 60, right = 0, bottom = 50))
         assertNull(desktopBounds(0, 100, left = 0, top = 0, right = 0, bottom = 0))
+    }
+
+    @Test fun controlStripStaysVerticalInLandscape() {
+        assertTrue(controlStripVertical(800.dp, 400.dp))
+        assertFalse(controlStripVertical(400.dp, 800.dp))
+        assertFalse(controlStripVertical(800.dp, 267.dp))
     }
 
     @Test fun floatingKeyboardClearanceAccountsForLandscapeEndInsetAndStripHeight() {

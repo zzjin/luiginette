@@ -122,6 +122,7 @@ internal fun MoreMenu(
     actions: DesktopActions,
     name: String,
     size: IntSize,
+    input: DesktopInput,
 ) {
     if (ui.panel != Panel.More) return
     val dismiss = { ui.panel = Panel.None }
@@ -140,7 +141,7 @@ internal fun MoreMenu(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (details) {
-                    DetailsPage(name, size, actions, options)
+                    DetailsPage(name, size, actions, options, input)
                 } else {
                     RootPage(ui, actions, options, dismiss)
                 }
@@ -699,6 +700,7 @@ private fun DetailsPage(
     size: IntSize,
     actions: DesktopActions,
     options: SessionState,
+    input: DesktopInput,
 ) {
     val mode = stringResource(
         when {
@@ -779,6 +781,14 @@ private fun DetailsPage(
                     )
                 }
             }
+            val devices = buildList {
+                if (input.hardwareKeyboard) add(stringResource(R.string.desk_input_keyboard))
+                if (input.stylus) add(stringResource(R.string.desk_input_stylus))
+            }
+            DetailRow(
+                stringResource(R.string.desk_detail_input_devices),
+                devices.joinToString(" · ").ifEmpty { stringResource(R.string.desk_input_touch_only) },
+            )
             val secure = stringResource(
                 if (options.secureInput) R.string.desk_secure_input_on else R.string.desk_secure_input_off,
             )

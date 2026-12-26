@@ -162,6 +162,12 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
     var cursor by mutableStateOf<CursorOverlay?>(null)
         private set
     var composingText by mutableStateOf("")
+    /** A physical keyboard is attached; typing already arrives through [InputView]. */
+    var hardwareKeyboard by mutableStateOf(false)
+        private set
+    /** A stylus is attached; tip touches map to an absolute primary-button pointer. */
+    var stylus by mutableStateOf(false)
+        private set
     var modifiers by mutableStateOf<Map<Auxiliary, Latch>>(emptyMap())
     var zoom by mutableStateOf(Zoom.Fit)
         private set
@@ -409,7 +415,26 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         composingText = ""
         modifiers = emptyMap()
     }
+
+    /** Tracks keyboards and pens that arrive through Android's [InputManager]. */
+    fun updateExternalDevices(keyboardAttached: Boolean, stylusAttached: Boolean) {
+        hardwareKeyboard = keyboardAttached
+        stylus = stylusAttached
+    }
 }
+
+/**
+ * A physical keyboard (Bluetooth, USB or built-in), never Android's virtual keyboard or internal
+ * button/touch controllers that also advertise SOURCE_KEYBOARD with a non-alphabetic type.
+ */
+internal fun isHardwareKeyboardDevice(sources: Int, virtual: Boolean, keyboardType: Int): Boolean =
+    !virtual && keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
+        (sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
+
+/** Active and Bluetooth styluses both report a stylus source. */
+internal fun isStylusDevice(sources: Int): Boolean =
+    (sources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
+        (sources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS
 
 /** A transparent editor receives Android's stable pointer IDs, physical devices and IME commits. */
 // Compose is the sole constructor and exposes both primary and secondary clicks as semantic actions.
@@ -502,6 +527,7 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         devices.registerInputDeviceListener(this, null)
+        refreshDevices()
         requestFocus()
     }
 
@@ -511,9 +537,22 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         super.onDetachedFromWindow()
     }
 
-    override fun onInputDeviceAdded(deviceId: Int) = Unit
-    override fun onInputDeviceChanged(deviceId: Int) = Unit
+    private fun refreshDevices() {
+        var keyboard = false
+        var pen = false
+        for (id in devices.inputDeviceIds) {
+            val device = devices.getInputDevice(id) ?: continue
+            val sources = device.sources
+            if (isHardwareKeyboardDevice(sources, device.isVirtual, device.keyboardType)) keyboard = true
+            if (isStylusDevice(sources)) pen = true
+        }
+        input.updateExternalDevices(keyboard, pen)
+    }
+
+    override fun onInputDeviceAdded(deviceId: Int) = refreshDevices()
+    override fun onInputDeviceChanged(deviceId: Int) = refreshDevices()
     override fun onInputDeviceRemoved(deviceId: Int) {
+        refreshDevices()
         cancelInput()
         if (showing && hasWindowFocus()) ime.restartInput(this)
     }
@@ -629,6 +668,7 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         }
         if (action == MotionEvent.ACTION_DOWN) requestFocus()
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return mouse(event)
+        if (isStylusEvent(event)) return stylus(event)
         if (action == MotionEvent.ACTION_DOWN) {
             val down = Point(event.x, event.y)
             input.select(down)
@@ -724,10 +764,38 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean =
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) mouse(event) else super.onGenericMotionEvent(event)
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE) || isStylusEvent(event)) mouse(event) else super.onGenericMotionEvent(event)
 
     override fun onHoverEvent(event: MotionEvent): Boolean =
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) mouse(event) else super.onHoverEvent(event)
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE) || isStylusEvent(event)) mouse(event) else super.onHoverEvent(event)
+
+    private fun isStylusEvent(event: MotionEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_STYLUS)) return true
+        for (index in 0 until event.pointerCount) {
+            val tool = event.getToolType(index)
+            if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) return true
+        }
+        return false
+    }
+
+    /** A pen is an absolute pointer whose tip holds the primary button, as in Marionette's Pencil path. */
+    private fun stylus(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        val index = (0 until event.pointerCount).firstOrNull {
+            val tool = event.getToolType(it)
+            tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
+        } ?: event.actionIndex
+        val lifting = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
+        if (lifting && event.actionIndex != index) return true
+        val at = Point(event.getX(index), event.getY(index))
+        if (action == MotionEvent.ACTION_DOWN) {
+            requestFocus()
+            input.select(at)
+        }
+        input.current?.mouse(input.local(at), if (lifting) 0 else 1)
+        input.publish()
+        return true
+    }
 
     private fun mouse(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) return true

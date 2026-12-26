@@ -236,6 +236,8 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         val media = options.highPerformance && options.mediaWidth > 0 && options.mediaHeight > 0
         val enabled = active && !readOnly && inputReady && (media || size != IntSize.Zero)
         val systemKeyboard = enabled && controls.keyboard && controls.keyboardTab == KeyboardTab.SYSTEM
+        // A hardware keyboard already provides modifiers/arrows, so only the IME opens for it.
+        val auxiliaryKeyboard = systemKeyboard && !input.hardwareKeyboard
         val floatingKeyboard = enabled && controls.keyboard && controls.keyboardTab != KeyboardTab.SYSTEM
         val imeVisible = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
         var hadIme by remember { mutableStateOf(false) }
@@ -383,7 +385,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                         }
                     }
                     AnimatedContent(
-                        targetState = systemKeyboard,
+                        targetState = auxiliaryKeyboard,
                         modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.BottomStart,
                         transitionSpec = {

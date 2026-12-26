@@ -152,10 +152,12 @@ class SessionRedesignTest {
             app.onNodeWithTag("input-panel").performClick()
             waitFor("keyboard-panel")
             waitFor("system-keyboard-panel")
+            waitFor("keyboard-collapse-badge")
 
-            // A second press while open cycles to the Mac keyboard.
+            // A second press while open cycles to the Mac keyboard and hides the system badge.
             app.onNodeWithTag("input-panel").performClick()
             waitFor("mac-keyboard-deck")
+            waitUntilGone("keyboard-collapse-badge")
             app.onNodeWithTag("input-panel")
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Mac 键盘"))
             app.runOnIdle {
@@ -186,6 +188,23 @@ class SessionRedesignTest {
             closeMoreSheet()
             app.onNodeWithTag("input-panel").performClick()
             waitFor("shortcut-system-spotlight")
+        }
+    }
+
+    @Test fun systemKeyboardCollapseBadgeClosesThePanel() {
+        withSession(ScriptedMac()) { _, _ ->
+            waitForEnabled("input-panel")
+            app.onNodeWithTag("input-panel").performClick()
+            waitFor("keyboard-panel")
+            waitFor("keyboard-collapse-badge")
+            app.onNodeWithTag("keyboard-collapse-badge").performClick()
+            waitUntilGone("keyboard-panel")
+            waitUntilGone("keyboard-collapse-badge")
+
+            // Closing only collapses the panel; the next press reopens the stored system mode.
+            app.onNodeWithTag("input-panel").performClick()
+            waitFor("keyboard-panel")
+            waitFor("keyboard-collapse-badge")
         }
     }
 
