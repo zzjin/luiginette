@@ -5,6 +5,7 @@ package net.zzjin.luiginette.session
 
 import net.zzjin.luiginette.display.DesktopFrame
 import net.zzjin.luiginette.media.HevcPicture
+import net.zzjin.luiginette.media.MediaNegotiation
 import java.io.DataInputStream
 import java.io.EOFException
 import java.net.InetAddress
@@ -12,6 +13,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -326,6 +328,118 @@ class SessionTest {
             delay(350)
             assertFalse(end.isCompleted)
             assertEquals(Stage.LIVE, session.state.value.stage)
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun highPerformanceLayoutEnablesTouchWithoutAStandardFrame() {
+        val touchMessage = CompletableDeferred<ByteArray>()
+        val viewer = object : SessionObserver {
+            override suspend fun login() = Login("dev", "test-only".toCharArray())
+            override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+            override fun modePreference() = ModePreference.HIGH_PERFORMANCE
+            override fun frame(frame: DesktopFrame) {}
+        }
+        runLoopback(viewer, timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0, firstFrameMs = 5_000, silenceMs = 5_000), server = { socket ->
+            val peer = ScriptedMac(touch = true, highPerformance = true)
+            peer.handshake(socket)
+            // No Standard layout or pixel frame: the High Performance layout is the first layout.
+            peer.nextMessage(0x1d)
+            peer.sendMediaPorts(audio = 61_070, video = 61_071)
+            peer.sendLayout(400, 300)
+            peer.readMediaOffer()
+            peer.sendMediaAnswer(videoLegs = 1)
+            touchMessage.complete(peer.nextMessage(0x26))
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }) { session, end ->
+            withTimeout(5_000) { while (!session.state.value.canHighPerformance) delay(10) }
+            assertFalse(session.state.value.canTouch)
+            assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
+            withTimeout(5_000) { while (!session.state.value.canTouch) delay(10) }
+            withTimeout(5_000) { while (!session.mediaAnswered()) delay(10) }
+            session.decoded(0, HevcPicture(emptyList(), 1L, 1L, true, false, false), 400, 300)
+            withTimeout(5_000) { session.state.first { it.stage == Stage.LIVE && it.inputReady } }
+            session.touch(listOf(Finger(0, 399f, 0f, true)))
+            val message = withTimeout(5_000) { touchMessage.await() }
+            assertEquals(78, message.size)
+            val fields = ByteBuffer.wrap(message).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(77, fields.getInt(14))
+            assertEquals(9, message[20].toInt())
+            assertEquals(0xc0, message[23].toInt() and 0xff)
+            assertEquals(0xffff, fields.getShort(24).toInt() and 0xffff)
+            assertEquals(0, fields.getShort(26).toInt())
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun highPerformanceTouchesRouteToTheDisplayUnderTheFinger() {
+        val touches = CompletableDeferred<List<ByteArray>>()
+        val viewer = object : SessionObserver {
+            override suspend fun login() = Login("dev", "test-only".toCharArray())
+            override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+            override fun modePreference() = ModePreference.HIGH_PERFORMANCE
+            override fun frame(frame: DesktopFrame) {}
+        }
+        runLoopback(viewer, timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0, firstFrameMs = 5_000, silenceMs = 5_000), server = { socket ->
+            val peer = ScriptedMac(touch = true, highPerformance = true)
+            peer.handshake(socket)
+            peer.nextMessage(0x1d)
+            peer.sendMediaPorts(audio = 61_080, video = 61_081, secondVideo = 61_082)
+            peer.sendLayout(
+                listOf(
+                    ScriptedMac.Screen(id = 77, left = 0, top = 0, width = 400, height = 300, main = true),
+                    ScriptedMac.Screen(id = 78, left = 400, top = 0, width = 400, height = 300),
+                ),
+            )
+            peer.readMediaOffer()
+            peer.sendMediaAnswer(videoLegs = 2)
+            val received = List(3) { peer.nextMessage(0x26) }
+            touches.complete(received)
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }) { session, end ->
+            withTimeout(5_000) { while (!session.state.value.canHighPerformance) delay(10) }
+            assertTrue(
+                session.startHighPerformance(
+                    400, 300, 1,
+                    legs = 2,
+                    audio = false,
+                    explicitRequests = List(2) { MediaNegotiation.DisplayRequest(400, 300, 1) },
+                ),
+            )
+            withTimeout(5_000) { while (!session.state.value.canTouch) delay(10) }
+            withTimeout(5_000) { while (!session.mediaAnswered()) delay(10) }
+            session.decoded(0, HevcPicture(emptyList(), 1L, 1L, true, false, false), 400, 300)
+            session.decoded(1, HevcPicture(emptyList(), 2L, 2L, true, false, false), 400, 300)
+            withTimeout(5_000) { session.state.first { it.stage == Stage.LIVE && it.inputReady } }
+
+            // The second virtual display starts at x=400 in desktop pixels.
+            session.touch(listOf(Finger(0, 600f, 150f, true)))
+            session.touch(listOf(Finger(0, 600f, 150f, false)))
+            // Fingers arrive out of contact-id order; reports keep the stable ids sorted in slots.
+            session.touch(listOf(Finger(1, 300f, 100f, true), Finger(0, 100f, 50f, true)))
+            val received = withTimeout(5_000) { touches.await() }
+
+            val secondDown = ByteBuffer.wrap(received[0]).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(78, secondDown.getInt(14))
+            assertEquals(9, received[0][20].toInt())
+            assertEquals(0xc0, received[0][23].toInt() and 0xff)
+            assertEquals((200.0 / 399 * 65535).toInt(), secondDown.getShort(24).toInt() and 0xffff)
+            assertEquals((150.0 / 299 * 65535).toInt(), secondDown.getShort(26).toInt() and 0xffff)
+            val secondUp = ByteBuffer.wrap(received[1]).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(78, secondUp.getInt(14))
+            assertEquals(0x00, received[1][23].toInt() and 0xff)
+
+            val firstPair = ByteBuffer.wrap(received[2]).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(77, firstPair.getInt(14))
+            assertEquals(2, received[2][21].toInt())
+            assertEquals(0xc0, received[2][23].toInt() and 0xff)
+            assertEquals((100.0 / 399 * 65535).toInt(), firstPair.getShort(24).toInt() and 0xffff)
+            assertEquals((50.0 / 299 * 65535).toInt(), firstPair.getShort(26).toInt() and 0xffff)
+            assertEquals(0xc1, received[2][28].toInt() and 0xff)
+            assertEquals((300.0 / 399 * 65535).toInt(), firstPair.getShort(29).toInt() and 0xffff)
+            assertEquals((100.0 / 299 * 65535).toInt(), firstPair.getShort(31).toInt() and 0xffff)
             session.disconnect()
             assertEquals(null, end.await())
         }
