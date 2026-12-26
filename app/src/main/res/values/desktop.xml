@@ -11,6 +11,7 @@
     <string name="desk_click">单击光标位置</string>
     <string name="desk_right_click">右击光标位置</string>
     <string name="desk_keyboard">键盘面板</string>
+    <string name="desk_hardware_keyboard_connected">外接键盘已连接</string>
     <string name="desk_hide_keyboard">收起键盘面板</string>
     <string name="desk_type_clipboard">粘贴为键入文本</string>
     <string name="desk_no_text">剪贴板中没有可用的文本。</string>
@@ -36,6 +37,10 @@
     <string name="desk_detail_sound">声音</string>
     <string name="desk_detail_curtain">Mac 屏幕遮挡</string>
     <string name="desk_detail_secure_input">安全输入</string>
+    <string name="desk_detail_input_devices">输入设备</string>
+    <string name="desk_input_keyboard">外接键盘</string>
+    <string name="desk_input_stylus">手写笔</string>
+    <string name="desk_input_touch_only">本机触控</string>
     <string name="desk_section_session">会话状态</string>
     <string name="desk_section_controls">控制与声音</string>
     <string name="desk_mode">标准模式</string>

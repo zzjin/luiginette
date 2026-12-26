@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -75,6 +76,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -98,10 +100,14 @@ private val StripOuterPadding = 8.dp
 private val StripToolSize = 48.dp
 private val FloatingKeyboardStripGap = 8.dp
 
+/** Landscape windows stack the expanded control strip vertically along the end edge. */
+internal fun controlStripVertical(width: Dp, height: Dp): Boolean =
+    width > height && height >= 268.dp
+
 /**
- * Distance from the window bottom to the top of the expanded horizontal control strip, plus a
- * small gap. Mirrors the strip's corner-aligned padding and tool height, including the extra
- * bottom padding applied when a landscape/gesture end inset is larger than the bottom inset.
+ * Distance from the window bottom or end edge to the expanded control strip, plus a small gap.
+ * Mirrors the strip's corner-aligned padding and tool height, including the extra padding applied
+ * when a landscape/gesture end inset is larger than the bottom inset.
  */
 internal fun controlStripClearancePx(
     insets: WindowInsets,
@@ -156,7 +162,7 @@ internal fun ControlStrip(
             .padding(end = extraEnd, bottom = extraBottom)
             .padding(StripOuterPadding),
     ) {
-        val vertical = maxWidth > maxHeight && maxHeight >= 268.dp && !ui.keyboard
+        val vertical = controlStripVertical(maxWidth, maxHeight)
         val length = if (vertical) maxHeight else maxWidth
         val slots = ((length - 72.dp) / 48.dp).toInt() - if (ui.fullScreen) 2 else 0
         val compact = slots < 5
@@ -193,7 +199,10 @@ internal fun ControlStrip(
                     }
                     if (!readOnly && slots >= 3) {
                         val tabLabel = stringResource(keyboardTabLabel(ui.keyboardTab))
-                        Tool("input-panel", R.string.desk_keyboard, enabled, tabLabel, onClick = {
+                        val keyboardState = if (input.hardwareKeyboard) {
+                            tabLabel + " · " + stringResource(R.string.desk_hardware_keyboard_connected)
+                        } else tabLabel
+                        Tool("input-panel", R.string.desk_keyboard, enabled, keyboardState, onClick = {
                             if (ui.keyboard) {
                                 val next = KeyboardTab.entries[(ui.keyboardTab.ordinal + 1) % KeyboardTab.entries.size]
                                 ui.keyboardTab = next
@@ -204,10 +213,20 @@ internal fun ControlStrip(
                             }
                         }) {
                             when (ui.keyboardTab) {
-                                KeyboardTab.SYSTEM -> Glyph(Glyph.Keyboard, enabled)
+                                KeyboardTab.SYSTEM -> Glyph(
+                                    if (input.hardwareKeyboard) Glyph.HardwareKeyboard else Glyph.Keyboard,
+                                    enabled,
+                                )
                                 KeyboardTab.MAC -> Glyph(Glyph.Command, enabled)
                                 KeyboardTab.SHORTCUTS -> Glyph(Glyph.Shortcuts, enabled)
                             }
+                        }
+                        AnimatedVisibility(
+                            visible = ui.keyboard && ui.keyboardTab == KeyboardTab.SYSTEM,
+                            enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
+                            exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
+                        ) {
+                            KeyboardCollapseBadge(vertical) { ui.keyboard = false }
                         }
                     }
                     if (!readOnly && !compact) {
@@ -247,7 +266,7 @@ internal fun ControlStrip(
                             ui.keyboard = false
                             ui.panel = Panel.More
                         }) { Icon(Icons.Default.MoreVert, null) }
-                        MoreMenu(ui, actions, name, size)
+                        MoreMenu(ui, actions, name, size, input)
                         FilesMenu(ui, actions, enabled, pickFile, pickFolder, onSftpUpload)
                     }
                     AnimatedVisibility(
@@ -363,6 +382,34 @@ private fun Tool(tag: String, label: Int, enabled: Boolean = true, state: String
             disabledContentColor = Color.White.copy(alpha = 0.48f),
         ),
     ) { icon() }
+}
+
+/** Small downward caret tucked against the system keyboard tool so the pair reads as one control. */
+@Composable
+private fun KeyboardCollapseBadge(vertical: Boolean, onClick: () -> Unit) {
+    val title = stringResource(R.string.desk_hide_keyboard)
+    val placement = if (vertical) {
+        Modifier.offset(y = (-10).dp).size(width = StripToolSize, height = 20.dp)
+    } else {
+        Modifier.offset(x = (-10).dp).size(width = 20.dp, height = StripToolSize)
+    }
+    Box(
+        placement
+            .testTag("keyboard-collapse-badge")
+            .semantics {
+                contentDescription = title
+                role = Role.Button
+            }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (vertical) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.Default.KeyboardArrowDown,
+            null,
+            tint = Color.White,
+            modifier = Modifier.size(16.dp),
+        )
+    }
 }
 
 @Composable
@@ -504,7 +551,7 @@ private fun Cap(
 }
 
 internal enum class Glyph {
-    Close, Touch, Trackpad, Keyboard, Command, Shortcuts, Paste, Files, Actual, Fit,
+    Close, Touch, Trackpad, Keyboard, HardwareKeyboard, Command, Shortcuts, Paste, Files, Actual, Fit,
     EnterFullScreen, ExitFullScreen, VolumeUp, VolumeOff, Hdr, Adaptive, Curtain,
 }
 
@@ -527,6 +574,24 @@ internal fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White) {
                     outline(1f, 5f, 22f, 14f)
                     for (x in 5..19 step 3) for (y in 9..12 step 3) drawCircle(ink, 0.95f, Offset(x.toFloat(), y.toFloat()))
                     line(8, 16, 16, 16)
+                }
+                Glyph.HardwareKeyboard -> {
+                    // Keyboard with a Bluetooth mark above its right corner.
+                    outline(1f, 10.5f, 22f, 11f)
+                    for (x in 5..19 step 3) for (y in 13..16 step 3) drawCircle(ink, 0.85f, Offset(x.toFloat(), y.toFloat()))
+                    drawLine(ink, Offset(8f, 18.5f), Offset(16f, 18.5f), 1.75f, StrokeCap.Round)
+                    fun bt(x: Float, y: Float) = Offset(11.5f + (x - 5f) * 0.46f, 0.2f + (y - 2f) * 0.46f)
+                    fun Path.btLine(x: Float, y: Float) {
+                        val point = bt(x, y)
+                        lineTo(point.x, point.y)
+                    }
+                    drawPath(Path().apply {
+                        moveTo(bt(17.71f, 7.71f).x, bt(17.71f, 7.71f).y)
+                        btLine(12f, 2f); btLine(11f, 2f); btLine(11f, 9.59f); btLine(6.41f, 5f)
+                        btLine(5f, 6.41f); btLine(10.59f, 12f); btLine(5f, 17.59f); btLine(6.41f, 19f)
+                        btLine(11f, 14.41f); btLine(11f, 22f); btLine(12f, 22f); btLine(17.71f, 16.29f)
+                        btLine(13.41f, 12f); close()
+                    }, ink)
                 }
                 Glyph.Paste -> {
                     outline(5f, 4f, 14f, 17f)

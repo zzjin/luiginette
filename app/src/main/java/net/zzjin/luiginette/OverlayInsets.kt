@@ -38,11 +38,11 @@ internal fun bottomOverlaySafeInsets(): WindowInsets =
 
 /**
  * Keeps the remote picture out of system bars and display cutouts in windowed mode. Full screen is
- * true edge-to-edge: hidden bars drop to zero and the camera cutout is ignored by the picture.
+ * true edge-to-edge: transient bars and the camera cutout never shrink or letterbox the picture.
  */
 @Composable
 internal fun desktopBarInsets(fullScreen: Boolean): WindowInsets =
-    if (fullScreen) WindowInsets.systemBars
+    if (fullScreen) WindowInsets(0, 0, 0, 0)
     else WindowInsets.systemBars.union(WindowInsets.displayCutout)
 
 /** Top safe insets for the floating session toolbar, without shifting it off the screen center. */

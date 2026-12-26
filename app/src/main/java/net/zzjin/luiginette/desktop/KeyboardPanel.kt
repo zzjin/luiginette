@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import net.zzjin.luiginette.CardShape
 import net.zzjin.luiginette.FloatingKeyboardPosition
@@ -80,16 +81,24 @@ internal fun FloatingKeyboardOverlay(
         val direction = LocalLayoutDirection.current
         val insets = overlayBarInsets()
         val marginPx = with(density) { 8.dp.toPx() }
-        // Keep the panel above the expanded control strip; when the IME is still animating out,
-        // its height also lifts the strip inside the imePadding column.
-        val stripClearancePx = controlStripClearancePx(insets, density, direction) +
-            WindowInsets.ime.getBottom(density)
+        // Keep the panel clear of the expanded control strip (along the bottom or the end edge);
+        // when the IME is still animating out it also lifts the strip inside the imePadding column.
+        val stripClearancePx = controlStripClearancePx(insets, density, direction)
+        val imeBottomPx = WindowInsets.ime.getBottom(density)
+        val verticalStrip = controlStripVertical(maxWidth, maxHeight)
         val screenWidth = with(density) { maxWidth.toPx() }
         val screenHeight = with(density) { maxHeight.toPx() }
-        val boundsLeft = insets.getLeft(density, direction) + marginPx
+        val boundsLeft = (insets.getLeft(density, direction) + marginPx +
+            if (verticalStrip && direction == LayoutDirection.Rtl) stripClearancePx else 0f).coerceAtLeast(0f)
         val boundsTop = insets.getTop(density) + marginPx
-        val boundsRight = (screenWidth - insets.getRight(density, direction) - marginPx).coerceAtLeast(boundsLeft)
-        val boundsBottom = (screenHeight - stripClearancePx).coerceAtLeast(boundsTop)
+        val boundsRight = (screenWidth - insets.getRight(density, direction) - marginPx -
+            if (verticalStrip && direction == LayoutDirection.Ltr) stripClearancePx else 0f)
+            .coerceAtLeast(boundsLeft)
+        val boundsBottom = (if (verticalStrip) {
+            screenHeight - maxOf(insets.getBottom(density), imeBottomPx) - marginPx
+        } else {
+            screenHeight - stripClearancePx - imeBottomPx
+        }).coerceAtLeast(boundsTop)
         val boundsWidth = (boundsRight - boundsLeft).coerceAtLeast(0f)
         val boundsHeight = (boundsBottom - boundsTop).coerceAtLeast(0f)
         val panelWidthPx = minOf(boundsWidth, with(density) { 720.dp.toPx() })

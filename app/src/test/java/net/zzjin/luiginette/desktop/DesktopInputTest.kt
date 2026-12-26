@@ -6,8 +6,11 @@ package net.zzjin.luiginette.desktop
 import android.app.Activity
 import android.net.Uri
 import android.text.InputType
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import net.zzjin.luiginette.interaction.Auxiliary
@@ -41,16 +44,18 @@ class DesktopInputTest {
         override val options: StateFlow<SessionState> = MutableStateFlow(SessionState())
         val keys = mutableListOf<Pair<Int, Boolean>>()
         val texts = mutableListOf<String>()
+        val pointers = mutableListOf<Triple<Int, Int, Int>>()
+        var touches = 0
         var releases = 0
 
-        override fun touch(fingers: List<Finger>) = Unit
+        override fun touch(fingers: List<Finger>) { touches++ }
         override fun quality(adaptive: Boolean) = Unit
         override fun attachVideoSurface(surface: Surface, width: Int, height: Int) = Unit
         override fun detachVideoSurface(surface: Surface) = Unit
         override fun selectDisplay(id: Int?) = Unit
         override fun selectedDocument(uri: Uri) = Unit
         override fun key(keysym: Int, down: Boolean) { keys += keysym to down }
-        override fun pointer(x: Int, y: Int, mask: Int) = Unit
+        override fun pointer(x: Int, y: Int, mask: Int) { pointers += Triple(x, y, mask) }
         override fun text(text: String) { texts += text }
         override fun sendClipboard(text: String) = Unit
         override fun fetchClipboard() = Unit
@@ -200,6 +205,76 @@ class DesktopInputTest {
         shadowOf(activity.mainLooper).idle()
         assertTrue(connection.isValid)
         assertTrue(inputView.hasFocus())
+    }
+
+    @Test fun externalKeyboardsAndStylusesAreDetectedBySource() {
+        val keyboard = InputDevice.SOURCE_KEYBOARD or InputDevice.SOURCE_DPAD
+        assertTrue(isHardwareKeyboardDevice(keyboard, false, InputDevice.KEYBOARD_TYPE_ALPHABETIC))
+        assertFalse(isHardwareKeyboardDevice(keyboard, true, InputDevice.KEYBOARD_TYPE_ALPHABETIC))
+        assertFalse(isHardwareKeyboardDevice(keyboard, false, InputDevice.KEYBOARD_TYPE_NONE))
+        assertFalse(isHardwareKeyboardDevice(keyboard, false, InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC))
+        assertFalse(isHardwareKeyboardDevice(InputDevice.SOURCE_TOUCHSCREEN, false, InputDevice.KEYBOARD_TYPE_ALPHABETIC))
+        assertTrue(isStylusDevice(InputDevice.SOURCE_STYLUS))
+        assertTrue(isStylusDevice(InputDevice.SOURCE_BLUETOOTH_STYLUS))
+        assertFalse(isStylusDevice(InputDevice.SOURCE_MOUSE))
+    }
+
+    @Test fun stylusTipDragsAsAnAbsolutePrimaryPointer() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val inputView = InputView(activity, input)
+        activity.setContentView(inputView, ViewGroup.LayoutParams(400, 400))
+        controller.windowFocusChanged(true)
+        shadowOf(activity.mainLooper).idle()
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 1280, frameHeight = 800)
+        inputView.update(
+            layout = layout,
+            relative = false,
+            enabled = true,
+            keyboard = false,
+            native = false,
+            main = DisplayArea(Point(0f, 0f), layout, 0, 0),
+            second = null,
+        )
+        shadowOf(activity.mainLooper).idle()
+
+        fun event(action: Int, x: Float, y: Float, time: Long): MotionEvent {
+            val properties = arrayOf(MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_STYLUS
+            })
+            val coordinates = arrayOf(MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                pressure = 1f
+            })
+            return MotionEvent.obtain(
+                100, time, action, 1, properties, coordinates,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_STYLUS, 0,
+            )
+        }
+
+        val down = event(MotionEvent.ACTION_DOWN, 100f, 100f, 100)
+        val move = event(MotionEvent.ACTION_MOVE, 200f, 100f, 120)
+        val up = event(MotionEvent.ACTION_UP, 200f, 100f, 140)
+        try {
+            assertTrue(inputView.dispatchTouchEvent(down))
+            assertTrue(inputView.dispatchTouchEvent(move))
+            assertTrue(inputView.dispatchTouchEvent(up))
+        } finally {
+            down.recycle()
+            move.recycle()
+            up.recycle()
+        }
+
+        assertEquals(3, actions.pointers.size)
+        assertEquals(1, actions.pointers[0].third)
+        assertEquals(1, actions.pointers[1].third)
+        assertEquals(0, actions.pointers[2].third)
+        assertTrue(actions.pointers[1].first > actions.pointers[0].first)
+        assertEquals(0, actions.touches)
     }
 
     @Test fun desktopImageDirtyBoundsUpdatesOnlyChangedSubregion() {
