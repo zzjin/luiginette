@@ -4,18 +4,13 @@
 package net.zzjin.luiginette.library
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -24,16 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,9 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -54,18 +44,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.zzjin.luiginette.AppTextField
 import net.zzjin.luiginette.CardSection
+import net.zzjin.luiginette.ChoicePills
 import net.zzjin.luiginette.HairlineDivider
-import net.zzjin.luiginette.InsetShape
+import net.zzjin.luiginette.PillOption
 import net.zzjin.luiginette.PrimaryCapsule
 import net.zzjin.luiginette.R
 import net.zzjin.luiginette.RadioChoiceRow
+import net.zzjin.luiginette.RowMinHeight
 import net.zzjin.luiginette.SoftIconButton
-import net.zzjin.luiginette.insetColor
 import net.zzjin.luiginette.luiginetteSwitchColors
 
 @Composable
@@ -296,52 +286,6 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
     }
 }
 
-internal data class PillOption(
-    val tag: String,
-    val label: String,
-    val selected: Boolean,
-    val enabled: Boolean = true,
-    val onClick: () -> Unit,
-)
-
-@Composable
-internal fun ChoicePills(options: List<PillOption>) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = InsetShape,
-        color = insetColor(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(3.dp).height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            for (option in options) {
-                val shape = RoundedCornerShape(13.dp)
-                Surface(
-                    Modifier.weight(1f).fillMaxHeight().testTag(option.tag).clip(shape)
-                        .selectable(option.selected, enabled = option.enabled, role = Role.RadioButton, onClick = option.onClick),
-                    shape = shape,
-                    color = if (option.selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    contentColor = if (option.selected) MaterialTheme.colorScheme.onPrimary
-                    else if (option.enabled) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                ) {
-                    Box(
-                        Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 8.dp, vertical = 9.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            option.label, Modifier.fillMaxWidth(),
-                            style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun SwitchRow(
     title: String,
@@ -351,13 +295,13 @@ private fun SwitchRow(
     onChange: (Boolean) -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
+        Modifier.fillMaxWidth().heightIn(min = RowMinHeight).testTag(tag)
             .toggleable(checked, role = Role.Switch, onValueChange = onChange)
-            .padding(vertical = 4.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(title, style = MaterialTheme.typography.bodyMedium)
             if (description != null) {
                 Text(description, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

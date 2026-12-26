@@ -3,6 +3,7 @@
 
 package net.zzjin.luiginette.desktop
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -46,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -166,15 +168,16 @@ internal fun ControlStrip(
         val length = if (vertical) maxHeight else maxWidth
         val slots = ((length - 72.dp) / 48.dp).toInt() - if (ui.fullScreen) 2 else 0
         val compact = slots < 5
-        val showFit = input.zoom != Zoom.Fit
+        val native = !readOnly && nativeTouchActive(ui.relative, canTouch)
         val hasLeadingTools = !readOnly && slots >= 3
+        val queue = actions.transferQueue?.items?.collectAsState()?.value.orEmpty()
+        val hasActiveTransfer = actions.downloadProgress != null || queue.any { it.isActive }
         val bar: @Composable () -> Unit = {
             Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
                 shadowElevation = 6.dp,
                 modifier = Modifier.testTag("control-strip")) {
                 val buttons: @Composable () -> Unit = {
                     if (!readOnly && slots >= 4) {
-                        val native = !readOnly && nativeTouchActive(ui.relative, canTouch)
                         val mode = when {
                             ui.relative -> stringResource(R.string.desk_relative)
                             native -> stringResource(R.string.desk_touch) + " · " + stringResource(R.string.native_touch)
@@ -235,39 +238,39 @@ internal fun ControlStrip(
                             context.paste(actions, true)
                         }) { Glyph(Glyph.Paste, enabled) }
                     }
-                    Tool("files-menu", R.string.files_title, enabled, onClick = {
-                        ui.keyboard = false
-                        ui.panel = Panel.Files
-                    }) { Glyph(Glyph.Files, enabled) }
                     if (hasLeadingTools) StripDivider(vertical)
-                    AnimatedVisibility(
-                        visible = showFit,
-                        enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
-                        exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
-                    ) {
-                        if (vertical) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
-                                    Glyph(Glyph.Fit, true)
-                                }
-                                StripDivider(true)
-                            }
-                        } else {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Tool("scale-to-fit", R.string.desk_fit, onClick = { input.setZoom(Zoom.Fit) }) {
-                                    Glyph(Glyph.Fit, true)
-                                }
-                                StripDivider(false)
-                            }
+                    val zoomed = input.zoom != Zoom.Fit
+                    val nativeFitHint = stringResource(R.string.desk_fit_native_touch_hint)
+                    when {
+                        zoomed -> Tool("scale-to-fit", R.string.desk_fit, enabled = true, onClick = {
+                            input.setZoom(Zoom.Fit)
+                        }) { Glyph(Glyph.Fit, true) }
+                        native -> Tool("scale-to-fit", R.string.desk_fit, enabled = true, state = nativeFitHint, onClick = {
+                            Toast.makeText(context, nativeFitHint, Toast.LENGTH_SHORT).show()
+                        }) { Glyph(Glyph.Fit, false) }
+                        else -> Tool("scale-to-fit", R.string.desk_fit, enabled = false, onClick = {}) {
+                            Glyph(Glyph.Fit, false)
                         }
                     }
+                    StripDivider(vertical)
                     Box {
                         Tool("more-menu", R.string.desk_more, onClick = {
                             ui.keyboard = false
                             ui.panel = Panel.More
-                        }) { Icon(Icons.Default.MoreVert, null) }
-                        MoreMenu(ui, actions, name, size, input)
-                        FilesMenu(ui, actions, enabled, pickFile, pickFolder, onSftpUpload)
+                        }) {
+                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.MoreVert, null)
+                                if (hasActiveTransfer) {
+                                    Box(
+                                        Modifier.align(Alignment.TopEnd).size(7.dp)
+                                            .testTag("more-transfer-dot").clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                            .border(1.5.dp, Chrome, CircleShape),
+                                    )
+                                }
+                            }
+                        }
+                        MoreMenu(ui, actions, name, size, input, readOnly, enabled, pickFile, pickFolder, onSftpUpload)
                     }
                     AnimatedVisibility(
                         visible = ui.fullScreen,
@@ -551,15 +554,16 @@ private fun Cap(
 }
 
 internal enum class Glyph {
-    Close, Touch, Trackpad, Keyboard, HardwareKeyboard, Command, Shortcuts, Paste, Files, Actual, Fit,
+    Close, Touch, Trackpad, Keyboard, HardwareKeyboard, Command, Shortcuts, Paste,
+    Files, SendFile, SendFolder, Fit,
     EnterFullScreen, ExitFullScreen, VolumeUp, VolumeOff, Hdr, Adaptive, Curtain,
 }
 
 /** Device-independent 24 unit strokes for the desktop commands absent from material-icons-core. */
 @Composable
-internal fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White) {
+internal fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White, iconSize: Dp = 24.dp) {
     val ink = color.copy(alpha = if (enabled) 1f else 0.45f)
-    Canvas(Modifier.size(24.dp)) {
+    Canvas(Modifier.size(iconSize)) {
         val stroke = Stroke(1.75f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         scale(size.width / 24f, pivot = Offset.Zero) {
             fun line(x: Int, y: Int, u: Int, v: Int) = drawLine(ink, Offset(x.toFloat(), y.toFloat()),
@@ -598,7 +602,7 @@ internal fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White) {
                     drawRoundRect(ink, Offset(8f, 2f), Size(8f, 5f), CornerRadius(2f))
                     line(9, 11, 15, 11); line(9, 15, 13, 15)
                 }
-                Glyph.Files -> {
+                Glyph.Files, Glyph.SendFolder -> {
                     drawPath(Path().apply {
                         moveTo(3f, 7.2f); quadraticTo(3f, 5.4f, 4.8f, 5.4f)
                         lineTo(9.2f, 5.4f); lineTo(11.2f, 7.5f); lineTo(19.2f, 7.5f)
@@ -606,11 +610,20 @@ internal fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White) {
                         quadraticTo(21f, 18.8f, 19.2f, 18.8f); lineTo(4.8f, 18.8f)
                         quadraticTo(3f, 18.8f, 3f, 17f); close()
                     }, ink, style = stroke)
+                    if (glyph == Glyph.SendFolder) {
+                        line(12, 16, 12, 11)
+                        line(9, 13, 12, 10); line(15, 13, 12, 10)
+                    }
                 }
-                Glyph.Actual -> {
-                    drawCircle(ink, 7f, Offset(10f, 10f), style = stroke)
-                    line(16, 16, 21, 21)
-                    line(10, 8, 11, 7); line(11, 7, 11, 13); line(9, 13, 13, 13)
+                Glyph.SendFile -> {
+                    drawPath(Path().apply {
+                        moveTo(6.2f, 3.5f); lineTo(13.8f, 3.5f); lineTo(17.8f, 7.5f)
+                        lineTo(17.8f, 18.7f); quadraticTo(17.8f, 20.5f, 16f, 20.5f)
+                        lineTo(6.2f, 20.5f); quadraticTo(4.4f, 20.5f, 4.4f, 18.7f)
+                        lineTo(4.4f, 5.3f); quadraticTo(4.4f, 3.5f, 6.2f, 3.5f); close()
+                    }, ink, style = stroke)
+                    line(11, 16, 11, 10)
+                    line(8, 12, 11, 9); line(14, 12, 11, 9)
                 }
                 Glyph.Fit -> {
                     for (x in listOf(3, 21)) for (y in listOf(4, 20)) {

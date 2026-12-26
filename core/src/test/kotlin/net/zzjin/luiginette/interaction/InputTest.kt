@@ -112,6 +112,18 @@ class InputTest {
         assertTrue(pointer.view.contains(pointer.view.project(pointer.cursor)))
     }
 
+    @Test fun trackpadPinchZoomsLocalViewportWhenForwardedMagnifyIsUnwired() {
+        pointer.configure(layout, true, true)
+        pointer.pair(Point(150f, 200f), Point(250f, 200f), 0)
+        pointer.movePair(Point(100f, 200f), Point(300f, 200f))
+        assertEquals(Zoom.Manual, pointer.view.zoom)
+        assertTrue(pointer.view.scale > layout.fit)
+        pointer.movePair(Point(150f, 200f), Point(250f, 200f))
+        pointer.end(100)
+        assertEquals(Zoom.Fit, pointer.view.zoom)
+        assertTrue(events.isEmpty())
+    }
+
     @Test fun viewOnlyAllowsLocalPanButNoRemoteInput() {
         pointer.configure(layout, true, false)
         pointer.zoom(Zoom.Actual)
@@ -140,6 +152,77 @@ class InputTest {
         pointer.mouse(Point(700f, 600f), 0)
         assertEquals(listOf(1, 17, 1, 0), events.map { it.third })
         assertEquals(Triple(799, 399, 0), events.last())
+    }
+
+    @Test fun touchpadScrollEmitsSmoothPhasesAccumulatesSubPixelDeltasAndRespectsNaturalDirection() {
+        val scrolls = mutableListOf<List<Int>>()
+        val smooth = PointerInput(Viewport(layout), Thresholds(2f, 8f, 450, 300)) { x, y, mask ->
+            events.add(Triple(x, y, mask))
+        }.apply {
+            configure(layout, relative = false, allowInput = true)
+            naturalScrolling = true
+            onScroll = { x, y, dx, dy, phase, momentum, flags ->
+                scrolls += listOf(x, y, dx, dy, phase, momentum, flags)
+            }
+        }
+        events.clear()
+        smooth.pointerScrollBegin(centre)
+        // Sub-dp movement (< 2px at density 2) holds began until a whole point accumulates.
+        smooth.pointerScrollMove(Point(0f, 1f))
+        assertTrue(scrolls.isEmpty())
+        // Accumulating another +1px crosses 1 point downward (natural: content moves down -> +dy).
+        smooth.pointerScrollMove(Point(0f, 1f))
+        smooth.pointerScrollMove(Point(-4f, -6f))
+        smooth.pointerScrollEnd()
+
+        assertEquals(listOf(1, 2, 4), scrolls.map { it[4] })
+        assertEquals(listOf(0, 1), listOf(scrolls[0][2], scrolls[0][3]))
+        assertEquals(listOf(-2, -3), listOf(scrolls[1][2], scrolls[1][3]))
+        assertEquals(listOf(0, 0), listOf(scrolls[2][2], scrolls[2][3]))
+        // Cursor stays anchored at centre without drifting during the scroll.
+        assertEquals(listOf(Triple(400, 200, 0)), events)
+        assertTrue(scrolls.all { it[0] == 400 && it[1] == 200 })
+
+        // Inverting naturalScrolling flips both X and Y.
+        scrolls.clear()
+        smooth.naturalScrolling = false
+        smooth.pointerScrollBegin(centre)
+        smooth.pointerScrollMove(Point(4f, 6f))
+        smooth.pointerScrollEnd(cancelled = true)
+        assertEquals(listOf(-2, -3, 1), listOf(scrolls[0][2], scrolls[0][3], scrolls[0][4]))
+        assertEquals(8, scrolls[1][4])
+    }
+
+    @Test fun touchpadScrollWithoutMovementEmitsNoScrollEvents() {
+        val scrolls = mutableListOf<Int>()
+        pointer.onScroll = { _, _, _, _, phase, _, _ -> scrolls += phase }
+        pointer.pointerScrollBegin(centre)
+        pointer.pointerScrollEnd()
+        assertTrue(scrolls.isEmpty())
+    }
+
+    @Test fun touchpadPinchZoomsLocalViewportAndSnapsBackToFit() {
+        pointer.pointerMagnify(1.5f, centre)
+        assertEquals(Zoom.Manual, pointer.view.zoom)
+        assertTrue(pointer.view.scale > layout.fit)
+        pointer.pointerMagnify(1f / 1.5f, centre)
+        pointer.pointerMagnifyEnd()
+        assertEquals(Zoom.Fit, pointer.view.zoom)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun zoomedExternalPointerPansOnlyWhenPushingIntoEdge() {
+        pointer.zoom(Zoom.Actual)
+        val initialOrigin = pointer.view.origin
+        // Hover near right edge moving outward -> pans right (origin.x decreases).
+        pointer.mouse(Point(380f, 200f), 0)
+        assertEquals(initialOrigin, pointer.view.origin)
+        pointer.mouse(Point(392f, 200f), 0)
+        val pannedOrigin = pointer.view.origin
+        assertTrue(pannedOrigin.x < initialOrigin.x)
+        // Moving back inward inside the edge band does not pan further.
+        pointer.mouse(Point(388f, 200f), 0)
+        assertEquals(pannedOrigin, pointer.view.origin)
     }
 
     @Test fun commandIsReleasedAfterOneShortcutButLockedShiftIsNot() {

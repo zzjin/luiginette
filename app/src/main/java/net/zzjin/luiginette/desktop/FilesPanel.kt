@@ -47,6 +47,7 @@ import java.io.File
 internal fun FilesContent(
     actions: DesktopActions,
     onSftpUpload: (String) -> Unit,
+    canNativeFetch: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     var path by remember { mutableStateOf("") }
@@ -75,17 +76,19 @@ internal fun FilesContent(
         val wide = maxWidth >= 620.dp
         val local: @Composable () -> Unit = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                CardSection(stringResource(R.string.files_fetch_title)) {
-                    AppTextField(
-                        path, { path = it }, stringResource(R.string.fetch_path_hint),
-                        Modifier.fillMaxWidth().testTag("fetch-path"), singleLine = true,
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TonalCapsule(
-                            onClick = { actions.fetchMacFile(path.trim()); path = "" },
-                            enabled = path.isNotBlank() && download == null,
-                            modifier = Modifier.testTag("fetch-mac-file"),
-                        ) { Text(stringResource(R.string.fetch_file), style = MaterialTheme.typography.labelLarge) }
+                if (canNativeFetch) {
+                    CardSection(stringResource(R.string.files_fetch_title)) {
+                        AppTextField(
+                            path, { path = it }, stringResource(R.string.fetch_path_hint),
+                            Modifier.fillMaxWidth().testTag("fetch-path"), singleLine = true,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TonalCapsule(
+                                onClick = { actions.fetchMacFile(path.trim()); path = "" },
+                                enabled = path.isNotBlank() && download == null,
+                                modifier = Modifier.testTag("fetch-mac-file"),
+                            ) { Text(stringResource(R.string.fetch_file), style = MaterialTheme.typography.labelLarge) }
+                        }
                     }
                 }
                 if (download != null || queue.isNotEmpty()) {

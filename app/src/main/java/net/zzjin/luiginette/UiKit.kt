@@ -5,21 +5,27 @@ package net.zzjin.luiginette
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
@@ -36,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -44,8 +51,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/** Shared compact sizing & concentric corner tokens across session menus, settings and editor. */
+internal val ControlHeight = 36.dp
+internal val ControlIconSize = 18.dp
+internal val ControlShape = RoundedCornerShape(11.dp)
+internal val SegmentedTrackShape = RoundedCornerShape(14.dp)
+internal val ActionCapsuleHeight = 42.dp
+internal val CompactCapsuleHeight = 34.dp
+internal val RowMinHeight = 44.dp
 
 /** True when the active Material theme is the session's dark palette. */
 @Composable
@@ -64,7 +82,7 @@ internal fun hairlineColor(): Color = if (isDarkColors()) HairlineDark else Hair
 @Composable
 internal fun trackColor(): Color = if (isDarkColors()) TrackDark else TrackLight
 
-/** Circular, soft-elevated toolbar button that keeps a full 48dp touch target. */
+/** Circular, soft-elevated toolbar button shared by headers and sheets. */
 @Composable
 internal fun SoftIconButton(
     onClick: () -> Unit,
@@ -78,7 +96,7 @@ internal fun SoftIconButton(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.size(48.dp).shadow(
+        modifier = modifier.size(40.dp).shadow(
             elevation = if (isDarkColors()) 0.dp else 3.dp,
             shape = shape,
             clip = false,
@@ -121,14 +139,14 @@ internal fun LuiginetteCard(
     }
 }
 
-/** Grouped card under a section label with unified 16dp padding and optional footer. */
+/** Grouped card under a section label with unified compact padding and optional footer. */
 @Composable
 internal fun CardSection(
     title: String,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
     footer: String? = null,
-    contentSpacing: Dp = 12.dp,
+    contentSpacing: Dp = 10.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -141,7 +159,7 @@ internal fun CardSection(
         }
         LuiginetteCard(Modifier.fillMaxWidth()) {
             Column(
-                Modifier.fillMaxWidth().padding(16.dp),
+                Modifier.fillMaxWidth().padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(contentSpacing),
                 content = content,
             )
@@ -207,11 +225,11 @@ internal fun PrimaryCapsule(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = ActionCapsuleHeight),
         enabled = enabled,
         shape = CircleShape,
         colors = prominentButtonColors(),
-        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
         content = content,
     )
 }
@@ -226,7 +244,7 @@ internal fun DestructiveCapsule(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = ActionCapsuleHeight),
         enabled = enabled,
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(
@@ -235,7 +253,7 @@ internal fun DestructiveCapsule(
             disabledContainerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.32f),
             disabledContentColor = MaterialTheme.colorScheme.onError.copy(alpha = 0.78f),
         ),
-        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
         content = content,
     )
 }
@@ -250,7 +268,7 @@ internal fun TonalCapsule(
 ) {
     FilledTonalButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = ActionCapsuleHeight),
         enabled = enabled,
         shape = CircleShape,
         colors = ButtonDefaults.filledTonalButtonColors(
@@ -259,7 +277,7 @@ internal fun TonalCapsule(
             disabledContainerColor = insetColor().copy(alpha = 0.55f),
             disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
         ),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
         content = content,
     )
 }
@@ -274,7 +292,7 @@ internal fun CompactTonalCapsule(
 ) {
     FilledTonalButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 36.dp),
+        modifier = modifier.heightIn(min = CompactCapsuleHeight),
         enabled = enabled,
         shape = CircleShape,
         colors = ButtonDefaults.filledTonalButtonColors(
@@ -283,7 +301,7 @@ internal fun CompactTonalCapsule(
             disabledContainerColor = insetColor().copy(alpha = 0.55f),
             disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
         ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
         content = content,
     )
 }
@@ -298,7 +316,7 @@ internal fun QuietCapsule(
 ) {
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = ActionCapsuleHeight),
         enabled = enabled,
         shape = CircleShape,
         border = BorderStroke(0.9.dp, hairlineColor()),
@@ -308,7 +326,7 @@ internal fun QuietCapsule(
             disabledContainerColor = cardColor().copy(alpha = 0.55f),
             disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
         ),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
         content = content,
     )
 }
@@ -323,7 +341,7 @@ internal fun CompactQuietCapsule(
 ) {
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 36.dp),
+        modifier = modifier.heightIn(min = CompactCapsuleHeight),
         enabled = enabled,
         shape = CircleShape,
         border = BorderStroke(0.9.dp, hairlineColor()),
@@ -333,12 +351,79 @@ internal fun CompactQuietCapsule(
             disabledContainerColor = cardColor().copy(alpha = 0.55f),
             disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
         ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
         content = content,
     )
 }
 
-/** Shared single-choice radio row with the full 48dp touch target and theme accent. */
+internal data class PillOption(
+    val tag: String,
+    val label: String,
+    val selected: Boolean,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+/** Unified compact segmented selector shared by the computer editor and in-session menus. */
+@Composable
+internal fun ChoicePills(
+    options: List<PillOption>,
+    modifier: Modifier = Modifier,
+    scrollable: Boolean = false,
+) {
+    Surface(
+        modifier = modifier.then(if (scrollable) Modifier else Modifier.fillMaxWidth()),
+        shape = SegmentedTrackShape,
+        color = insetColor(),
+    ) {
+        val rowModifier = if (scrollable) {
+            Modifier.horizontalScroll(rememberScrollState()).padding(3.dp).height(IntrinsicSize.Min)
+        } else {
+            Modifier.fillMaxWidth().padding(3.dp).height(IntrinsicSize.Min)
+        }
+        Row(rowModifier, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (option in options) {
+                Surface(
+                    modifier = (if (scrollable) Modifier else Modifier.weight(1f))
+                        .fillMaxHeight()
+                        .testTag(option.tag)
+                        .clip(ControlShape)
+                        .selectable(
+                            option.selected,
+                            enabled = option.enabled,
+                            role = Role.RadioButton,
+                            onClick = option.onClick,
+                        ),
+                    shape = ControlShape,
+                    color = if (option.selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    contentColor = when {
+                        option.selected -> MaterialTheme.colorScheme.onPrimary
+                        option.enabled -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    },
+                ) {
+                    Box(
+                        Modifier.then(if (scrollable) Modifier else Modifier.fillMaxWidth())
+                            .heightIn(min = ControlHeight)
+                            .padding(horizontal = if (scrollable) 12.dp else 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            option.label,
+                            Modifier.then(if (scrollable) Modifier else Modifier.fillMaxWidth()),
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Shared single-choice radio row with compact height and theme accent. */
 @Composable
 internal fun RadioChoiceRow(
     label: String,
@@ -348,7 +433,7 @@ internal fun RadioChoiceRow(
     onClick: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag)
+        Modifier.fillMaxWidth().heightIn(min = 42.dp).testTag(tag)
             .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -358,10 +443,10 @@ internal fun RadioChoiceRow(
             enabled = enabled,
             colors = luiginetteRadioButtonColors(),
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             label,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyMedium,
             color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

@@ -4,6 +4,7 @@
 package net.zzjin.luiginette
 
 import android.os.Looper
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -21,7 +22,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.espresso.Espresso
 import net.zzjin.luiginette.library.Computer
@@ -237,22 +241,58 @@ class SessionRedesignTest {
             app.onNodeWithTag("control-observe").assertIsSelected()
             app.onNodeWithTag("control-control").assertIsDisplayed().assertIsEnabled()
             app.onNodeWithTag("control-exclusive").assertIsEnabled()
+            // Observe hides send-to-Mac shortcuts while keeping Files & Transfers accessible.
+            app.onAllNodesWithTag("send-file").assertCountEquals(0)
+            app.onAllNodesWithTag("send-folder").assertCountEquals(0)
+            app.onNodeWithTag("open-files").performScrollTo().assertIsDisplayed().performClick()
+            app.onAllNodesWithTag("fetch-mac-file").assertCountEquals(0)
+            app.onNodeWithTag("more-back").performClick()
+            waitFor("control-control")
 
-            app.onNodeWithTag("control-control").performClick()
+            app.onNodeWithTag("control-control").performScrollTo().performClick()
             app.waitUntil(5_000) {
                 shadowOf(Looper.getMainLooper()).idle()
                 val state = model.active?.session?.state?.value
                 state?.controlMode == ControlMode.CONTROL && state.readOnly == false
             }
             app.onNodeWithTag("control-control").assertIsSelected()
+            app.onNodeWithTag("send-file").performScrollTo().assertIsDisplayed()
+            app.onNodeWithTag("send-folder").performScrollTo().assertIsDisplayed()
             closeMoreSheet()
             waitForEnabled("input-panel")
+        }
+    }
+
+    @Test fun activeTransferShowsProgressInMoreSheetAndDotOnStrip() {
+        withSession(ScriptedMac()) { _, attempt ->
+            waitForEnabled("more-menu")
+            app.onAllNodesWithTag("files-menu").assertCountEquals(0)
+            app.onAllNodes(hasTestTag("more-transfer-dot"), useUnmergedTree = true).assertCountEquals(0)
+
+            val item = attempt.transferQueue.enqueue("archive.zip", net.zzjin.luiginette.transfer.TransferQueue.Direction.UPLOAD)
+            attempt.transferQueue.start(item.id)
+            attempt.transferQueue.progress(item.id, 0.42)
+            waitForUnmerged("more-transfer-dot")
+
+            app.onNodeWithTag("more-menu").performClick()
+            waitFor("open-files")
+            waitForText("传输中 42%")
+            app.onNodeWithTag("open-files")
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "传输中 42%"))
         }
     }
 
     @Test fun readOnlyComputerShowsDisabledControlChoicesInsteadOfHidingThem() {
         withSession(ScriptedMac(), computer = Computer(readOnly = true)) { model, _ ->
             waitForEnabled("more-menu")
+            waitFor("session-status")
+            waitFor("session-toolbar")
+            val toolbarBounds = app.onNodeWithTag("session-toolbar").fetchSemanticsNode().boundsInRoot
+            val statusBounds = app.onNodeWithTag("session-status").fetchSemanticsNode().boundsInRoot
+            assertTrue(
+                "Expected status pill ($statusBounds) below top toolbar ($toolbarBounds)",
+                statusBounds.top >= toolbarBounds.bottom,
+            )
             app.onNodeWithTag("more-menu").performClick()
             waitFor("control-observe")
             assertTrue(model.active!!.session.state.value.readOnly)
@@ -280,6 +320,33 @@ class SessionRedesignTest {
             waitForUnmerged("native-touch-dot")
             app.onNodeWithTag("toggle-input-mode")
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "桌面触控 · 原生多点触控"))
+
+            // Native touch keeps the Fit icon visible with an explanatory toast when tapped at Fit.
+            app.onNodeWithTag("scale-to-fit").assertIsDisplayed().performClick()
+            assertEquals(
+                "原生多点触控下双指缩放会直接发送给 Mac，切至触控板模式可缩放本地画面",
+                ShadowToast.getTextOfLatestToast(),
+            )
+
+            // Switching to Trackpad mode restores local pinch-to-zoom and Fit state.
+            app.onNodeWithTag("toggle-input-mode").performClick()
+            waitUntilGoneUnmerged("native-touch-dot")
+            app.onNodeWithTag("scale-to-fit").assertIsDisplayed().assertIsNotEnabled()
+            app.onNodeWithTag("remote-display").performTouchInput {
+                pinch(
+                    start0 = Offset(centerX - 40f, centerY),
+                    end0 = Offset(centerX - 180f, centerY),
+                    start1 = Offset(centerX + 40f, centerY),
+                    end1 = Offset(centerX + 180f, centerY),
+                )
+            }
+            waitForEnabled("scale-to-fit")
+            app.onNodeWithTag("scale-to-fit").performClick()
+            app.waitUntil(5_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                app.onAllNodes(hasTestTag("scale-to-fit") and !androidx.compose.ui.test.isEnabled())
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
         }
     }
 

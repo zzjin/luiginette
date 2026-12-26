@@ -41,6 +41,7 @@ import net.zzjin.luiginette.HairlineDivider
 import net.zzjin.luiginette.PrimaryCapsule
 import net.zzjin.luiginette.QuietCapsule
 import net.zzjin.luiginette.R
+import net.zzjin.luiginette.RowMinHeight
 import net.zzjin.luiginette.StatusCapsule
 import net.zzjin.luiginette.TonalCapsule
 import net.zzjin.luiginette.insetColor
@@ -143,7 +144,7 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
                     HairlineDivider()
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.settings_pointer_speed), Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyLarge)
+                            style = MaterialTheme.typography.bodyMedium)
                         StatusCapsule(
                             text = "${(prefs.pointerSpeed * 100).toInt()}%",
                             container = insetColor(),
@@ -185,11 +186,11 @@ private fun SettingsDialog(model: LibraryModel, dismiss: () -> Unit) {
 @Composable
 private fun SettingsSwitch(title: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
+        Modifier.fillMaxWidth().heightIn(min = RowMinHeight).testTag(tag)
             .selectable(checked, role = Role.Switch, onClick = { onChange(!checked) }),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Switch(checked = checked, onCheckedChange = null, colors = luiginetteSwitchColors())
     }
 }

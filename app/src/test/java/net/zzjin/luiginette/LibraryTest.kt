@@ -88,6 +88,13 @@ class LibraryTest {
         }
     }
 
+    private fun waitForDisabled(tag: String) {
+        app.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            app.onAllNodes(hasTestTag(tag) and !isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     private fun waitForEnabled(tag: String) {
         app.waitUntil(10_000) {
             shadowOf(Looper.getMainLooper()).idle()
@@ -129,11 +136,13 @@ class LibraryTest {
             waitFor("session-ask")
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
-            // The file icon opens the file sheet directly; clipboard sync is configured per computer
-            // and the control strip retains only the paste-as-keystrokes button.
-            waitForEnabled("files-menu")
-            app.onNodeWithTag("files-menu").performClick()
+            // Files live inside the More sheet instead of occupying a dedicated control-strip button.
+            app.onAllNodesWithTag("files-menu").assertCountEquals(0)
+            waitForEnabled("more-menu")
+            app.onNodeWithTag("more-menu").performClick()
             waitFor("open-files")
+            app.onNodeWithTag("send-file").performScrollTo().assertIsDisplayed()
+            app.onNodeWithTag("send-folder").performScrollTo().assertIsDisplayed()
             app.onAllNodesWithTag("send-clipboard").assertCountEquals(0)
             app.onAllNodesWithTag("fetch-clipboard").assertCountEquals(0)
             app.onNodeWithTag("open-files").performScrollTo().performClick()
@@ -293,11 +302,11 @@ class LibraryTest {
 
             // Zooming in full screen and then leaving it returns to the standard Fit view.
             pinchOut()
-            waitFor("scale-to-fit")
+            waitForEnabled("scale-to-fit")
             app.onNodeWithTag("exit-full-screen").performClick()
             waitForFullScreen(false)
             waitFor("enter-full-screen")
-            waitUntilGone("scale-to-fit")
+            waitForDisabled("scale-to-fit")
             app.onAllNodesWithTag("exit-full-screen").assertCountEquals(0)
             assertEquals(false, SessionPreferences.load(activeModel.getApplication()).fullScreen)
 
@@ -523,39 +532,34 @@ class LibraryTest {
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
 
-            // Zoom controls no longer live in More; the strip stays clean while Fit is active.
-            app.onAllNodesWithTag("scale-to-fit").assertCountEquals(0)
+            // Zoom controls no longer live in More; Fit stays visible on the strip and is disabled while at Fit.
+            app.onNodeWithTag("scale-to-fit").assertIsDisplayed().assertIsNotEnabled()
             app.onNodeWithTag("more-menu").performClick()
             app.onAllNodesWithTag("more-display").assertCountEquals(0)
             app.onAllNodesWithTag("actual-size").assertCountEquals(0)
             closeMoreSheet()
 
-            // Pinching out leaves Fit and reveals the contextual Fit button on the strip.
+            // Pinching out leaves Fit and enables the Fit button on the strip.
             pinchOut()
-            waitFor("scale-to-fit")
+            waitForEnabled("scale-to-fit")
 
             // Entering full screen keeps the current zoom; only leaving full screen resets it.
             app.onNodeWithTag("enter-full-screen").performClick()
             waitForFullScreen(true)
-            waitFor("scale-to-fit")
+            waitForEnabled("scale-to-fit")
             waitFor("exit-full-screen")
             app.onNodeWithTag("scale-to-fit").performClick()
-            waitUntilGone("scale-to-fit")
+            waitForDisabled("scale-to-fit")
             app.onNodeWithTag("exit-full-screen").performClick()
             waitForFullScreen(false)
             waitFor("enter-full-screen")
 
-            // Leaving Fit again reveals the contextual Fit button; tapping it returns to Fit.
+            // Leaving Fit again enables the Fit button; tapping it animates back to Fit and disables it.
             pinchOut()
-            waitFor("scale-to-fit")
-            app.mainClock.autoAdvance = false
+            waitForEnabled("scale-to-fit")
             app.onNodeWithTag("scale-to-fit").performClick()
-            app.mainClock.advanceTimeByFrame()
-            app.mainClock.advanceTimeBy(80)
-            app.onAllNodesWithTag("scale-to-fit").assertCountEquals(1)
-            app.mainClock.advanceTimeBy(600)
-            app.onAllNodesWithTag("scale-to-fit").assertCountEquals(0)
-            app.mainClock.autoAdvance = true
+            waitForDisabled("scale-to-fit")
+            app.onNodeWithTag("scale-to-fit").assertIsDisplayed()
             app.onNodeWithTag("close-session").performClick()
             app.onNodeWithTag("confirm-disconnect").performClick()
             waitFor("computer-library")
