@@ -14,7 +14,7 @@ Compose as an independent adaptation of Marionette.
 | Local APK preview, UI inspection, and interactive debugging (apksim) | [README.md](README.md#本地预览与交互调试apksim) |
 | Local test Mac connection data and conventions | If the git-ignored `.config/apksim-local-mac.md` exists locally, read it before manual Mac testing; never commit or quote its contents |
 | Upstream Swift baseline & local reference sync | [reference/UPSTREAM.md](reference/UPSTREAM.md) |
-| Current feature parity & open Android decisions | [docs/implementation-gap-analysis.md](docs/implementation-gap-analysis.md) |
+| Current feature parity, platform differences, and implementation status | [docs/implementation-gap-analysis.md](docs/implementation-gap-analysis.md) |
 | Protocol, session state, and media architecture | [docs/architecture.md](docs/architecture.md) |
 | Compose UI, viewport, touch/trackpad, and IME design | [docs/interaction.md](docs/interaction.md) |
 | Test strategy and real-device validation criteria | [docs/validation.md](docs/validation.md) |
