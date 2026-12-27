@@ -318,7 +318,12 @@ internal fun ControlStrip(
                 Tool(
                     if (ui.collapsed) "expand-controls" else "collapse-controls",
                     if (ui.collapsed) R.string.desk_expand else R.string.desk_collapse,
-                    onClick = { ui.collapsed = !ui.collapsed },
+                    onClick = {
+                        val collapsed = !ui.collapsed
+                        ui.collapsed = collapsed
+                        ui.stripVisible = true
+                        actions.setControlsCollapsed(collapsed)
+                    },
                 ) {
                     Icon(when {
                         vertical && ui.collapsed -> Icons.Default.KeyboardArrowUp
@@ -329,8 +334,15 @@ internal fun ControlStrip(
                 }
             }
         }
-        if (vertical) Column(Modifier.align(Alignment.BottomEnd), verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
-        else Row(Modifier.align(Alignment.BottomEnd), horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+        AnimatedVisibility(
+            visible = ui.stripVisible,
+            modifier = Modifier.align(Alignment.BottomEnd),
+            enter = fadeIn(animationSpec = sessionTween()),
+            exit = fadeOut(animationSpec = sessionTween()),
+        ) {
+            if (vertical) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+            else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+        }
     }
 }
 
