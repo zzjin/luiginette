@@ -131,7 +131,7 @@ internal class Controls(
     initialKeyboardTab: KeyboardTab = KeyboardTab.SYSTEM,
 ) {
     var panel by mutableStateOf(Panel.None)
-    var collapsed by mutableStateOf(false)
+    var collapsed by mutableStateOf(true)
     var keyboard by mutableStateOf(false)
     var keyboardTab by mutableStateOf(initialKeyboardTab)
     var relative by mutableStateOf(false)
@@ -280,11 +280,9 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                 hadIme = controls.keyboard && imeVisible
             }
         }
-        LaunchedEffect(interactionEpoch.intValue, controls.panel, controls.collapsed, enabled) {
-            if (!enabled || !controls.collapsed || controls.panel != Panel.None) {
-                controls.stripVisible = true
-                return@LaunchedEffect
-            }
+        LaunchedEffect(interactionEpoch.intValue, controls.panel, controls.collapsed) {
+            controls.stripVisible = true
+            if (!controls.collapsed || controls.panel != Panel.None) return@LaunchedEffect
             // Match Swift: only the collapsed control-strip handle auto-fades after inactivity.
             delay(4000)
             controls.stripVisible = false
