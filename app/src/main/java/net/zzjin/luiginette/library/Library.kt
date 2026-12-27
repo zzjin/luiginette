@@ -103,7 +103,7 @@ import kotlinx.coroutines.delay
 
 /** Edge-to-edge home screen. [onConnect] receives a routable target, not a saved DNS-SD hint. */
 @Composable
-fun Library(onConnect: (Computer) -> Unit) {
+fun Library(onConnect: (Computer) -> Unit, closingIds: Set<String> = emptySet()) {
     val application = LocalContext.current.applicationContext as Application
     val factory = remember(application) {
         viewModelFactory { initializer { LibraryModel(application) } }
@@ -175,6 +175,7 @@ fun Library(onConnect: (Computer) -> Unit) {
                                     model, record, subtitle(record, now, current),
                                     visible = visible,
                                     online = current != null,
+                                    closing = record.computer.id in closingIds,
                                 )
                             }
                         }
@@ -187,6 +188,7 @@ fun Library(onConnect: (Computer) -> Unit) {
                             model, SavedComputer(service.computer, service.instance.name),
                             service.computer.address(), service = service,
                             visible = true, online = true,
+                            closing = service.computer.id in closingIds,
                         )
                     }
                 }
@@ -422,6 +424,7 @@ private fun ComputerCard(
     visible: Boolean = false,
     online: Boolean = false,
     service: Service? = null,
+    closing: Boolean = false,
 ) {
     val computer = record.computer
     val id = computer.id
@@ -430,9 +433,10 @@ private fun ComputerCard(
     val lines = if (LocalDensity.current.fontScale >= 1.3f) Int.MAX_VALUE else 2
     Box(
         Modifier.fillMaxWidth().testTag(if (service == null) "computer-$id" else "discovered-$id")
+            .alpha(if (closing) 0.72f else 1f)
             .combinedClickable(
                 role = Role.Button, onClickLabel = stringResource(R.string.lib_connect),
-                onClick = { model.connect(record, service) }, onLongClickLabel = action, onLongClick = { expanded = true },
+                onClick = { if (!closing) model.connect(record, service) }, onLongClickLabel = action, onLongClick = { expanded = true },
             ),
     ) {
         LuiginetteCard(Modifier.fillMaxWidth()) {
@@ -459,6 +463,28 @@ private fun ComputerCard(
                     )
                 } else {
                     DesktopPreviewArtwork(Modifier.fillMaxSize(), dimmed = !online && service != null)
+                }
+                if (closing) {
+                    Box(
+                        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White,
+                            )
+                            Text(
+                                stringResource(R.string.lib_closing),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                            )
+                        }
+                    }
                 }
                 Column(
                     Modifier.align(Alignment.TopStart).padding(10.dp),
@@ -510,7 +536,9 @@ private fun ComputerCard(
                         shadowElevation = 8.dp,
                         border = BorderStroke(0.75.dp, hairlineColor()),
                     ) {
-                        MenuAction(R.string.lib_connect, "connect-$id") { expanded = false; model.connect(record, service) }
+                        if (!closing) {
+                            MenuAction(R.string.lib_connect, "connect-$id") { expanded = false; model.connect(record, service) }
+                        }
                         if (service == null) {
                             MenuAction(R.string.lib_edit, "edit-$id") { expanded = false; model.edit(record) }
                             MenuAction(R.string.lib_delete, "delete-$id") { expanded = false; model.prompt = Prompt.Delete(record) }

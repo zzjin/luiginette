@@ -13,6 +13,7 @@ import android.view.Surface
 import net.zzjin.luiginette.media.MediaPicture
 import net.zzjin.luiginette.media.AudioOutput
 import net.zzjin.luiginette.display.CursorState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -140,9 +141,21 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
     private var sftpRunner: Job? = null
     var active by mutableStateOf<Attempt?>(null)
         private set
+    var closingComputerIds by mutableStateOf(emptySet<String>())
+        private set
+
+    fun isClosing(computerId: String): Boolean = computerId in closingComputerIds
+
+    private fun markClosing(computerId: String) {
+        closingComputerIds = closingComputerIds + computerId
+    }
+
+    private fun clearClosing(computerId: String) {
+        closingComputerIds = closingComputerIds - computerId
+    }
 
     fun connect(computer: Computer) {
-        if (active == null) start(computer, 0)
+        if (active == null && !isClosing(computer.id)) start(computer, 0)
     }
 
     private fun start(computer: Computer, retries: Int, standardOnly: Boolean = false) {
@@ -273,7 +286,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         super.onCleared()
     }
 
-    fun stop() {
+    fun stop(markClosing: Boolean = true) {
         val old = active ?: return
         old.captureThumbnail()
         active = null
@@ -284,17 +297,38 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         fileQueue.clearCompleted()
         val job = running ?: return
         running = null
+        val computerId = old.computer.id
+        val shouldMarkClosing = markClosing
+        val closingStartedAt = System.nanoTime()
+        if (shouldMarkClosing) markClosing(computerId)
         old.session.disconnect()
         old.tunnelSession?.let { ssh ->
             viewModelScope.launch(NonCancellable + Dispatchers.IO) { ssh.close() }
         }
         if (old.session.state.value.stage != Stage.LIVE) job.cancel()
         viewModelScope.launch {
-            if (withTimeoutOrNull(timing.closeMs) { job.join() } == null) job.cancel()
-            withContext(Dispatchers.Default) { old.image.clear() }
+            try {
+                if (!job.isCompleted) {
+                    if (withTimeoutOrNull(timing.closeMs) { job.join() } == null) job.cancel()
+                    // Wait for the cancelled job's finally (closeMedia/endDesktopLogin) to finish.
+                    withTimeoutOrNull(5_000) { job.join() }
+                }
+                withContext(Dispatchers.Default) { old.image.clear() }
+                if (shouldMarkClosing) {
+                    val remainingMs = 2_000L - (System.nanoTime() - closingStartedAt) / 1_000_000L
+                    if (remainingMs > 0) delay(remainingMs)
+                }
+            } finally {
+                if (shouldMarkClosing) clearClosing(computerId)
+            }
         }
     }
 
+    /**
+     * A live connection holder. Its Compose-observable state is backed by snapshot
+     * state/flows, so it is safe to treat as @Stable for recomposition.
+     */
+    @Stable
     inner class Attempt(val computer: Computer, private val standardOnly: Boolean = false) : SessionObserver, DesktopActions {
         val image = DesktopImage()
         val session = StandardSession(
@@ -705,7 +739,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         var sshFailure by mutableStateOf<String?>(null)
         fun retryWithoutTunnel() {
             if (active !== this || sshFailure == null || !computer.tunnelEnabled) return
-            stop()
+            stop(markClosing = false)
             // Don't carry a saved desktop password to an unverified direct route.
             connect(computer.copy(tunnelEnabled = false, passwordCipher = null))
         }
