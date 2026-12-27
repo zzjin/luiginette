@@ -70,6 +70,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -141,6 +143,7 @@ internal fun ControlStrip(
     pickFile: () -> Unit,
     onSftpUpload: (String) -> Unit = {},
     onFullScreen: (Boolean) -> Unit = {},
+    onChromeBounds: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -340,8 +343,12 @@ internal fun ControlStrip(
             enter = fadeIn(animationSpec = sessionTween()),
             exit = fadeOut(animationSpec = sessionTween()),
         ) {
-            if (vertical) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
-            else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+            DisposableEffect(Unit) {
+                onDispose { onChromeBounds(null) }
+            }
+            val chromeModifier = Modifier.onGloballyPositioned { onChromeBounds(it.boundsInRoot()) }
+            if (vertical) Column(chromeModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+            else Row(chromeModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
         }
     }
 }
@@ -352,7 +359,12 @@ internal fun DesktopInput.setZoom(mode: Zoom, animate: Boolean = mode == Zoom.Fi
 
 /** Non-full-screen session actions: quick disconnect and enter full screen, centered like Android chrome. */
 @Composable
-internal fun SessionToolbar(visible: Boolean, onClose: () -> Unit, onEnterFullScreen: () -> Unit) {
+internal fun SessionToolbar(
+    visible: Boolean,
+    onClose: () -> Unit,
+    onEnterFullScreen: () -> Unit,
+    onChromeBounds: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
+) {
     Box(
         Modifier.fillMaxSize().windowInsetsPadding(sessionTopBarInsets())
             .padding(top = SessionToolbarVerticalPadding),
@@ -363,8 +375,12 @@ internal fun SessionToolbar(visible: Boolean, onClose: () -> Unit, onEnterFullSc
             enter = slideInVertically(animationSpec = sessionTween()) { -it } + fadeIn(animationSpec = sessionTween()),
             exit = slideOutVertically(animationSpec = sessionTween()) { -it } + fadeOut(animationSpec = sessionTween()),
         ) {
+            DisposableEffect(Unit) {
+                onDispose { onChromeBounds(null) }
+            }
             Surface(
-                Modifier.testTag("session-toolbar"),
+                Modifier.testTag("session-toolbar")
+                    .onGloballyPositioned { onChromeBounds(it.boundsInRoot()) },
                 shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
                 shadowElevation = 6.dp,
             ) {

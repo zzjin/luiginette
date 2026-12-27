@@ -29,11 +29,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -63,7 +66,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -80,6 +85,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -96,7 +102,7 @@ import net.zzjin.luiginette.LuiginetteSessionTheme
 import net.zzjin.luiginette.PrimaryCapsule
 import net.zzjin.luiginette.QuietCapsule
 import net.zzjin.luiginette.R
-import net.zzjin.luiginette.desktopBarInsets
+
 import net.zzjin.luiginette.interaction.Layout
 import net.zzjin.luiginette.interaction.Point
 import net.zzjin.luiginette.interaction.Viewport
@@ -219,6 +225,14 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
     }
     key(image, actions) {
         val input = remember { DesktopInput(actions, image.viewport) }
+        val controlStripChrome = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+        val sessionToolbarChrome = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+        val displayOriginInRoot = remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+        input.isPointerOverChrome = { point ->
+            val origin = displayOriginInRoot.value
+            val p = androidx.compose.ui.geometry.Offset(point.x + origin.x, point.y + origin.y)
+            controlStripChrome.value?.contains(p) == true || sessionToolbarChrome.value?.contains(p) == true
+        }
         val interactionEpoch = remember { mutableIntStateOf(0) }
         val lastInteractionMs = remember { longArrayOf(0L) }
         val noteInteraction: () -> Unit = {
@@ -307,11 +321,18 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                     Box(Modifier.weight(1f).fillMaxSize().onSizeChanged { available = it }) {
                         val density = LocalDensity.current
                         val direction = LocalLayoutDirection.current
-                        val barInsets = desktopBarInsets(controls.fullScreen)
-                        val safeLeft = barInsets.getLeft(density, direction)
-                        val safeTop = barInsets.getTop(density)
-                        val safeRight = barInsets.getRight(density, direction)
-                        val safeBottom = barInsets.getBottom(density)
+                        val rawBarInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                        val rawLeft = with(density) { rawBarInsets.getLeft(density, direction).toDp() }
+                        val rawTop = with(density) { rawBarInsets.getTop(density).toDp() }
+                        val rawRight = with(density) { rawBarInsets.getRight(density, direction).toDp() }
+                        val rawBottom = with(density) { rawBarInsets.getBottom(density).toDp() }
+                        // Enter fullscreen: animate content to edge-to-edge. Exit fullscreen: follow
+                        // system-bar insets as they animate back in (matches existing exit behavior).
+                        val insetSpec = if (controls.fullScreen) sessionTween<Dp>() else androidx.compose.animation.core.snap()
+                        val safeLeft = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawLeft, insetSpec, label = "fs-left").value.roundToPx() }
+                        val safeTop = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawTop, insetSpec, label = "fs-top").value.roundToPx() }
+                        val safeRight = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawRight, insetSpec, label = "fs-right").value.roundToPx() }
+                        val safeBottom = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawBottom, insetSpec, label = "fs-bottom").value.roundToPx() }
                         val area = desktopBounds(available.width, available.height, safeLeft, safeTop, safeRight, safeBottom)
                         val frameSize = if (media)
                             IntSize(options.mediaWidth, options.mediaHeight) else size
@@ -364,7 +385,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                             } else {
                                 DisplaySurface(image, input.renderFrame, Modifier.fillMaxSize())
                             }
-                            RemoteDisplay(name, image, input, layout, controls, enabled, options.canTouch, main, second)
+                            RemoteDisplay(name, image, input, layout, controls, enabled, options.canTouch, main, second) { displayOriginInRoot.value = it }
                             if (enabled && input.composingText.isNotEmpty()) {
                                 ComposingPreEditOverlay(input.composingText, input.cursor?.point, available)
                             }
@@ -436,6 +457,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 pickFile = { picker.launch(arrayOf("*/*")) },
                                 onSftpUpload = uploadSftp,
                                 onFullScreen = updateFullScreen,
+                                onChromeBounds = { controlStripChrome.value = it },
                             )
                         }
                     }
@@ -484,6 +506,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                         visible = !controls.fullScreen,
                         onClose = { controls.panel = Panel.Disconnect },
                         onEnterFullScreen = { updateFullScreen(true) },
+                        onChromeBounds = { sessionToolbarChrome.value = it },
                     )
                 }
                 if (active) SessionDialogs(name, controls, actions)
@@ -588,6 +611,7 @@ private fun ComposingPreEditOverlay(text: String, cursorPoint: Point?, bounds: I
 private fun RemoteDisplay(
     name: String, image: DesktopImage, input: DesktopInput, layout: Layout?, controls: Controls, enabled: Boolean,
     canTouch: Boolean, main: DisplayArea?, second: DisplayArea?,
+    onRootPosition: (androidx.compose.ui.geometry.Offset) -> Unit = {},
 ) {
     LaunchedEffect(image, input) { image.remoteCursor.collect { input.remoteCursor(it) } }
     val label = stringResource(R.string.desk_display, name)
@@ -596,7 +620,9 @@ private fun RemoteDisplay(
     val interactive = enabled && controls.panel == Panel.None
     AndroidView(
         factory = { InputView(it, input) },
-        modifier = Modifier.fillMaxSize().testTag("remote-display").semantics {
+        modifier = Modifier.fillMaxSize().testTag("remote-display")
+            .onGloballyPositioned { onRootPosition(it.positionInRoot()) }
+            .semantics {
             contentDescription = label
             if (interactive) customActions = listOf(false to click, true to rightClick).map { (right, title) ->
                 CustomAccessibilityAction(title) {
