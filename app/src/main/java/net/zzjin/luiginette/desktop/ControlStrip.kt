@@ -329,8 +329,15 @@ internal fun ControlStrip(
                 }
             }
         }
-        if (vertical) Column(Modifier.align(Alignment.BottomEnd), verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
-        else Row(Modifier.align(Alignment.BottomEnd), horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+        AnimatedVisibility(
+            visible = ui.stripVisible,
+            modifier = Modifier.align(Alignment.BottomEnd),
+            enter = fadeIn(animationSpec = sessionTween()),
+            exit = fadeOut(animationSpec = sessionTween()),
+        ) {
+            if (vertical) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+            else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+        }
     }
 }
 

@@ -46,8 +46,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -63,6 +65,8 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -129,6 +133,8 @@ internal class Controls(
     var touchChosen by mutableStateOf(false)
     /** Restored from the reference's persisted full-screen choice; first sessions are not full screen. */
     var fullScreen by mutableStateOf(initialFullScreen)
+    /** Transient visibility for the floating control strip; auto-hidden after inactivity. */
+    var stripVisible by mutableStateOf(true)
 
     companion object {
         // Never restore a pending confirmation, an IME composition or an input event.
@@ -214,6 +220,18 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
     }
     key(image, actions) {
         val input = remember { DesktopInput(actions, image.viewport) }
+        val interactionEpoch = remember { mutableIntStateOf(0) }
+        val lastInteractionMs = remember { longArrayOf(0L) }
+        val noteInteraction: () -> Unit = {
+            val now = android.os.SystemClock.uptimeMillis()
+            val hidden = !controls.stripVisible
+            if (hidden) controls.stripVisible = true
+            if (hidden || now - lastInteractionMs[0] > 800L) {
+                lastInteractionMs[0] = now
+                interactionEpoch.intValue++
+            }
+        }
+        val latestNoteInteraction = rememberUpdatedState(noteInteraction)
         val updateFullScreen: (Boolean) -> Unit = { fullScreen ->
             if (controls.fullScreen != fullScreen) {
                 // Leaving full screen changes the local safe area; return to the standard centered
@@ -251,6 +269,18 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                 hadIme = controls.keyboard && imeVisible
             }
         }
+        LaunchedEffect(interactionEpoch.intValue, controls.panel, enabled) {
+            if (!enabled) {
+                controls.stripVisible = true
+                return@LaunchedEffect
+            }
+            if (controls.panel != Panel.None) {
+                controls.stripVisible = true
+                return@LaunchedEffect
+            }
+            delay(3000)
+            controls.stripVisible = false
+        }
         BackHandler {
             if (controls.panel == Panel.None && !controls.keyboard && controls.fullScreen) {
                 updateFullScreen(false)
@@ -259,7 +289,23 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         SessionBars(controls.fullScreen)
         LuiginetteSessionTheme {
             var windowSize by remember { mutableStateOf(IntSize.Zero) }
-            Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { windowSize = it }) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black).onSizeChanged { windowSize = it }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val isScroll = event.type == androidx.compose.ui.input.pointer.PointerEventType.Scroll
+                                val mouseMoveOnly = !isScroll && event.changes.isNotEmpty() && event.changes.all {
+                                    it.type == androidx.compose.ui.input.pointer.PointerType.Mouse &&
+                                        !(!it.previousPressed && it.pressed) &&
+                                        !(it.previousPressed && !it.pressed)
+                                }
+                                if (!mouseMoveOnly) latestNoteInteraction.value()
+                            }
+                        }
+                    },
+            ) {
                 Column(Modifier.fillMaxSize().imePadding()) {
                     var available by remember { mutableStateOf(IntSize.Zero) }
                     Box(Modifier.weight(1f).fillMaxSize().onSizeChanged { available = it }) {
