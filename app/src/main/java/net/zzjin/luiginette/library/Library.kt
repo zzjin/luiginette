@@ -254,7 +254,6 @@ private fun Toolbar(model: LibraryModel, savedCount: Int, nearbyCount: Int) {
                         model.prompt = Prompt.Access(null)
                     }
                 }
-                MenuAction(R.string.lib_refresh, "library-refresh") { expanded = false; model.browse() }
                 MenuAction(R.string.ssh_keys_title, "library-ssh-keys") { expanded = false; model.prompt = Prompt.SshManage }
                 MenuAction(R.string.settings_title, "library-settings") { expanded = false; model.prompt = Prompt.Settings }
                 MenuAction(R.string.lib_help, "library-help") { expanded = false; model.prompt = Prompt.Help }
