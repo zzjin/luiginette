@@ -58,7 +58,6 @@ interface DesktopActions {
         position: net.zzjin.luiginette.FloatingKeyboardPosition,
     ) {}
     fun setFullScreen(fullScreen: Boolean) {}
-    fun setControlsCollapsed(collapsed: Boolean) {}
     fun audioEnabled(): Boolean = true
     fun isAudioMuted(): Boolean = false
     /** Files being dragged on the Mac right now, or null. */

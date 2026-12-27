@@ -621,12 +621,6 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             preferences = updated
             updated.save(app)
         }
-        override fun setControlsCollapsed(collapsed: Boolean) {
-            if (preferences.controlsCollapsed == collapsed) return
-            val updated = preferences.copy(controlsCollapsed = collapsed)
-            preferences = updated
-            updated.save(app)
-        }
         override fun setKeyboardTab(tab: KeyboardTab) {
             if (preferences.keyboardTab == tab) return
             val updated = preferences.copy(keyboardTab = tab)
