@@ -104,8 +104,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             LuiginetteTheme {
                 val attempt = model.active
-                if (attempt == null) Library(model::connect)
-                else key(attempt) { Connection(model, attempt) }
+                if (attempt == null) {
+                    Library(
+                        onConnect = { if (!model.isClosing(it.id)) model.connect(it) },
+                        closingIds = model.closingComputerIds,
+                    )
+                } else {
+                    key(attempt) { Connection(model, attempt) }
+                }
                 LastCrashDialog()
             }
         }
@@ -315,7 +321,7 @@ private fun ConnectionFailure(
             Failure.CONNECTION_LOST_AFTER_STALL,
         ) && (computer.network == null || failure == Failure.AUTHENTICATION)) {
         PrimaryCapsule(
-            onClick = { model.stop(); model.connect(computer) },
+            onClick = { model.stop(markClosing = false); model.connect(computer) },
             modifier = Modifier.fillMaxWidth().testTag("retry-connection"),
         ) { Text(stringResource(R.string.retry), style = MaterialTheme.typography.labelLarge) }
     }
