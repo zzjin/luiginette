@@ -129,10 +129,9 @@ internal fun curtainUnavailableString(reason: net.zzjin.luiginette.session.Curta
 internal class Controls(
     initialFullScreen: Boolean = false,
     initialKeyboardTab: KeyboardTab = KeyboardTab.SYSTEM,
-    initialCollapsed: Boolean = false,
 ) {
     var panel by mutableStateOf(Panel.None)
-    var collapsed by mutableStateOf(initialCollapsed)
+    var collapsed by mutableStateOf(true)
     var keyboard by mutableStateOf(false)
     var keyboardTab by mutableStateOf(initialKeyboardTab)
     var relative by mutableStateOf(false)
@@ -147,15 +146,14 @@ internal class Controls(
         // Never restore a pending confirmation, an IME composition or an input event.
         val saver = listSaver<Controls, Int>(
             save = { listOf(
-                if (it.collapsed) 1 else 0,
                 if (it.relative) 1 else 0,
                 if (it.fullScreen) 1 else 0,
                 it.keyboardTab.ordinal,
             ) },
             restore = { values ->
-                val tab = KeyboardTab.entries[values.getOrElse(3) { 0 }.coerceIn(0, KeyboardTab.entries.lastIndex)]
-                Controls(values.getOrElse(2) { 0 } != 0, tab, values.getOrElse(0) { 0 } != 0).apply {
-                    relative = values.getOrElse(1) { 0 } != 0
+                val tab = KeyboardTab.entries[values.getOrElse(2) { 0 }.coerceIn(0, KeyboardTab.entries.lastIndex)]
+                Controls(values.getOrElse(1) { 0 } != 0, tab).apply {
+                    relative = values.getOrElse(0) { 0 } != 0
                 }
             },
         )
@@ -204,7 +202,7 @@ internal fun desktopBounds(
 @Composable
 fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Boolean, actions: DesktopActions) {
     val controls = rememberSaveable(image, saver = Controls.saver) {
-        Controls(actions.preferences.fullScreen, actions.preferences.keyboardTab, actions.preferences.controlsCollapsed)
+        Controls(actions.preferences.fullScreen, actions.preferences.keyboardTab)
     }
     var sftpUploadDir by remember { mutableStateOf<String?>(null) }
     // The system picker pauses the activity, temporarily removing the whole control strip.
@@ -282,11 +280,9 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                 hadIme = controls.keyboard && imeVisible
             }
         }
-        LaunchedEffect(interactionEpoch.intValue, controls.panel, controls.collapsed, enabled) {
-            if (!enabled || !controls.collapsed || controls.panel != Panel.None) {
-                controls.stripVisible = true
-                return@LaunchedEffect
-            }
+        LaunchedEffect(interactionEpoch.intValue, controls.panel, controls.collapsed) {
+            controls.stripVisible = true
+            if (!controls.collapsed || controls.panel != Panel.None) return@LaunchedEffect
             // Match Swift: only the collapsed control-strip handle auto-fades after inactivity.
             delay(4000)
             controls.stripVisible = false

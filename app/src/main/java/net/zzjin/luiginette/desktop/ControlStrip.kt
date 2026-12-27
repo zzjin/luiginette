@@ -322,10 +322,8 @@ internal fun ControlStrip(
                     if (ui.collapsed) "expand-controls" else "collapse-controls",
                     if (ui.collapsed) R.string.desk_expand else R.string.desk_collapse,
                     onClick = {
-                        val collapsed = !ui.collapsed
-                        ui.collapsed = collapsed
+                        ui.collapsed = !ui.collapsed
                         ui.stripVisible = true
-                        actions.setControlsCollapsed(collapsed)
                     },
                 ) {
                     Icon(when {
