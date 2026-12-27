@@ -28,6 +28,7 @@ data class SessionPreferences(
     val relativeByDefault: Boolean = false,
     val audioMutedByDefault: Boolean = false,
     val fullScreen: Boolean = false,
+    val controlsCollapsed: Boolean = false,
     val keyboardTab: KeyboardTab = KeyboardTab.SYSTEM,
     val macKeyboardPosition: FloatingKeyboardPosition = FloatingKeyboardPosition(),
     val shortcutsPosition: FloatingKeyboardPosition = FloatingKeyboardPosition(),
@@ -45,6 +46,7 @@ data class SessionPreferences(
             .putBoolean(KEY_RELATIVE, relativeByDefault)
             .putBoolean(KEY_MUTED, audioMutedByDefault)
             .putBoolean(KEY_FULL_SCREEN, fullScreen)
+            .putBoolean(KEY_CONTROLS_COLLAPSED, controlsCollapsed)
             .putString(KEY_KEYBOARD_TAB, keyboardTab.name)
             .putFloat(KEY_MAC_KB_X, macKeyboardPosition.x)
             .putFloat(KEY_MAC_KB_Y, macKeyboardPosition.y)
@@ -60,6 +62,7 @@ data class SessionPreferences(
         private const val KEY_RELATIVE = "input.relativeByDefault"
         private const val KEY_MUTED = "audio.muted"
         private const val KEY_FULL_SCREEN = "session.fullScreen"
+        private const val KEY_CONTROLS_COLLAPSED = "session.controlsCollapsed"
         private const val KEY_KEYBOARD_TAB = "keyboard.tab"
         private const val KEY_MAC_KB_X = "keyboard.mac.x"
         private const val KEY_MAC_KB_Y = "keyboard.mac.y"
@@ -74,6 +77,7 @@ data class SessionPreferences(
                 relativeByDefault = prefs.getBoolean(KEY_RELATIVE, false),
                 audioMutedByDefault = prefs.getBoolean(KEY_MUTED, false),
                 fullScreen = prefs.getBoolean(KEY_FULL_SCREEN, false),
+                controlsCollapsed = prefs.getBoolean(KEY_CONTROLS_COLLAPSED, false),
                 keyboardTab = runCatching {
                     KeyboardTab.valueOf(prefs.getString(KEY_KEYBOARD_TAB, KeyboardTab.SYSTEM.name)!!)
                 }.getOrDefault(KeyboardTab.SYSTEM),

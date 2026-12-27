@@ -123,9 +123,10 @@ internal fun curtainUnavailableString(reason: net.zzjin.luiginette.session.Curta
 internal class Controls(
     initialFullScreen: Boolean = false,
     initialKeyboardTab: KeyboardTab = KeyboardTab.SYSTEM,
+    initialCollapsed: Boolean = false,
 ) {
     var panel by mutableStateOf(Panel.None)
-    var collapsed by mutableStateOf(false)
+    var collapsed by mutableStateOf(initialCollapsed)
     var keyboard by mutableStateOf(false)
     var keyboardTab by mutableStateOf(initialKeyboardTab)
     var relative by mutableStateOf(false)
@@ -133,7 +134,7 @@ internal class Controls(
     var touchChosen by mutableStateOf(false)
     /** Restored from the reference's persisted full-screen choice; first sessions are not full screen. */
     var fullScreen by mutableStateOf(initialFullScreen)
-    /** Transient visibility for the floating control strip; auto-hidden after inactivity. */
+    /** Transient visibility for the floating control strip handle; auto-hidden after inactivity when collapsed. */
     var stripVisible by mutableStateOf(true)
 
     companion object {
@@ -147,10 +148,8 @@ internal class Controls(
             ) },
             restore = { values ->
                 val tab = KeyboardTab.entries[values.getOrElse(3) { 0 }.coerceIn(0, KeyboardTab.entries.lastIndex)]
-                Controls(values.getOrElse(2) { 0 } != 0, tab).apply {
-                    collapsed = values.getOrElse(0) { 0 } != 0
+                Controls(values.getOrElse(2) { 0 } != 0, tab, values.getOrElse(0) { 0 } != 0).apply {
                     relative = values.getOrElse(1) { 0 } != 0
-                    fullScreen = values.getOrElse(2) { 0 } != 0
                 }
             },
         )
@@ -199,7 +198,7 @@ internal fun desktopBounds(
 @Composable
 fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Boolean, actions: DesktopActions) {
     val controls = rememberSaveable(image, saver = Controls.saver) {
-        Controls(actions.preferences.fullScreen, actions.preferences.keyboardTab)
+        Controls(actions.preferences.fullScreen, actions.preferences.keyboardTab, actions.preferences.controlsCollapsed)
     }
     var sftpUploadDir by remember { mutableStateOf<String?>(null) }
     // The system picker pauses the activity, temporarily removing the whole control strip.
@@ -269,16 +268,13 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                 hadIme = controls.keyboard && imeVisible
             }
         }
-        LaunchedEffect(interactionEpoch.intValue, controls.panel, enabled) {
-            if (!enabled) {
+        LaunchedEffect(interactionEpoch.intValue, controls.panel, controls.collapsed, enabled) {
+            if (!enabled || !controls.collapsed || controls.panel != Panel.None) {
                 controls.stripVisible = true
                 return@LaunchedEffect
             }
-            if (controls.panel != Panel.None) {
-                controls.stripVisible = true
-                return@LaunchedEffect
-            }
-            delay(3000)
+            // Match Swift: only the collapsed control-strip handle auto-fades after inactivity.
+            delay(4000)
             controls.stripVisible = false
         }
         BackHandler {

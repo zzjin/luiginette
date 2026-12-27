@@ -318,7 +318,12 @@ internal fun ControlStrip(
                 Tool(
                     if (ui.collapsed) "expand-controls" else "collapse-controls",
                     if (ui.collapsed) R.string.desk_expand else R.string.desk_collapse,
-                    onClick = { ui.collapsed = !ui.collapsed },
+                    onClick = {
+                        val collapsed = !ui.collapsed
+                        ui.collapsed = collapsed
+                        ui.stripVisible = true
+                        actions.setControlsCollapsed(collapsed)
+                    },
                 ) {
                     Icon(when {
                         vertical && ui.collapsed -> Icons.Default.KeyboardArrowUp
