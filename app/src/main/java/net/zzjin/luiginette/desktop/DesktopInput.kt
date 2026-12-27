@@ -219,6 +219,8 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         private set
     /** When set, the next touch-down is offered here first (file-drag drop positioning). */
     var dragTap: ((Point) -> Boolean)? = null
+    /** Compose UI chrome overlay regions (view-local coords) where the system pointer must stay visible. */
+    var isPointerOverChrome: (Point) -> Boolean = { false }
     var naturalScrolling = actions.preferences.naturalScrolling
     var pointerSpeed = actions.preferences.pointerSpeed
     private var zoomAnimator: ValueAnimator? = null
@@ -651,11 +653,11 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
         // Hide the OS pointer over the active remote picture so it does not double-draw over the
         // Mac's cursor, while keeping it visible over letterbox bars and Android UI chrome.
-        if (input.writable && isHardwarePointerEvent(event) &&
-            pointerIndex in 0 until event.pointerCount &&
-            input.containsDesktop(Point(event.getX(pointerIndex), event.getY(pointerIndex)))
-        ) {
-            return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+        if (input.writable && isHardwarePointerEvent(event) && pointerIndex in 0 until event.pointerCount) {
+            val point = Point(event.getX(pointerIndex), event.getY(pointerIndex))
+            if (!input.isPointerOverChrome(point) && input.containsDesktop(point)) {
+                return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+            }
         }
         return super.onResolvePointerIcon(event, pointerIndex)
     }
