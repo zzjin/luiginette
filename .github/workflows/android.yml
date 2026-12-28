@@ -210,7 +210,10 @@ jobs:
         if: always() && steps.signing.outputs.keystore_path != ''
         run: rm -f "${{ steps.signing.outputs.keystore_path }}"
 
+      # Package artifacts are only published from main pushes and manual dispatches so PR and
+      # feature-branch runs do not upload ~50 MB per run; they still build and verify packages.
       - name: Upload debug APK
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: Luiginette-debug-apk
@@ -219,6 +222,7 @@ jobs:
           compression-level: 0
 
       - name: Upload release APK
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: Luiginette-release-apk
@@ -227,6 +231,7 @@ jobs:
           compression-level: 0
 
       - name: Upload release AAB
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: Luiginette-release-aab
@@ -235,6 +240,7 @@ jobs:
           compression-level: 0
 
       - name: Upload R8 mapping
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: Luiginette-release-mapping
