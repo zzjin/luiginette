@@ -18,6 +18,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -108,6 +109,20 @@ class LibraryTest {
         waitUntilGone("session-details")
     }
 
+    /** Sessions start with the control strip collapsed; reveal its handle if faded, then open it. */
+    private fun expandControls() {
+        app.waitForIdle()
+        if (app.onAllNodes(hasTestTag("expand-controls")).fetchSemanticsNodes().isEmpty()) {
+            app.onRoot().performTouchInput {
+                down(Offset(10f, 10f))
+                up()
+            }
+        }
+        waitFor("expand-controls")
+        app.onNodeWithTag("expand-controls").performClick()
+        waitFor("control-strip")
+    }
+
     @Config(sdk = [36, 37])
     @Test fun aSavedComputerCanOpenAndCloseAnEncryptedSession() {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
@@ -136,6 +151,7 @@ class LibraryTest {
             waitFor("session-ask")
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
+            expandControls()
             // Files live inside the More sheet instead of occupying a dedicated control-strip button.
             app.onAllNodesWithTag("files-menu").assertCountEquals(0)
             waitForEnabled("more-menu")
@@ -264,6 +280,7 @@ class LibraryTest {
             waitFor("session-ask")
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
+            expandControls()
             // A new session follows the reference default and does not start full screen.
             waitForFullScreen(false)
             waitFor("session-toolbar")
@@ -345,6 +362,7 @@ class LibraryTest {
             waitFor("session-ask")
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
+            expandControls()
             waitForFullScreen(false)
             app.onNodeWithTag("enter-full-screen").performClick()
             waitForFullScreen(true)
@@ -400,6 +418,7 @@ class LibraryTest {
             waitFor("session-ask")
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
+            expandControls()
             waitForFullScreen(false)
             app.onNodeWithTag("enter-full-screen").performClick()
             waitForFullScreen(true)
@@ -531,6 +550,7 @@ class LibraryTest {
             waitFor("session-ask")
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
+            expandControls()
 
             // Zoom controls no longer live in More; Fit stays visible on the strip and is disabled while at Fit.
             app.onNodeWithTag("scale-to-fit").assertIsDisplayed().assertIsNotEnabled()
@@ -596,6 +616,7 @@ class LibraryTest {
             waitFor("session-ask")
             app.onNodeWithTag("session-ask").performClick()
             waitFor("remote-display")
+            expandControls()
             waitForEnabled("input-panel")
 
             val fullHeight = app.onNodeWithTag("remote-display").fetchSemanticsNode().boundsInRoot.height
@@ -687,6 +708,12 @@ class LibraryTest {
             waitForText("Remember full screen")
 
             fun connect() {
+                val model = ViewModelProvider(app.activity)[ConnectionModel::class.java]
+                app.waitUntil(10_000) {
+                    // The saved card stays non-clickable for a short closing window after disconnect.
+                    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250))
+                    model.closingComputerIds.isEmpty()
+                }
                 app.onNodeWithText("Remember full screen").performClick()
                 waitFor("login-account")
                 app.onNodeWithTag("login-account").performTextInput("dev")
@@ -695,6 +722,7 @@ class LibraryTest {
                 waitFor("session-ask")
                 app.onNodeWithTag("session-ask").performClick()
                 waitFor("remote-display")
+                expandControls()
             }
 
             connect()
@@ -791,6 +819,7 @@ class LibraryTest {
             }
             waitFor("high-performance-surface")
             app.onAllNodesWithTag("starting-high-performance").assertCountEquals(0)
+            expandControls()
             app.onNodeWithTag("more-menu").performClick()
             app.onAllNodesWithTag("toggle-high-performance").assertCountEquals(0)
             app.onAllNodesWithTag("more-display").assertCountEquals(0)

@@ -293,6 +293,9 @@ class ControlStripDisplayModeTest {
             // High Performance active on a dual-monitor Mac: there is no in-session mode
             // switch, the removed display page is gone, and standard-only physical display
             // chips stay hidden on the root page.
+            app.waitForIdle()
+            waitFor("expand-controls")
+            app.onNodeWithTag("expand-controls").performClick()
             app.onNodeWithTag("more-menu").performClick()
             app.onAllNodesWithTag("toggle-high-performance").assertCountEquals(0)
             app.onAllNodesWithTag("more-display").assertCountEquals(0)
