@@ -988,30 +988,40 @@ class StandardSession(
         bandwidthProfile: Int = 7,
         dynamic: Boolean = true,
         explicitRequests: List<MediaNegotiation.DisplayRequest>? = null,
+        opening: Boolean = false,
     ): Boolean {
         val initial = state.value.stage == Stage.PREPARING || state.value.stage == Stage.STARTING_MEDIA
         if ((state.value.stage != Stage.LIVE && !initial) || stopping || highPerformance != null) return false
         if (!awaitingInitialHighPerformance && initial) return false
         if (!state.value.canHighPerformance) return false
         val maxLegs = state.value.maxVirtualDisplays.coerceIn(1, MediaNegotiation.MAX_DISPLAY_COUNT)
-        val requests = if (!explicitRequests.isNullOrEmpty()) {
-            explicitRequests.take(maxLegs).map { req ->
+        val requests = when {
+            // The opening mode every Mac makes: fixed 1920 × 1080 pt @2x (3840 × 2160 px), SDR,
+            // independent of the constrained profile's 16-point alignment.
+            opening -> List(legs.coerceIn(1, maxLegs)) {
+                MediaNegotiation.DisplayRequest(1920, 1080, scale = 2)
+            }
+            !explicitRequests.isNullOrEmpty() -> explicitRequests.take(maxLegs).map { req ->
                 MediaNegotiation.fitRequest(req.copy(hdr = req.hdr && codec == MediaVideoCodec.HEVC), bandwidthProfile)
             }
-        } else {
-            val legCount = legs.coerceIn(1, maxLegs)
-            if (windowWidth <= 0 || windowHeight <= 0 || scale !in 1..2) return false
-            val wanted = MediaNegotiation.fitRequest(
-                MediaNegotiation.DisplayRequest(windowWidth, windowHeight, scale, hdr = hdr && codec == MediaVideoCodec.HEVC),
-                bandwidthProfile,
-            )
-            List(legCount) { wanted }
+            else -> {
+                val legCount = legs.coerceIn(1, maxLegs)
+                if (windowWidth <= 0 || windowHeight <= 0 || scale !in 1..2) return false
+                val wanted = MediaNegotiation.fitRequest(
+                    MediaNegotiation.DisplayRequest(windowWidth, windowHeight, scale, hdr = hdr && codec == MediaVideoCodec.HEVC),
+                    bandwidthProfile,
+                )
+                List(legCount) { wanted }
+            }
         }
         val legCount = requests.size
         hpLegs = legCount
         decodedLegs = 0
         hpTargetSizes = requests.map { it.width * it.scale to it.height * it.scale }
-        val configuration = MediaNegotiation.setDisplayConfiguration(requests, dynamic = dynamic)
+        val configuration = MediaNegotiation.setDisplayConfiguration(
+            requests,
+            dynamic = if (opening) false else dynamic,
+        )
         displayChangeHoldUntilNanos = System.nanoTime() + timing.displayChangeHoldMs * 1_000_000L
         sessionScope?.launch {
             delay(timing.displayChangeHoldMs)

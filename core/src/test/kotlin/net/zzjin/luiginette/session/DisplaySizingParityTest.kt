@@ -86,6 +86,62 @@ class DisplaySizingParityTest {
         }
     }
 
+    @Test fun constrainedOpeningFallbackSendsFixedOpeningMode() = runBlocking {
+        withTimeout(10_000) {
+            ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+                listener.soTimeout = 5_000
+                val session = StandardSession(observer(), timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0))
+                val checked = CompletableDeferred<Unit>()
+                coroutineScope {
+                    val peer = async(Dispatchers.IO) {
+                        listener.accept().use { socket ->
+                            socket.soTimeout = 5_000
+                            val mac = ScriptedMac(highPerformance = true)
+                            mac.handshake(socket)
+                            mac.sendFrame()
+                            val config = ByteBuffer.wrap(mac.nextMessage(0x1d))
+                            assertEquals(2, config.getShort(6).toInt() and 0xffff)
+                            // Opening displays are not dynamic.
+                            assertEquals(0, config.getInt(12 + 122))
+                            // Fixed opening mode: 3840 × 2160 px at 1920 × 1080 pt @2x.
+                            val mode = 12 + 0x9c
+                            assertEquals(3840, config.getInt(mode))
+                            assertEquals(2160, config.getInt(mode + 4))
+                            assertEquals(1920, config.getInt(mode + 8))
+                            assertEquals(1080, config.getInt(mode + 12))
+                            checked.complete(Unit)
+                            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+                        }
+                    }
+                    val client = async {
+                        session.run(Socket()) { InetSocketAddress(listener.inetAddress, listener.localPort) }
+                    }
+                    try {
+                        session.state.first { it.stage == Stage.LIVE }
+                        assertTrue(
+                            session.startHighPerformance(
+                                windowWidth = 800,
+                                windowHeight = 600,
+                                scale = 1,
+                                legs = 2,
+                                audio = false,
+                                bandwidthProfile = 5,
+                                // Opening displays stay fixed even when the caller allows dynamic changes.
+                                dynamic = true,
+                                opening = true,
+                            ),
+                        )
+                        checked.await()
+                        session.disconnect()
+                        peer.await()
+                    } finally {
+                        client.cancelAndJoin()
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun physicalDisplaysOrderMainFirstAndIgnoreSelectDisplayDuringHighPerformance() = runBlocking {
         withTimeout(10_000) {
             ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->

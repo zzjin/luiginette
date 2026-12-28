@@ -207,6 +207,7 @@ internal class HighPerformanceSession(
             bandwidthProfile = profile,
             dynamic = !useOpening,
             explicitRequests = explicit,
+            opening = useOpening,
         )
         if (!started) {
             close()
