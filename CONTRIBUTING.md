@@ -5,8 +5,7 @@
 ## 开发环境
 
 - JDK 21、Android SDK Platform `android-37.0`、Build-Tools `37.0.0` 和 Android Platform-Tools。
-- 可选：全局安装 Android CLI（`android`），使用其内置的 `apksim`/`droidsim` 在无模拟器环境下预览 APK 并调试交互，见 [README.md](README.md#本地预览与交互调试apksim)。
-- 构建与测试命令见 [README.md](README.md#从源码构建)。
+- 构建与测试命令见 [README.md](README.md#从源码构建)；自动化与真机验证范围见 [docs/validation.md](docs/validation.md)。
 
 ## 提交流程
 
