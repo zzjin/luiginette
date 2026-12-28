@@ -12,6 +12,7 @@ local.properties
 /.env
 /.env.*
 /.config/
+*.local.md
 /Artifacts/
 /artifacts/
 /reference/marionette/
