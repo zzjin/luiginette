@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -106,6 +107,20 @@ class SessionRedesignTest {
         waitUntilGone("session-details")
     }
 
+    /** Sessions start with the control strip collapsed; reveal its handle if faded, then open it. */
+    private fun expandControls() {
+        app.waitForIdle()
+        if (app.onAllNodes(hasTestTag("expand-controls")).fetchSemanticsNodes().isEmpty()) {
+            app.onRoot().performTouchInput {
+                down(Offset(10f, 10f))
+                up()
+            }
+        }
+        waitFor("expand-controls")
+        app.onNodeWithTag("expand-controls").performClick()
+        waitFor("control-strip")
+    }
+
     private fun withSession(
         mac: ScriptedMac,
         computer: Computer = Computer(),
@@ -139,6 +154,7 @@ class SessionRedesignTest {
             app.onNodeWithTag("login-password").performTextInput("test-only")
             app.onNodeWithTag("login-submit").performClick()
             waitFor("remote-display")
+            expandControls()
             try {
                 block(model, model.active ?: error("No active session"))
             } finally {
