@@ -8,12 +8,13 @@ import android.content.Context
 import android.database.sqlite.SQLiteOpenHelper
 import net.zzjin.luiginette.ssh.SshHostKey
 import net.zzjin.luiginette.ssh.SshKeys
+import java.util.Locale
 
 /** A stored SSH private key: only Keystore ciphertext of the PEM/OpenSSH text is kept. */
 data class StoredSshKey(
     val name: String,
     val publicBlob: ByteArray,
-    /** SSH key type name, e.g. "ssh-ed25519". Derived from the blob when absent (older rows). */
+    /** SSH key type name, e.g. "ssh-ed25519". */
     val algorithm: String = "",
     /** The comment stored with an imported key, when it had one. */
     val comment: String = "",
@@ -31,19 +32,14 @@ data class StoredSshKey(
 }
 
 /** SSH keys and known-hosts records, mirroring the reference's keychain/known-hosts stores. */
-internal class SshStore(context: Context) : SQLiteOpenHelper(context, "ssh.db", null, 2) {
+internal class SshStore(context: Context) : SQLiteOpenHelper(context, "ssh.db", null, DATABASE_VERSION) {
     override fun onCreate(db: android.database.sqlite.SQLiteDatabase) {
         db.execSQL("CREATE TABLE keys (name TEXT PRIMARY KEY NOT NULL, cipher TEXT NOT NULL, public_blob BLOB NOT NULL, algorithm TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '', encrypted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE hosts (endpoint TEXT PRIMARY KEY NOT NULL, algorithm TEXT NOT NULL, blob BLOB NOT NULL, fingerprint TEXT NOT NULL)")
     }
 
-    override fun onUpgrade(db: android.database.sqlite.SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            db.execSQL("ALTER TABLE keys ADD COLUMN algorithm TEXT NOT NULL DEFAULT ''")
-            db.execSQL("ALTER TABLE keys ADD COLUMN comment TEXT NOT NULL DEFAULT ''")
-            db.execSQL("ALTER TABLE keys ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0")
-        }
-    }
+    // Pre-release schema: the database stays at version 1 and has no migrations.
+    override fun onUpgrade(db: android.database.sqlite.SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
     fun keys(): List<StoredSshKey> = readableDatabase.rawQuery(
         "SELECT name, public_blob, algorithm, comment, encrypted FROM keys ORDER BY name", null,
@@ -146,7 +142,8 @@ internal class SshStore(context: Context) : SQLiteOpenHelper(context, "ssh.db", 
     }
 
     fun hostKey(endpoint: String): SshHostKey? = readableDatabase.rawQuery(
-        "SELECT algorithm, blob, fingerprint FROM hosts WHERE endpoint = ?", arrayOf(endpoint),
+        "SELECT algorithm, blob, fingerprint FROM hosts WHERE endpoint = ?",
+        arrayOf(normalizeEndpoint(endpoint)),
     ).use { cursor ->
         if (cursor.moveToFirst()) {
             SshHostKey(cursor.getString(0), cursor.getBlob(1), cursor.getString(2))
@@ -157,7 +154,7 @@ internal class SshStore(context: Context) : SQLiteOpenHelper(context, "ssh.db", 
 
     fun saveHostKey(endpoint: String, key: SshHostKey) {
         val values = ContentValues().apply {
-            put("endpoint", endpoint)
+            put("endpoint", normalizeEndpoint(endpoint))
             put("algorithm", key.algorithm)
             put("blob", key.blob)
             put("fingerprint", key.fingerprint)
@@ -176,6 +173,85 @@ internal class SshStore(context: Context) : SQLiteOpenHelper(context, "ssh.db", 
     }
 
     fun deleteHost(endpoint: String) {
-        writableDatabase.delete("hosts", "endpoint = ?", arrayOf(endpoint))
+        writableDatabase.delete("hosts", "endpoint = ?", arrayOf(normalizeEndpoint(endpoint)))
+    }
+
+    companion object {
+        private const val DATABASE_VERSION = 1
+        /**
+         * Canonical host:port key for `KnownHosts`: lower-case DNS host, trailing root dot
+         * stripped, IPv6 bracketed (including bare `host:port` values produced by string
+         * concatenation), and IPv6 zone IDs left case-sensitive.
+         */
+        internal fun normalizeEndpoint(endpoint: String): String {
+            val trimmed = endpoint.trim()
+            if (trimmed.isEmpty()) return ""
+            var host: String
+            var port: String? = null
+            if (trimmed.startsWith("[")) {
+                val close = trimmed.indexOf(']')
+                if (close > 1) {
+                    val inside = trimmed.substring(1, close)
+                    val rest = trimmed.substring(close + 1)
+                    if (rest.isEmpty()) {
+                        host = inside
+                    } else if (rest.startsWith(":") && rest.length > 1 && rest.substring(1).all { it.isDigit() }) {
+                        host = inside
+                        port = rest.substring(1).toIntOrNull()?.toString() ?: rest.substring(1)
+                    } else {
+                        host = trimmed
+                    }
+                } else {
+                    host = trimmed
+                }
+            } else {
+                val colons = trimmed.count { it == ':' }
+                if (colons == 1) {
+                    val index = trimmed.indexOf(':')
+                    val left = trimmed.substring(0, index)
+                    val right = trimmed.substring(index + 1)
+                    val number = right.toIntOrNull()
+                    if (left.isNotEmpty() && right.isNotEmpty() && right.all { it.isDigit() } && number != null) {
+                        host = left
+                        port = number.toString()
+                    } else {
+                        host = trimmed
+                    }
+                } else if (colons > 1) {
+                    val index = trimmed.lastIndexOf(':')
+                    val left = trimmed.substring(0, index)
+                    val right = trimmed.substring(index + 1)
+                    val number = right.toIntOrNull()
+                    if (left.isNotEmpty() && right.isNotEmpty() && right.all { it.isDigit() } &&
+                        number != null && number in 1..65535
+                    ) {
+                        host = left
+                        port = number.toString()
+                    } else {
+                        host = trimmed
+                    }
+                } else {
+                    host = trimmed
+                }
+            }
+            var normalizedHost = host.trim().trimEnd('.')
+            if (normalizedHost.length >= 2 && normalizedHost.startsWith("[") && normalizedHost.endsWith("]")) {
+                normalizedHost = normalizedHost.substring(1, normalizedHost.length - 1).trim().trimEnd('.')
+            }
+            if (normalizedHost.isEmpty()) return ""
+            val zone = normalizedHost.indexOf('%')
+            normalizedHost = if (zone >= 0) {
+                normalizedHost.substring(0, zone).lowercase(Locale.ROOT) + normalizedHost.substring(zone)
+            } else {
+                normalizedHost.lowercase(Locale.ROOT)
+            }
+            val ipv6 = normalizedHost.contains(':')
+            return when {
+                port == null && ipv6 -> "[$normalizedHost]"
+                port == null -> normalizedHost
+                ipv6 -> "[$normalizedHost]:$port"
+                else -> "$normalizedHost:$port"
+            }
+        }
     }
 }

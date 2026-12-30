@@ -54,17 +54,23 @@ class HevcVideoDecoder(
             if (!configuredCsd.contentEquals(csd)) {
                 val sps = parameters.first { nalType(it) == 33 }
                 val dimensions = HevcSps.dimensions(sps)
-                    ?: return VideoDecoderResult.Rejected(
-                        generationValue,
-                        VideoDecoderError.InvalidAccessUnit("Unreadable HEVC SPS"),
-                    )
+                    ?: return if (codec != null) {
+                        recover(VideoDecoderError.InvalidAccessUnit("Unreadable HEVC SPS"))
+                    } else {
+                        VideoDecoderResult.Rejected(
+                            generationValue,
+                            VideoDecoderError.InvalidAccessUnit("Unreadable HEVC SPS"),
+                        )
+                    }
                 if (dimensions.codedWidth !in 1..MAX_DIMENSION || dimensions.codedHeight !in 1..MAX_DIMENSION ||
                     dimensions.codedWidth.toLong() * dimensions.codedHeight > MAX_PIXELS
                 ) {
-                    return VideoDecoderResult.Rejected(
-                        generationValue,
-                        VideoDecoderError.PictureTooLarge(dimensions.width, dimensions.height),
-                    )
+                    val error = VideoDecoderError.PictureTooLarge(dimensions.width, dimensions.height)
+                    return if (codec != null) {
+                        recover(error)
+                    } else {
+                        VideoDecoderResult.Rejected(generationValue, error)
+                    }
                 }
                 if (!configure(csd, dimensions)) {
                     return recover(VideoDecoderError.CodecFailure("configure/start"))

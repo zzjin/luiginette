@@ -145,10 +145,13 @@ object MediaNegotiation {
         hdr: Boolean = false,
         legs: Int = 1,
         bandwidthProfile: Int = BANDWIDTH_PROFILE,
+        sessionId: UUID = UUID.randomUUID(),
     ): ByteArray {
         require(legs in 1..MAX_DISPLAY_COUNT)
         val mode = fit(DisplayRequest(width, height, scale, hdr, bandwidthProfile))
-        return offerPixels(List(legs) { mode.pixelWidth to mode.pixelHeight }, codec, hdr, bandwidthProfile)
+        return offerPixels(
+            List(legs) { mode.pixelWidth to mode.pixelHeight }, codec, hdr, bandwidthProfile, sessionId,
+        )
     }
 
     /**
@@ -161,13 +164,16 @@ object MediaNegotiation {
         codec: MediaVideoCodec = MediaVideoCodec.H264,
         hdr: Boolean = false,
         bandwidthProfile: Int = BANDWIDTH_PROFILE,
-    ): ByteArray = offerPixels(pixelSizes, codec, List(pixelSizes.size) { hdr }, bandwidthProfile)
+        sessionId: UUID = UUID.randomUUID(),
+    ): ByteArray = offerPixels(pixelSizes, codec, List(pixelSizes.size) { hdr }, bandwidthProfile, sessionId)
 
-    internal fun offerPixels(
+    /** Builds an offer with HDR chosen independently for each display leg. */
+    fun offerPixels(
         pixelSizes: List<Pair<Int, Int>>,
         codec: MediaVideoCodec,
         hdrByLeg: List<Boolean>,
-        bandwidthProfile: Int,
+        bandwidthProfile: Int = BANDWIDTH_PROFILE,
+        sessionId: UUID = UUID.randomUUID(),
     ): ByteArray {
         val legs = pixelSizes.size
         require(hdrByLeg.size == legs)
@@ -184,7 +190,7 @@ object MediaNegotiation {
             )
         }
         val parsedShape = MediaOffer(
-            sessionId = UUID.randomUUID(),
+            sessionId = sessionId,
             flags = if (legs > 1) FLAGS or 0x2 else FLAGS,
             audioSsrc = randomSsrc(),
             audioKeys = MediaLegKeys(randomKey(), randomKey()),
@@ -496,7 +502,13 @@ object MediaNegotiation {
     private val VIDEO_FIELD_ENTRIES = AUDIO_FIELD_ENTRIES
 
     private fun randomKey(): MediaKey = ByteArray(MediaKey.LENGTH).also(random::nextBytes).let(::MediaKey)
-    private fun randomSsrc(): Long = random.nextInt().toLong() and 0xffff_ffffL
+
+    private fun randomSsrc(): Long {
+        while (true) {
+            val ssrc = random.nextInt().toLong() and 0xffff_ffffL
+            if (ssrc != 0L) return ssrc
+        }
+    }
 
     private fun fit(request: DisplayRequest): DisplayMode {
         var scale = if (request.scale >= 2) 2 else 1

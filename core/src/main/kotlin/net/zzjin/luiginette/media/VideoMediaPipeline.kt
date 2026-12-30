@@ -6,6 +6,7 @@ package net.zzjin.luiginette.media
 
 import java.io.IOException
 import java.lang.ref.WeakReference
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.nio.ByteBuffer
 
@@ -17,15 +18,17 @@ class VideoMediaPipeline(
     private val onPicture: (MediaPicture) -> Unit,
     private val onLoss: () -> Unit = {},
     private val onStatistics: (MediaStatistics) -> Unit = {},
+    private val socketBinder: ((DatagramSocket) -> Unit)? = null,
 ) : AutoCloseable {
     private val lifecycle = Any()
     private val outbound = SrtpSession(SrtpSession.Direction.OUTBOUND, video.keys.viewerToServer.bytes)
+    private var inbound: SrtpSession? = null
     private var receiver: UdpMediaReceiver? = null
     private var ticker: Thread? = null
     private var h264 = H264Depacketizer()
     private var hevc = HevcDepacketizer()
     private var activeCodec: MediaVideoCodec = video.codec
-    private val retired = mutableSetOf<Long>()
+    private val retired = LinkedHashSet<Long>()
     private var source: Long? = null
     private var restartPoint = 0L
     private var lastRequest: Long? = null
@@ -37,12 +40,16 @@ class VideoMediaPipeline(
     private var rejectedSinceAuthentic = 0
     private var lastJumpRecovery: Long? = null
     private val pending = ArrayDeque<WeakReference<MediaPicture>>()
+    private var highestAcknowledgedTimestamp: Long? = null
 
-    private var rate = RateFeedback(System.nanoTime())
+    private val rateEpoch = System.nanoTime()
+    private var rate = RateFeedback(rateEpoch)
     private var tracker = SequenceTracker()
+    private var expectedBefore = 0L
     private var receivedCount = 0L
     private var bytesSinceStats = 0L
     private var picturesSinceStats = 0
+    private var spoiledPicturesCount = 0L
     private var lastOrderedSequence: Int? = null
     private var expectedAtLastReport = 0L
     private var receivedAtLastReport = 0L
@@ -63,11 +70,11 @@ class VideoMediaPipeline(
     internal fun startReceiving(bindPort: Int) {
         synchronized(lifecycle) {
             if (receiver != null) return
-            val inbound = SrtpSession(SrtpSession.Direction.INBOUND, video.keys.serverToViewer.bytes)
+            val inboundSession = SrtpSession(SrtpSession.Direction.INBOUND, video.keys.serverToViewer.bytes)
             lateinit var leg: UdpMediaReceiver
             leg = UdpMediaReceiver(
                 bindPort = bindPort,
-                srtp = inbound,
+                srtp = inboundSession,
                 onRtp = { receiveRtp(leg, it) },
                 onRtcp = { synchronized(lifecycle) { if (receiver === leg) receiveRtcp(it) } },
                 onPacket = { packet, size, arrival ->
@@ -88,8 +95,12 @@ class VideoMediaPipeline(
                         if (receiver === leg && ssrc == source) rejectedSinceAuthentic++
                     }
                 },
+                shouldDropSsrc = { ssrc -> synchronized(lifecycle) { ssrc in retired } },
+                socketBinder = socketBinder,
+                receiveBufferBytes = 8 shl 20,
             )
             leg.start()
+            inbound = inboundSession
             receiver = leg
             ticker = Thread({ tickLoop(leg) }, "Luiginette-RateReports").also {
                 it.isDaemon = true
@@ -104,11 +115,13 @@ class VideoMediaPipeline(
         synchronized(lifecycle) {
             leg = receiver ?: return
             receiver = null
+            inbound = null
             tick = ticker
             ticker = null
             source = null
             retired.clear()
             pending.clear()
+            highestAcknowledgedTimestamp = null
             lastAuthenticMedia = null
             lastAuthenticPacketNanos = null
             streamStartedAtNanos = null
@@ -116,6 +129,16 @@ class VideoMediaPipeline(
             keyframes = 0
             rejectedSinceAuthentic = 0
             lastJumpRecovery = null
+            rate = RateFeedback(rateEpoch)
+            tracker = SequenceTracker()
+            expectedBefore = 0
+            receivedCount = 0
+            expectedAtLastReport = 0
+            receivedAtLastReport = 0
+            spoiledPicturesCount = 0
+            lastOrderedSequence = null
+            lastSenderReportMiddle = 0
+            lastSenderReportNanos = null
             bytesSinceStats = 0
             picturesSinceStats = 0
         }
@@ -137,10 +160,23 @@ class VideoMediaPipeline(
             // Identity matters: timestamps can repeat after a reset. Never move the reference
             // backwards if the decoder reports an older output after a newer one.
             val index = pending.indexOfFirst { it.get() === picture }
-            if (index < 0) return
-            repeat(index + 1) { pending.removeFirst() }
-            if (send(acknowledgement(picture.timestamp)) && picture.codec == MediaVideoCodec.HEVC) {
-                hevc.acceptsRefresh = true
+            if (index >= 0) {
+                repeat(index + 1) { pending.removeFirst() }
+            }
+            val active = source
+            val pictureSsrc = when (picture) {
+                is HevcPicture -> picture.ssrc
+                is H264Picture -> picture.unit.ssrc
+            }
+            if (active == null || pictureSsrc != active) return
+            val highest = highestAcknowledgedTimestamp
+            if (highest != null) {
+                val ahead = (picture.timestamp - highest) and 0xffff_ffffL
+                if (ahead == 0L || ahead >= 0x8000_0000L) return
+            }
+            if (send(acknowledgement(picture.timestamp))) {
+                highestAcknowledgedTimestamp = picture.timestamp
+                if (picture.codec == MediaVideoCodec.HEVC) hevc.acceptsRefresh = true
             }
         }
     }
@@ -151,6 +187,23 @@ class VideoMediaPipeline(
             pending.clear()
             h264.requireKeyframe()
             hevc.requireKeyframe()
+            lastRequest = null
+            val now = System.nanoTime()
+            if (waitingForRestartSinceNanos == null) waitingForRestartSinceNanos = now
+            requestIfWaiting(now)
+        }
+    }
+
+    /**
+     * The decoder dropped an encoded picture before decoding it, but its earlier reference
+     * pictures are intact. HEVC can restart from a lightweight refresh picture when one was
+     * already acknowledged; H.264 still needs a keyframe.
+     */
+    fun decoderSkipped() {
+        synchronized(lifecycle) {
+            h264.requireKeyframe()
+            hevc.requireRefreshOrKeyframe()
+            lastRequest = null
             val now = System.nanoTime()
             if (waitingForRestartSinceNanos == null) waitingForRestartSinceNanos = now
             requestIfWaiting(now)
@@ -167,23 +220,26 @@ class VideoMediaPipeline(
         val codec = codecForPayloadType(packet.payloadType) ?: return
         if (packet.ssrc in retired) return
         if (source != packet.ssrc) {
-            source?.let { retired.add(it) }
+            source?.let { old ->
+                retired.add(old)
+                while (retired.size > MAX_RETIRED_SSRCS) retired.remove(retired.first())
+                inbound?.removeStream(old.toInt())
+                expectedBefore += tracker.expected.toLong()
+            }
             source = packet.ssrc
             activeCodec = codec
             h264 = H264Depacketizer()
             hevc = HevcDepacketizer()
             pending.clear()
+            highestAcknowledgedTimestamp = null
+            spoiledPicturesCount = 0
             restartPoint = arrival
             streamStartedAtNanos = arrival
             waitingForRestartSinceNanos = arrival
             keyframes = 0
             lastRequest = null
             lastOrderedSequence = null
-            rate = RateFeedback(arrival)
             tracker = SequenceTracker()
-            receivedCount = 0
-            expectedAtLastReport = 0
-            receivedAtLastReport = 0
             lastSenderReportMiddle = 0
             lastSenderReportNanos = null
             rejectedSinceAuthentic = 0
@@ -198,7 +254,7 @@ class VideoMediaPipeline(
         lastAuthenticPacketNanos = arrival
         rejectedSinceAuthentic = 0
         receivedCount++
-        bytesSinceStats += size
+        bytesSinceStats += packet.payload.size.toLong()
         tracker.note(packet.sequence)
         val starts = packet.payload.firstOrNull()?.let { ReceiveBandwidthEstimator.startsProbe(it.toInt(), codec) } ?: false
         rate.received(packet.ssrc, packet.timestamp, arrival, size, packet.marker, starts)
@@ -232,6 +288,7 @@ class VideoMediaPipeline(
                 }
             }
             if (assembled == null) {
+                spoiledPicturesCount++
                 if (waitingForRestartSinceNanos == null) waitingForRestartSinceNanos = System.nanoTime()
                 requestIfWaiting(System.nanoTime())
             } else {
@@ -243,7 +300,6 @@ class VideoMediaPipeline(
                     pending.clear()
                     if (assembled.isKeyframe) {
                         keyframes++
-                        hevc.acceptsRefresh = false
                     }
                 }
                 // Register before the callback: output may arrive synchronously. Don't retain
@@ -269,12 +325,14 @@ class VideoMediaPipeline(
     }
 
     private fun receiveRtcp(packet: ByteArray) {
-        if (packet.size < 16 || packet[1].toInt() and 0xff != 200) return
-        lastAuthenticPacketNanos = System.nanoTime()
+        if (packet.size < 8) return
+        val now = System.nanoTime()
+        lastAuthenticPacketNanos = now
+        if ((packet[1].toInt() and 0xff) != 200 || packet.size < 16) return
         val report = ByteBuffer.wrap(packet)
         if (report.getInt(4).toUInt().toLong() != source) return
         lastSenderReportMiddle = report.getInt(10)
-        lastSenderReportNanos = System.nanoTime()
+        lastSenderReportNanos = now
     }
 
     private fun requestIfWaiting(now: Long) {
@@ -291,6 +349,9 @@ class VideoMediaPipeline(
     }
 
     private fun tickLoop(leg: UdpMediaReceiver) {
+        synchronized(lifecycle) {
+            if (receiver === leg) send(emptyReceiverReportWithDescription())
+        }
         var tick = 0
         while (true) {
             try {
@@ -310,20 +371,23 @@ class VideoMediaPipeline(
     }
 
     private fun reportInterval(now: Long): MediaStatistics {
-        val expected = tracker.expected.toLong()
+        val expected = expectedBefore + tracker.expected.toLong()
         val interval = expected - expectedAtLastReport
         val receivedInterval = receivedCount - receivedAtLastReport
-        val lost = (interval - receivedInterval).coerceAtLeast(0)
-        val loss = if (interval > 0) lost.toDouble() / interval else 0.0
+        val lost = (interval - receivedInterval).coerceAtLeast(0L)
+        val loss = if (interval > 0L) lost.toDouble() / interval else 0.0
         expectedAtLastReport = expected
         receivedAtLastReport = receivedCount
-        source?.let { media ->
+        val media = source
+        if (media == null) {
+            send(emptyReceiverReportWithDescription())
+        } else {
             val fraction = (loss * 256).toInt().coerceIn(0, 255)
-            val cumulative = (expected - receivedCount).coerceIn(-0x800000L, 0x7fffffL)
+            val cumulative = (expected - receivedCount).coerceIn(0L, 0x7fffffL)
             val delay = lastSenderReportNanos?.let {
                 ((now - it).coerceAtLeast(0) * 65536.0 / 1e9).toLong().coerceAtMost(0xffff_ffffL)
             } ?: 0L
-            send(ByteBuffer.allocate(32).apply {
+            send(ByteBuffer.allocate(44).apply {
                 putInt(0x81c90007.toInt()) // receiver report, one block
                 putInt(video.ssrc.toInt())
                 putInt(media.toInt())
@@ -332,6 +396,9 @@ class VideoMediaPipeline(
                 putInt(0) // interarrival jitter
                 putInt(lastSenderReportMiddle)
                 putInt(delay.toInt())
+                putInt(0x81ca0002.toInt()) // source description with an empty CNAME
+                putInt(video.ssrc.toInt())
+                putInt(0x01000000)
             }.array())
         }
         val statistics = MediaStatistics(
@@ -345,11 +412,20 @@ class VideoMediaPipeline(
             streamStartedAtNanos = streamStartedAtNanos,
             lastAuthenticPacketNanos = lastAuthenticPacketNanos,
             waitingForRestartSinceNanos = waitingForRestartSinceNanos,
+            spoiledPictures = spoiledPicturesCount,
         )
         bytesSinceStats = 0
         picturesSinceStats = 0
         return statistics
     }
+
+    private fun emptyReceiverReportWithDescription(): ByteArray = ByteBuffer.allocate(20)
+        .putInt(0x80c90001.toInt())
+        .putInt(video.ssrc.toInt())
+        .putInt(0x81ca0002.toInt())
+        .putInt(video.ssrc.toInt())
+        .putInt(0x01000000)
+        .array()
 
     private fun acknowledgement(timestamp: Long): ByteArray = ByteBuffer.allocate(16)
         .putInt(0x80cc0003.toInt()).putInt(video.ssrc.toInt()).putInt(5).putInt(timestamp.toInt()).array()
@@ -367,5 +443,6 @@ class VideoMediaPipeline(
         const val JUMP_SILENCE_NANOS = 500_000_000L
         const val JUMP_REJECTIONS = 4
         const val JUMP_RECOVERY_INTERVAL_NANOS = 50_000_000L
+        const val MAX_RETIRED_SSRCS = 8
     }
 }

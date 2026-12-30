@@ -9,6 +9,7 @@ package net.zzjin.luiginette.transfer
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.time.Clock
+import java.time.Instant
 
 /** The Mac's answer to [token]. [name] is the POSIX name it chose, not necessarily the one sent. */
 data class Receipt(val token: Int, val success: Boolean, val name: String)
@@ -43,22 +44,39 @@ class Upload(
         return destination.array() + summary.array()
     }
 
-    internal fun item(name: String, length: Long?, depth: Int): ByteArray {
+    internal fun item(
+        name: String,
+        length: Long?,
+        depth: Int,
+        mode: Int? = null,
+        modifiedAt: Instant? = null,
+        createdAt: Instant? = null,
+    ): ByteArray {
         val folder = length == null
         val wireName = name.replace(':', '/').toByteArray()
-        val date = carbonDate()
+        val now = carbonDate()
+        val created = createdAt?.let { carbonDate(it) } ?: now
+        val modified = modifiedAt?.let { carbonDate(it) } ?: now
+        val permissions: Short = when {
+            mode != null -> ((if (folder) 0x4000 else 0x8000) or (mode and 0x0fff)).toShort()
+            folder -> 0x41ed.toShort() // 040755.
+            else -> 0x81a4.toShort() // 0100644.
+        }
         return message(101, 105 + wireName.size).apply {
             put(if (folder) 2.toByte() else 1.toByte()).put(0).put(ByteArray(32))
             putLong(0).putLong(length ?: 0) // No resource fork.
-            repeat(4) { putLong(date) } // Created, modified, attributes changed and accessed.
+            putLong(created)
+            putLong(modified)
+            putLong(now) // Attributes changed.
+            putLong(now) // Accessed.
             putLong(0) // Never backed up.
             putShort(if (folder) 0x10 else 0).putShort(depth.toShort())
-            putShort(if (folder) 0x41ed else 0x81a4.toShort()) // 040755 or 0100644.
+            putShort(permissions)
             putInt(0x7e).putShort(wireName.size.toShort()).putShort(0).put(wireName).put(0)
         }.array()
     }
 
-    /** Sends only the first [count] bytes of a reusable read buffer, at most 32 KiB. */
+    /** Sends only the first [count] bytes of a reusable read buffer, at most 64 KiB. */
     fun chunk(bytes: ByteArray, count: Int): ByteArray {
         require(count in 1..MAX_CHUNK && count <= bytes.size && count <= remaining)
         remaining -= count
@@ -75,8 +93,7 @@ class Upload(
         .put(0x22).put(0).putInt(8 + fields).putShort(1).putShort(command.toShort()).putInt(token)
 
     // Carbon UTCDateTime packs 48 bits of seconds since 1904 and 16 bits of fractional seconds.
-    private fun carbonDate(): Long {
-        val instant = clock.instant()
+    private fun carbonDate(instant: Instant = clock.instant()): Long {
         val seconds = instant.epochSecond + 2_082_844_800L
         if (seconds < 0) return 0
         return (seconds shl 16) or (instant.nano * 65_536L / 1_000_000_000L)
@@ -90,7 +107,7 @@ class Upload(
         }
 
         const val MAX_SIZE = 1L shl 30
-        const val MAX_CHUNK = 32 * 1024
+        const val MAX_CHUNK = 65_536
         const val MAX_BODY = 65_536 + 16_384 // Includes room for compressed pieces from a Mac.
 
         /**

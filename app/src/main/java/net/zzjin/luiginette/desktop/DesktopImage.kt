@@ -47,7 +47,8 @@ class DesktopImage {
         val shape = state.image
         val bitmap = when {
             shape == null -> null
-            shape === previous.state.image -> previous.bitmap
+            shape === previous.state.image ||
+                (shape.id != 0L && shape.id == previous.state.image?.id) -> previous.bitmap
             else -> createBitmap(shape.width, shape.height).apply {
                 setPixels(shape.pixels, 0, shape.width, 0, 0, shape.width, shape.height)
             }.asImageBitmap()
@@ -106,7 +107,8 @@ class DesktopImage {
         canvas.drawColor(Color.BLACK)
         val bitmap = frame ?: return
         val view = display?.viewport ?: return
-        if (bitmap.width != view.layout.frameWidth || bitmap.height != view.layout.frameHeight) return
+        // While a new resolution's first frame is on the way, scale the previous frame into the
+        // new viewport instead of leaving the display black until the replacement pixels arrive.
         val area = display.area
         val x = area.origin.x + view.origin.x
         val y = area.origin.y + view.origin.y
@@ -115,7 +117,9 @@ class DesktopImage {
             area.origin.x, area.origin.y,
             area.origin.x + area.layout.width, area.origin.y + area.layout.height,
         )
-        paint.isFilterBitmap = view.scale != 1f
+        val integralUpscale = view.scale >= 1f &&
+            kotlin.math.abs(view.scale - kotlin.math.round(view.scale)) < 1e-4f
+        paint.isFilterBitmap = !integralUpscale
         canvas.drawBitmap(bitmap, null, RectF(x, y, x + view.width, y + view.height), paint)
         canvas.restore()
     }

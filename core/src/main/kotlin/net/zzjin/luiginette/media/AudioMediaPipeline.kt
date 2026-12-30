@@ -5,6 +5,7 @@
 package net.zzjin.luiginette.media
 
 import java.io.IOException
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
@@ -16,6 +17,7 @@ class AudioMediaPipeline(
     private val onPacket: (AacEldPacket) -> Unit,
     private val remoteAddress: InetAddress? = null,
     private val viewerSsrc: Long = 0,
+    private val socketBinder: ((DatagramSocket) -> Unit)? = null,
 ) : AutoCloseable {
     constructor(ports: MediaReply.Ports, audioKeys: MediaLegKeys, onPacket: (AacEldPacket) -> Unit) :
         this(ports, audioKeys, onPacket, null, 0)
@@ -75,34 +77,80 @@ class AudioMediaPipeline(
         @Volatile var stopped = false
         val worker = Thread(::deliver, "Luiginette-AudioMediaPipeline").apply { isDaemon = true }
         private val reports = AudioReceiverReports(viewerSsrc)
+        private val retired = LinkedHashSet<Long>()
+        private var mediaSsrc: Long? = null
+        private var lastAuthenticAudioNanos: Long? = null
+        private var rejectedSinceAuthentic = 0
+        private var lastJumpRecovery: Long? = null
         val receiver = UdpMediaReceiver(
-            ports.audio, inbound, onRtp = ::enqueue,
+            bindPort = ports.audio,
+            srtp = inbound,
+            onRtp = ::enqueue,
             onRtcp = { reports.senderReport(it, System.nanoTime()) },
-            onPacket = { packet, _, _ -> reports.received(packet) },
+            onPacket = { packet, _, arrival ->
+                if (packet.payloadType == AacEldPacket.PAYLOAD_TYPE) {
+                    noteAuthentic(packet, arrival)
+                    reports.received(packet)
+                }
+            },
+            shouldRecoverJump = { ssrc, arrival ->
+                if (ssrc != mediaSsrc) {
+                    false
+                } else {
+                    val quiet = lastAuthenticAudioNanos?.let { arrival - it >= JUMP_SILENCE_NANOS } ?: false
+                    val cooledDown = lastJumpRecovery?.let {
+                        arrival - it >= JUMP_RECOVERY_INTERVAL_NANOS
+                    } ?: true
+                    val allow = (quiet || rejectedSinceAuthentic >= JUMP_REJECTIONS) && cooledDown
+                    if (allow) lastJumpRecovery = arrival
+                    allow
+                }
+            },
+            onRtpAuthFailure = { ssrc ->
+                if (ssrc == mediaSsrc) rejectedSinceAuthentic++
+            },
+            shouldDropSsrc = { ssrc -> ssrc in retired },
+            socketBinder = socketBinder,
         )
         val reporter = remoteAddress?.takeIf { ports.audio != 0 }?.let { address ->
             Thread({ reportLoop(address) }, "Luiginette-AudioReports").apply { isDaemon = true }
         }
 
+        private fun noteAuthentic(packet: RtpPacket, arrival: Long) {
+            if (packet.ssrc in retired) return
+            if (mediaSsrc != packet.ssrc) {
+                mediaSsrc?.let { old ->
+                    retired.add(old)
+                    while (retired.size > MAX_RETIRED_SSRCS) retired.remove(retired.first())
+                    inbound.removeStream(old.toInt())
+                }
+                mediaSsrc = packet.ssrc
+            }
+            lastAuthenticAudioNanos = arrival
+            rejectedSinceAuthentic = 0
+        }
+
         private fun reportLoop(address: InetAddress) {
             while (!stopped) {
                 try {
-                    Thread.sleep(1_000)
-                    if (stopped) return
                     val report = outbound.protectRtcp(reports.report(System.nanoTime()))
                     receiver.sendRtcp(report, address, ports.audio)
-                } catch (_: InterruptedException) {
-                    return
                 } catch (_: IOException) {
                     // A lost report is replaced at the next interval.
                 } catch (_: IllegalStateException) {
                     // The bound socket closed during shutdown.
                     return
                 }
+                try {
+                    Thread.sleep(1_000)
+                } catch (_: InterruptedException) {
+                    return
+                }
             }
         }
 
         private fun enqueue(packet: RtpPacket) {
+            if (packet.ssrc != mediaSsrc) return
             val audio = try {
                 AacEldPacket.parse(packet)
             } catch (_: IllegalArgumentException) {
@@ -126,6 +174,13 @@ class AudioMediaPipeline(
                 }
             }
         }
+    }
+
+    private companion object {
+        const val JUMP_SILENCE_NANOS = 500_000_000L
+        const val JUMP_REJECTIONS = 4
+        const val JUMP_RECOVERY_INTERVAL_NANOS = 50_000_000L
+        const val MAX_RETIRED_SSRCS = 8
     }
 }
 
@@ -154,7 +209,10 @@ internal class AudioReceiverReports(private val viewerSsrc: Long) {
 
     @Synchronized
     fun senderReport(packet: ByteArray, now: Long) {
-        if (packet.size < 16 || packet[1] != 200.toByte()) return
+        if (packet.size < 16 || (packet[1].toInt() and 0xff) != 200) return
+        val ssrc = ByteBuffer.wrap(packet).getInt(4).toUInt().toLong()
+        val active = mediaSsrc
+        if (active != null && ssrc != active) return
         senderTime = ByteBuffer.wrap(packet).getInt(10) // Middle 32 bits of the NTP timestamp.
         senderArrival = now
     }

@@ -47,9 +47,26 @@ object Curtain {
     }
 
     /** Explains why curtain mode is unavailable, mirroring Swift `curtainCapability`. */
-    fun unavailableReason(flags: Int, readOnly: Boolean, highPerformance: Boolean): UnavailableReason = when {
+    fun unavailableReason(flags: Int, readOnly: Boolean, highPerformance: Boolean): UnavailableReason =
+        unavailableReason(
+            flags = flags,
+            serverReadOnly = readOnly,
+            localObserveMode = false,
+            highPerformance = highPerformance,
+        )
+
+    /**
+     * Separates a server refusal (read-only session) from the viewer's own temporary observe
+     * mode: only the former makes curtain mode not permitted.
+     */
+    fun unavailableReason(
+        flags: Int,
+        serverReadOnly: Boolean,
+        localObserveMode: Boolean,
+        highPerformance: Boolean,
+    ): UnavailableReason = when {
         highPerformance -> UnavailableReason.REQUIRES_STANDARD
-        readOnly -> UnavailableReason.NOT_PERMITTED
+        serverReadOnly -> UnavailableReason.NOT_PERMITTED
         state(flags) != State.UNAVAILABLE -> UnavailableReason.NONE
         flags and (FLAG_LOCK_SCREEN or FLAG_LOGIN_WINDOW) != 0 -> UnavailableReason.REMOTE_SCREEN_LOCKED
         flags and FLAG_ON_CONSOLE != 0 && flags and FLAG_ON_VIRTUAL_DISPLAY == 0 -> UnavailableReason.REMOTE_MANAGEMENT_OFF

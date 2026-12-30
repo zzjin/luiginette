@@ -8,8 +8,12 @@ package net.zzjin.luiginette.session
 
 import net.zzjin.luiginette.crypto.RecordLayer
 import java.io.DataInput
+import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
+
+/** The peer closed between records. Still an [EOFException], distinct from a cut-off record. */
+internal class CleanRecordEofException : EOFException("Clean EOF at record boundary")
 
 /** Records and RFB messages have unrelated boundaries, including within a single length field. */
 internal class SealedStream(private val wire: DataInput, private val records: RecordLayer) : InputStream() {
@@ -18,10 +22,15 @@ internal class SealedStream(private val wire: DataInput, private val records: Re
 
     private fun refill() {
         while (offset == body.size) {
-            val length = wire.readUnsignedShort()
+            val first = try {
+                wire.readUnsignedByte()
+            } catch (_: EOFException) {
+                throw CleanRecordEofException()
+            }
+            val length = (first shl 8) or wire.readUnsignedByte()
             if (length !in 32..65520 || length % 16 != 0) throw SessionException(Failure.INTEGRITY)
             val record = ByteArray(length + 2)
-            record[0] = (length ushr 8).toByte()
+            record[0] = first.toByte()
             record[1] = length.toByte()
             wire.readFully(record, 2, length)
             body = try {

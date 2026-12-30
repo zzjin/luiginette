@@ -16,7 +16,7 @@
     <string name="desk_type_clipboard">粘贴为键入文本</string>
     <string name="desk_no_text">剪贴板中没有可用的文本。</string>
     <string name="desk_too_long">一次最多可键入 4,096 个字符。</string>
-    <string name="desk_clipboard_size">剪贴板文本不能超过 256 KiB。</string>
+    <string name="desk_clipboard_size">剪贴板内容超出 7 MiB 发送上限。</string>
     <string name="desk_fit">适合窗口</string>
     <string name="desk_fit_native_touch_hint">原生多点触控下双指缩放会直接发送给 Mac，切至触控板模式可缩放本地画面</string>
     <string name="desk_more">更多</string>
@@ -85,4 +85,15 @@
     <string name="files_transfers_row">文件与传输</string>
     <string name="files_transfer_progress">传输中 %1$d%%</string>
     <string name="files_transfer_progress_multi">传输中 %1$d · %2$d%%</string>
+    <string name="paste_clipboard_action">粘贴剪贴板 (⌘V)</string>
+    <string name="type_password_action">键入密码…</string>
+    <string name="type_login_password_action">键入登录密码</string>
+    <string name="type_password_title">键入密码</string>
+    <string name="type_password_hint">密码</string>
+    <string name="type_password_send_return">输入后按回车 (Return)</string>
+    <string name="type_password_confirm">键入</string>
+    <string name="menu_section_display_zoom">显示缩放</string>
+    <string name="display_zoom_larger">更大字体</string>
+    <string name="display_zoom_standard">默认</string>
+    <string name="display_zoom_more">更多空间</string>
 </resources>

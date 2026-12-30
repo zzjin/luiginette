@@ -104,7 +104,35 @@ class VideoDecoderTest {
     @Test fun realHevc444TenBitSpsDecodesItsDisplaySize() {
         // Main 4:4:4 10 Intra SPS for a 2520×1680 virtual display.
         val sps = hex("4201010408000003009c280000030000969000276400d226cb7524995e02d010000003001000000300108000")
-        assertEquals(PictureDimensions(2520, 1680), HevcSps.dimensions(sps))
+        assertEquals(
+            PictureDimensions(2520, 1680, bitDepthLuma = 10, bitDepthChroma = 10),
+            HevcSps.dimensions(sps),
+        )
+        assertEquals(10, HevcSps.dimensions(sps)?.bitsPerComponent)
+    }
+
+    @Test fun outputWithoutATimestampDoesNotResetTheStallWatchdog() {
+        val owner = Any()
+        var delivered = 0
+        val failed = CountDownLatch(1)
+        val drain = VideoOutputDrain(
+            owner,
+            { _, _, _ -> },
+            {},
+            { failed.countDown() },
+            { delivered++ },
+        )
+        var step = 0
+        synchronized(owner) {
+            drain.start {
+                when (step++) {
+                    0, 1 -> VideoOutputDrain.Output(null)
+                    else -> error("done")
+                }
+            }
+        }
+        assertTrue(failed.await(2, TimeUnit.SECONDS))
+        assertEquals(0, delivered)
     }
 
     @Test fun h264SpsRewriterInjectsZeroReorderWhenVuiIsAbsent() {
@@ -323,6 +351,8 @@ class VideoDecoderTest {
         } else {
             w.u(0, 1)
         }
+        w.ue(0) // bit_depth_luma_minus8
+        w.ue(0) // bit_depth_chroma_minus8
         return byteArrayOf(0x42, 0x01) + escape(w.finishRbsp())
     }
 

@@ -6,6 +6,7 @@ package net.zzjin.luiginette.session
 import net.zzjin.luiginette.crypto.InputCipher
 import net.zzjin.luiginette.display.DesktopFrame
 import net.zzjin.luiginette.display.StandardDisplay
+import net.zzjin.luiginette.interaction.KeyEvent
 import net.zzjin.luiginette.interaction.Keys
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
@@ -16,8 +17,10 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -29,6 +32,53 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionFixesTest {
+    private fun testObserver(
+        onFrame: (DesktopFrame) -> Unit = {},
+        onCursor: (net.zzjin.luiginette.display.CursorState) -> Unit = {},
+    ): SessionObserver = object : SessionObserver {
+        override suspend fun login() = Login("dev", "test-only".toCharArray())
+        override suspend fun choose(choices: Set<Choice>) = Choice.ASK
+        override fun frame(frame: DesktopFrame) = onFrame(frame)
+        override fun cursor(state: net.zzjin.luiginette.display.CursorState) = onCursor(state)
+    }
+
+    private fun runLoopbackSession(
+        observer: SessionObserver = testObserver(),
+        timing: Timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0, pointerNudgeDelaysMs = emptyList()),
+        server: suspend (Socket) -> Unit,
+        client: suspend CoroutineScope.(StandardSession, CompletableDeferred<Failure?>) -> Unit,
+    ) = runBlocking {
+        withTimeout(10_000) {
+            ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+                listener.soTimeout = 5_000
+                coroutineScope {
+                    val peer = async(Dispatchers.IO) {
+                        listener.accept().use { socket ->
+                            socket.soTimeout = 5_000
+                            server(socket)
+                        }
+                    }
+                    val session = StandardSession(observer, timing = timing)
+                    val end = CompletableDeferred<Failure?>()
+                    val job = async {
+                        try {
+                            session.run(Socket()) { InetSocketAddress(listener.inetAddress, listener.localPort) }
+                            end.complete(null)
+                        } catch (failure: SessionException) {
+                            end.complete(failure.reason)
+                        }
+                    }
+                    try {
+                        client(session, end)
+                        peer.await()
+                    } finally {
+                        job.cancelAndJoin()
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun serverInitParsesMaxVirtualDisplays() {
         val bitmap = ByteArray(16).also { it[0x12 / 8] = (0x80 ushr (0x12 % 8)).toByte() }
         val server2 = ServerInit(1280, 800, 0x51, bitmap)
@@ -143,6 +193,55 @@ class SessionFixesTest {
         }
     }
 
+
+    @Test fun macEventsSendsKeyCodesWithFlagsAndLeavesKeysymOnlyKeysPlain() {
+        val key = ByteArray(16) { (it + 1).toByte() }
+        val sent = mutableListOf<ByteArray>()
+        val events = MacEvents(InputCipher(key)) { sent += it }
+        events.key(KeyEvent(symbol = 'c'.code, down = true, key = 0x06, characters = "c", charactersIgnoringModifiers = "c"))
+        events.key(KeyEvent(symbol = 'c'.code, down = false, key = 0x06, characters = "c", charactersIgnoringModifiers = "c"))
+        assertEquals(listOf(0x03, 0x03), sent.map { it[1].toInt() and 0xff })
+        val down = sent[0]
+        val cipher = javax.crypto.Cipher.getInstance("AES/ECB/NoPadding").apply {
+            init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"))
+        }
+        val block = cipher.doFinal(down, 2, 16)
+        assertEquals(0xff, block[0].toInt() and 0xff)
+        assertEquals(1, block[1].toInt())
+        assertEquals(0x63, ByteBuffer.wrap(block, 2, 4).int)
+        assertEquals(0x28, ((block[12].toInt() and 0xff) shl 8) or (block[13].toInt() and 0xff))
+        assertEquals(0x08, ((block[14].toInt() and 0xff) shl 8) or (block[15].toInt() and 0xff))
+
+        sent.clear()
+        events.key(0x63, true)
+        events.key(0x63, false)
+        // On-screen keysym events keep plain flags and leave the key code fields zero.
+        assertEquals(listOf(0x00, 0x00), sent.map { it[1].toInt() and 0xff })
+        val plainBlock = cipher.doFinal(sent.first(), 2, 16)
+        assertEquals(0, plainBlock.copyOfRange(10, 16).sumOf { it.toInt() and 0xff })
+    }
+
+    @Test fun macEventsTextUsesTheInputMethodKeyCodeOnlyForSingleAsciiCharacters() {
+        val key = ByteArray(16) { (it + 1).toByte() }
+        val sent = mutableListOf<ByteArray>()
+        val events = MacEvents(
+            InputCipher(key),
+            keyMap = { net.zzjin.luiginette.interaction.MacKeyMap.us },
+            inputMethodOn = { true },
+            secureInput = { false },
+        ) { sent += it }
+        events.text(".") { true }
+        assertEquals(listOf(0x03, 0x03), sent.map { it[1].toInt() and 0xff })
+        val cipher = javax.crypto.Cipher.getInstance("AES/ECB/NoPadding").apply {
+            init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"))
+        }
+        val block = cipher.doFinal(sent.first(), 2, 16)
+        assertEquals(0x2f, ((block[14].toInt() and 0xff) shl 8) or (block[15].toInt() and 0xff))
+        sent.clear()
+        events.text("中") { true }
+        assertEquals(listOf(0x00, 0x00), sent.map { it[1].toInt() and 0xff })
+    }
+
     @Test fun highPerformanceDisplayStepsOverZrleAndKeepsInputReadyAfterLayoutUpdates() = runBlocking {
         StandardDisplay(4_000_000).use { display ->
             display.highPerformance = true
@@ -225,7 +324,7 @@ class SessionFixesTest {
         }
     }
 
-    @Test fun clickReleaseDoesNotTriggerNudgeWhilePureMoveNudgesOnce() = runBlocking {
+    @Test fun clickReleaseAndPureMoveEachNudgeTheRestingPointer() = runBlocking {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
             listener.soTimeout = 5_000
             val pointerEvents = CompletableDeferred<List<Triple<Int, Int, Int>>>()
@@ -236,7 +335,7 @@ class SessionFixesTest {
             }
             val session = StandardSession(
                 observer,
-                timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0, pointerNudgeDelayMs = 40),
+                timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0, pointerNudgeDelaysMs = listOf(40), pointerNudgeDelayAfterClickMs = 0),
             )
             coroutineScope {
                 val peer = async(Dispatchers.IO) {
@@ -253,9 +352,9 @@ class SessionFixesTest {
                         mac.sendLayout(200, 100)
                         mac.readMediaOffer()
                         mac.sendMediaAnswer(videoLegs = 1)
-                        // Expect: click down (50,50,1), click up (50,50,0), pure move (60,50,0),
-                        // then one nudge (61,50,0) and return (60,50,0).
-                        val decoded = List(5) {
+                        // Expect: click down/up, then a nudge after the release, then a pure move
+                        // (60,50) and its own nudge (61,50) and return.
+                        val decoded = List(7) {
                             val block = ByteBuffer.wrap(mac.readInput())
                             val mask = block.get(11).toInt() and 0xff
                             val x = block.getShort(12).toInt() and 0xffff
@@ -277,12 +376,14 @@ class SessionFixesTest {
                     withTimeout(5_000) { while (!session.mediaAnswered()) delay(10) }
                     session.pointer(50, 50, 1)
                     session.pointer(50, 50, 0)
-                    // Wait longer than pointerNudgeDelayMs (40 ms): no post-click nudge may fire.
+                    // Wait longer than the 40 ms nudge delay: the post-release nudge fires.
                     delay(100)
                     session.pointer(60, 50, 0)
                     assertEquals(
                         listOf(
                             Triple(50, 50, 1),
+                            Triple(50, 50, 0),
+                            Triple(51, 50, 0),
                             Triple(50, 50, 0),
                             Triple(60, 50, 0),
                             Triple(61, 50, 0),
@@ -296,6 +397,188 @@ class SessionFixesTest {
                     client.cancel()
                 }
             }
+        }
+    }
+
+    @Test fun dragFilesInAcceptedDropReleasesLeftButton() {
+        val dragged = CompletableDeferred<List<Triple<Int, Int, Int>>>()
+        runLoopbackSession(server = { socket ->
+            val mac = ScriptedMac()
+            mac.handshake(socket)
+            mac.sendFrame()
+            fun readPointer(): Triple<Int, Int, Int> {
+                val block = ByteBuffer.wrap(mac.readInput())
+                val mask = block.get(11).toInt() and 0xff
+                val x = block.getShort(12).toInt() and 0xffff
+                val y = block.getShort(14).toInt() and 0xffff
+                return Triple(x, y, mask)
+            }
+            val events = mutableListOf<Triple<Int, Int, Int>>()
+            events += readPointer() // enter with no button
+            events += readPointer() // left button down
+            mac.sendDropDestination(mac.lastDragToken, "/Users/dev/Desktop")
+            events += readPointer() // left button released at the drop point
+            dragged.complete(events)
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }) { session, end ->
+            session.state.first { it.inputReady }
+            val result = async { session.dragFilesIn(listOf("a.txt"), 1, 0) }
+            assertEquals("/Users/dev/Desktop", withTimeout(5_000) { result.await() })
+            assertEquals(
+                listOf(Triple(1, 0, 0), Triple(1, 0, 1), Triple(1, 0, 0)),
+                withTimeout(5_000) { dragged.await() },
+            )
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun serverScaleScalesOutboundCoordinatesAndUnscalesCursor() {
+        val cursor = CompletableDeferred<net.zzjin.luiginette.display.CursorState>()
+        val received = CompletableDeferred<Pair<List<Triple<Int, Int, Int>>, Pair<Int, Int>>>()
+        runLoopbackSession(
+            observer = testObserver(onCursor = { cursor.complete(it) }),
+            server = { socket ->
+                val mac = ScriptedMac()
+                mac.handshake(socket)
+                mac.sendLayout(width = 100, height = 50, screenFlags = 1, flags = 4)
+                mac.sendRawFrame(100, 50)
+                fun readPointer(): Triple<Int, Int, Int> {
+                    val block = ByteBuffer.wrap(mac.readInput())
+                    val mask = block.get(11).toInt() and 0xff
+                    val x = block.getShort(12).toInt() and 0xffff
+                    val y = block.getShort(14).toInt() and 0xffff
+                    return Triple(x, y, mask)
+                }
+                val pointers = listOf(readPointer(), readPointer())
+                val scroll = ByteBuffer.wrap(mac.nextMessage(0x17))
+                val scrollPoint = (scroll.getShort(54).toInt() and 0xffff) to
+                    (scroll.getShort(56).toInt() and 0xffff)
+                mac.sendCursor(120, 80)
+                received.complete(pointers to scrollPoint)
+                while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+            },
+        ) { session, end ->
+            session.state.first { it.stage == Stage.LIVE && it.inputReady }
+            session.serverScale = 2
+            session.pointer(60, 40, 0)
+            session.pointer(-10, 20, 1)
+            session.scroll(70, 30, 0, 10)
+            val (pointers, scrollPoint) = withTimeout(5_000) { received.await() }
+            assertEquals(listOf(Triple(99, 49, 0), Triple(0, 40, 1)), pointers)
+            assertEquals(99 to 49, scrollPoint)
+            val state = withTimeout(5_000) { cursor.await() }
+            assertEquals(60, state.x)
+            assertEquals(40, state.y)
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun cleanRecordBoundaryCloseAfterLiveIsEndedAndTruncatedIsNetwork() {
+        runLoopbackSession(server = { socket ->
+            val mac = ScriptedMac()
+            mac.handshake(socket)
+            mac.sendFrame()
+        }) { session, end ->
+            session.state.first { it.stage == Stage.LIVE }
+            assertEquals(Failure.ENDED, withTimeout(5_000) { end.await() })
+        }
+        runLoopbackSession(server = { socket ->
+            val mac = ScriptedMac()
+            mac.handshake(socket)
+            mac.sendFrame()
+            mac.sendTruncatedRecord()
+        }) { session, end ->
+            session.state.first { it.stage == Stage.LIVE }
+            assertEquals(Failure.NETWORK, withTimeout(5_000) { end.await() })
+        }
+        runLoopbackSession(server = { socket ->
+            val mac = ScriptedMac()
+            mac.handshake(socket)
+        }) { _, end ->
+            assertEquals(Failure.NETWORK, withTimeout(5_000) { end.await() })
+        }
+    }
+
+    @Test fun clipboardTrafficNeverOverloadsASaturatedInputQueue() {
+        val session = StandardSession(testObserver())
+        val stateField = StandardSession::class.java.getDeclaredField("mutableState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val flow = stateField.get(session) as kotlinx.coroutines.flow.MutableStateFlow<SessionState>
+        flow.value = SessionState(stage = Stage.LIVE, inputReady = true, readOnly = false)
+        val outgoingField = StandardSession::class.java.getDeclaredField("outgoing").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val outgoing = outgoingField.get(session) as kotlinx.coroutines.channels.Channel<Any>
+        var filled = 0
+        while (outgoing.trySend(Any()).isSuccess) filled++
+        assertEquals(256, filled)
+        session.sendClipboard("clipboard")
+        repeat(100) { session.sendClipboard("clipboard-$it") }
+        session.fetchClipboard()
+        val failureField = StandardSession::class.java.getDeclaredField("failure").apply { isAccessible = true }
+        val failure = failureField.get(session) as java.util.concurrent.atomic.AtomicReference<*>
+        assertEquals(null, failure.get())
+    }
+
+    @Test fun curtainCapabilityTreatsLocalObserveAsPermitted() {
+        runLoopbackSession(server = { socket ->
+            val mac = ScriptedMac()
+            mac.handshake(socket)
+            mac.sendLayout(width = 100, height = 50, screenFlags = 1, flags = 6)
+            mac.sendRawFrame(100, 50)
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }) { session, end ->
+            val live = session.state.first { it.stage == Stage.LIVE && it.inputReady }
+            assertEquals(Curtain.State.AVAILABLE, live.curtain)
+            assertEquals(Curtain.UnavailableReason.NONE, live.curtainUnavailable)
+            assertTrue(live.canControl)
+            session.setControlMode(ControlMode.OBSERVE)
+            val observing = session.state.value
+            assertEquals(ControlMode.OBSERVE, observing.controlMode)
+            assertTrue(observing.canControl)
+            assertTrue(observing.readOnly)
+            assertEquals(Curtain.UnavailableReason.NONE, observing.curtainUnavailable)
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun highPerformanceQualityDoesNotSendStandardFramebufferRequests() {
+        val qualityCalled = CompletableDeferred<Unit>()
+        val qualityChecked = CompletableDeferred<Unit>()
+        runLoopbackSession(server = { socket ->
+            val mac = ScriptedMac(highPerformance = true)
+            mac.handshake(socket)
+            mac.sendFrame()
+            mac.nextMessage(0x1d)
+            val (audioPort, videoPort) = java.net.DatagramSocket(0).use { a ->
+                java.net.DatagramSocket(0).use { v -> a.localPort to v.localPort }
+            }
+            mac.sendMediaPorts(audio = audioPort, video = videoPort)
+            mac.sendLayout(800, 600)
+            mac.readMediaOffer()
+            mac.sendMediaAnswer(videoLegs = 1)
+            mac.nextMessage(0x02)
+            qualityCalled.await()
+            socket.soTimeout = 250
+            val timeout = runCatching { mac.nextMessage(0x03) }.exceptionOrNull()
+            assertTrue("quality() sent a Standard request: $timeout", timeout is java.net.SocketTimeoutException)
+            socket.soTimeout = 5_000
+            qualityChecked.complete(Unit)
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }) { session, end ->
+            session.state.first { it.inputReady }
+            assertTrue(session.startHighPerformance(800, 600, 1, audio = false))
+            withTimeout(5_000) { while (!session.mediaAnswered()) delay(20) }
+            assertTrue(session.state.value.highPerformance)
+            session.quality(true)
+            assertTrue(session.state.value.adaptive)
+            delay(50)
+            qualityCalled.complete(Unit)
+            withTimeout(5_000) { qualityChecked.await() }
+            session.disconnect()
+            assertEquals(null, end.await())
         }
     }
 }

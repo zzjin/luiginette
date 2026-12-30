@@ -69,8 +69,10 @@ internal data class Draft(
     fun result(): SavedComputer? {
         if (endpoint == null || !validPort || !validTunnelPort) return null
         val parsed = splitAddress()
+        val targetPort = parsed.port.toIntOrNull() ?: Endpoint.DEFAULT_PORT
+        val sameTarget = parsed.host == base.computer.host && targetPort == base.computer.port
         val updated = base.computer.copy(
-            name = name.trim(), host = parsed.host, port = parsed.port.toIntOrNull() ?: Endpoint.DEFAULT_PORT,
+            name = name.trim(), host = parsed.host, port = targetPort,
             account = parsed.account.trim(), readOnly = readOnly, network = null,
             mode = mode, quality = quality, displayKind = displayKind, prefersRetina = prefersRetina,
             hdrEnabled = hdrEnabled,
@@ -78,8 +80,8 @@ internal data class Draft(
             protection = protection, tunnelEnabled = tunnelEnabled, tunnelHost = tunnelHost.trim(),
             tunnelPort = tunnelPort.toIntOrNull() ?: 22, tunnelUsername = tunnelUsername.trim(),
             tunnelKeyName = tunnelKeyName,
+            provenSrp = if (sameTarget) base.computer.provenSrp else false,
         )
-        val sameTarget = updated.host == base.computer.host && updated.port == base.computer.port
         return SavedComputer(updated, base.service.takeIf { sameTarget })
     }
 
@@ -207,11 +209,24 @@ internal class LibraryModel(private val app: Application) : AndroidViewModel(app
                         if (rawName.isNotEmpty() && store.nameExists(rawName)) {
                             return@use KeyOutcome.NAME_IN_USE to rawName
                         }
-                        val parsed = net.zzjin.luiginette.ssh.SshKeys.parse(text, passphrase?.toCharArray())
                         val finalName = if (rawName.isEmpty()) {
                             store.availableName(app.getString(R.string.ssh_key_import_default))
                         } else {
                             rawName
+                        }
+                        val parsed = try {
+                            net.zzjin.luiginette.ssh.SshKeys.parse(text, passphrase?.toCharArray())
+                        } catch (encrypted: net.zzjin.luiginette.ssh.SshKeys.EncryptedKey) {
+                            if (passphrase != null) throw encrypted
+                            // Encrypted OpenSSH keys reveal their public key, so they can be imported
+                            // and stored without asking for the passphrase until a connection uses them.
+                            val info = net.zzjin.luiginette.ssh.SshKeys.inspectPublicKey(text)
+                                ?: throw encrypted
+                            val saved = store.saveKey(
+                                finalName, text, info.publicBlob,
+                                info.algorithm, info.comment, true,
+                            )
+                            return@use (if (saved) KeyOutcome.SAVED else KeyOutcome.STORAGE_FAILED) to finalName
                         }
                         // Keep the original key text intact, including encrypted private keys.
                         val saved = store.saveKey(

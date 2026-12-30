@@ -143,6 +143,17 @@ class CredentialRouteTest {
         assertEquals("enc:new-desktop:key" to "ssh-cipher", unchanged.ciphers())
     }
 
+    @Test fun provenSrpSurvivesSameTargetEditsAndResetsOnAddressChange() {
+        val base = SavedComputer(
+            Computer(name = "Studio", host = "studio-mac.local", port = 5900, provenSrp = true),
+        )
+        assertTrue(Draft(base, isNew = false, name = "Renamed").result()!!.computer.provenSrp)
+        assertTrue(Draft(base, isNew = false, account = "dev").result()!!.computer.provenSrp)
+        assertTrue(Draft(base, isNew = false, host = "studio-mac.local:5900").result()!!.computer.provenSrp)
+        assertFalse(Draft(base, isNew = false, host = "192.0.2.20").result()!!.computer.provenSrp)
+        assertFalse(Draft(base, isNew = false, port = "5901").result()!!.computer.provenSrp)
+    }
+
     @Test fun changingProtectionClearsWithoutRetypingAndEncryptsNewOnes() {
         val base = saved()
         val cleared = Draft(base, isNew = false, protection = SecretProtection.BIOMETRIC)

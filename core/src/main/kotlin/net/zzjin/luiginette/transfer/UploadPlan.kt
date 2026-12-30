@@ -7,6 +7,7 @@
 package net.zzjin.luiginette.transfer
 
 import java.io.InputStream
+import java.time.Instant
 
 /** Snapshot metadata before sending totals. Open each data fork only when its turn arrives. */
 class UploadPlan private constructor(
@@ -16,7 +17,14 @@ class UploadPlan private constructor(
     internal val open: (String) -> InputStream,
 ) {
     /** A null size denotes a folder. Files must have a known length, including empty ones. */
-    class Node(val id: String, val name: String, val size: Long?) {
+    class Node(
+        val id: String,
+        val name: String,
+        val size: Long?,
+        val mode: Int? = null,
+        val modifiedAt: Instant? = null,
+        val createdAt: Instant? = null,
+    ) {
         init {
             require(id.isNotEmpty())
             Upload.validateName(name)

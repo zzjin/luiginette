@@ -212,6 +212,7 @@
     <string name="sftp_failed">无法读取远程目录，请检查 SSH 登录权限。</string>
     <string name="sftp_title">SSH 文件浏览</string>
     <string name="sftp_parent">返回上级目录</string>
+    <string name="sftp_reload">刷新</string>
     <string name="sftp_upload_here">上传到此目录…</string>
     <string name="sftp_open_hint">通过 SSH 隧道浏览 Mac 上的文件夹，并上传或下载文件。</string>
     <string name="sftp_empty">此目录为空。</string>

@@ -8,8 +8,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import net.zzjin.luiginette.interaction.Layout
+import net.zzjin.luiginette.interaction.Point
 import net.zzjin.luiginette.interaction.Viewport
 import net.zzjin.luiginette.interaction.Zoom
+import net.zzjin.luiginette.ssh.SftpAttrs
+import net.zzjin.luiginette.ssh.SftpEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -92,6 +95,57 @@ class DesktopLayoutTest {
         val full = desktopBounds(2520, 1680, left = 0, top = 105, right = 0, bottom = 18)!!
         val beforeKeyboard = Viewport(Layout(full.width, full.height, full.height, 2520, 1680))
         assertTrue(fit.scale < beforeKeyboard.scale)
+    }
+
+    @Test fun softKeyboardKeepsFitScaleAndPansInsideAvailableHeight() {
+        val windowWidth = 2520
+        val windowHeight = 1680
+        val fullArea = desktopBounds(windowWidth, windowHeight, left = 0, top = 105, right = 0, bottom = 18)!!
+        val visibleArea = desktopBounds(windowWidth, 900, left = 0, top = 105, right = 0, bottom = 18)!!
+        val fullHeight = fullArea.height.coerceAtLeast(visibleArea.height)
+        assertTrue(fullHeight > visibleArea.height)
+
+        val keyboardFree = Layout(fullArea.width, fullHeight, fullHeight, 2520, 1680)
+        val keyboardOpen = Layout(visibleArea.width, fullHeight, visibleArea.height, 2520, 1680)
+        assertEquals(visibleArea.height, keyboardOpen.availableHeight)
+        assertEquals(fullHeight, keyboardOpen.height)
+        assertEquals(keyboardFree.fit, keyboardOpen.fit, 0f)
+        assertEquals(Viewport(keyboardFree).scale, Viewport(keyboardOpen).scale, 0f)
+
+        // The cursor near the bottom of the visible pane is revealed by panning, not by scaling.
+        val view = Viewport(keyboardOpen)
+        val cursor = view.pixel(Point(keyboardOpen.width / 2f, visibleArea.height - 1f))
+        val revealed = view.reveal(cursor, 24f)
+        assertEquals(view.scale, revealed.scale, 0f)
+        assertTrue(revealed.origin.y < view.origin.y)
+    }
+
+    @Test fun sftpEntriesSortDirectoriesFirstThenNaturalNumericOrder() {
+        fun directory(name: String) = SftpEntry(name, SftpAttrs(mode = 0x4000))
+        fun file(name: String) = SftpEntry(name, SftpAttrs(size = 1L, mode = 0x81A4))
+        val entries = listOf(
+            file("file10.txt"),
+            file("file2.txt"),
+            directory("zeta"),
+            file("Chapter 10"),
+            file("Chapter 9"),
+            directory("alpha"),
+        )
+        val sorted = sortSftpEntries(entries).map { it.name }
+        assertEquals(
+            listOf("alpha", "zeta", "Chapter 9", "Chapter 10", "file2.txt", "file10.txt"),
+            sorted,
+        )
+        assertEquals(
+            listOf("file1.txt", "file01.txt", "file2.txt", "file10.txt"),
+            sortSftpEntries(listOf(
+                file("file10.txt"), file("file2.txt"), file("file01.txt"), file("file1.txt"),
+            )).map { it.name },
+        )
+        assertEquals(
+            listOf("File2.txt", "file2.txt"),
+            sortSftpEntries(listOf(file("file2.txt"), file("File2.txt"))).map { it.name },
+        )
     }
 
     @Test fun collapsedWindowLeavesNoUsableDesktopArea() {

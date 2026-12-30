@@ -24,14 +24,17 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
@@ -39,7 +42,11 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -80,10 +87,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -95,13 +107,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import net.zzjin.luiginette.AndroidClipboard
 import net.zzjin.luiginette.AppAlertDialog
+import net.zzjin.luiginette.AppTextField
 import net.zzjin.luiginette.DestructiveCapsule
 import net.zzjin.luiginette.KeyboardTab
 import net.zzjin.luiginette.LuiginetteSessionTheme
 import net.zzjin.luiginette.PrimaryCapsule
 import net.zzjin.luiginette.QuietCapsule
 import net.zzjin.luiginette.R
+import net.zzjin.luiginette.clipboard.MacClipboard
 
 import net.zzjin.luiginette.interaction.Layout
 import net.zzjin.luiginette.interaction.Point
@@ -113,7 +128,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import android.view.WindowInsets as PlatformInsets
 
-internal enum class Panel { None, More, Disconnect, Curtain }
+internal enum class Panel { None, More, Disconnect, Curtain, Password }
 
 internal fun nativeTouchActive(relative: Boolean, canTouch: Boolean): Boolean = !relative && canTouch
 
@@ -209,8 +224,8 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) actions.selectedDocument(uri)
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) actions.selectedDocument(uri)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) actions.selectedDocuments(uris)
     }
     val sftpPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val dir = sftpUploadDir
@@ -255,6 +270,7 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         LaunchedEffect(actions.preferences) {
             input.naturalScrolling = actions.preferences.naturalScrolling
             input.pointerSpeed = actions.preferences.pointerSpeed
+            input.scrollSpeed = actions.preferences.scrollSpeed
             if (actions.preferences.relativeByDefault && !controls.relative && !controls.touchChosen) {
                 controls.relative = true
             }
@@ -330,16 +346,21 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                         val safeRight = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawRight, insetSpec, label = "fs-right").value.roundToPx() }
                         val safeBottom = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawBottom, insetSpec, label = "fs-bottom").value.roundToPx() }
                         val area = desktopBounds(available.width, available.height, safeLeft, safeTop, safeRight, safeBottom)
+                        // `windowSize` is captured outside `.imePadding()`, so the keyboard-free safe
+                        // height stays the baseline for Fit scale. The soft keyboard only reduces
+                        // `availableHeight`; the viewport pans/reveals inside that visible area
+                        // instead of shrinking the whole desktop.
+                        val fullArea = desktopBounds(windowSize.width, windowSize.height, safeLeft, safeTop, safeRight, safeBottom)
                         val frameSize = if (media)
                             IntSize(options.mediaWidth, options.mediaHeight) else size
                         // The remote picture scales and maps inside the Android-visible area.
                         // Windowed mode subtracts each side's actual inset and centers inside that
                         // safe rectangle for maximum size; full screen uses the whole display
-                        // including under the camera cutout. The IME shrinks `available` so it
-                        // scales instead of creating a second local scroll. The Mac display size is
-                        // untouched and Fit keeps the remote frame's actual aspect ratio.
+                        // including under the camera cutout. The Mac display size is untouched and
+                        // Fit keeps the remote frame's actual aspect ratio.
+                        val fullHeight = (fullArea?.height ?: area?.height ?: 0).coerceAtLeast(area?.height ?: 0)
                         val layout = if (area != null && frameSize != IntSize.Zero)
-                            Layout(area.width, area.height, area.height, frameSize.width, frameSize.height) else null
+                            Layout(area.width, fullHeight, area.height, frameSize.width, frameSize.height) else null
                         if (active) {
                             val main = if (layout != null && area != null) DisplayArea(
                                 Point(area.left.toFloat(), area.top.toFloat()), layout,
@@ -643,8 +664,10 @@ private fun RemoteDisplay(
         val shape = cursor.update.state.image
         val bitmap = cursor.update.bitmap
         if (shape != null && bitmap != null) {
-            // Keep the Mac's point size as a minimum even when fitting a large desktop to a phone.
-            val factor = maxOf(density, cursor.scale)
+            // Keep the Mac's natural point size at every viewport zoom: bitmap pixels divide by
+            // shape.scale so 1x/2x Retina cursors draw at the same physical dp size.
+            val shapeScale = (shape.scale.takeIf { it.isFinite() && it > 0f } ?: 1f)
+            val factor = density / shapeScale
             translate(cursor.point.x - shape.hotspotX * factor, cursor.point.y - shape.hotspotY * factor) {
                 scale(factor, pivot = Offset.Zero) { drawImage(bitmap) }
             }
@@ -750,23 +773,91 @@ private fun SessionDialogs(name: String, controls: Controls, actions: DesktopAct
                 },
             )
         }
+        Panel.Password -> TypePasswordDialog(actions, controls.fullScreen, close)
         else -> Unit
     }
 }
 
-/** Read only plain text on an explicit foreground tap. Never dereference a clipboard URI. */
+@Composable
+internal fun TypePasswordDialog(actions: DesktopActions, immersive: Boolean, onClose: () -> Unit) {
+    var secret by remember { mutableStateOf("") }
+    var sendReturn by remember { mutableStateOf(false) }
+    val submit = {
+        val value = secret
+        actions.typePassword(value, sendReturn)
+        secret = ""
+        onClose()
+    }
+    AppAlertDialog(
+        onDismissRequest = onClose,
+        title = stringResource(R.string.type_password_title),
+        immersive = immersive,
+        content = {
+            AppTextField(
+                secret,
+                { secret = it },
+                stringResource(R.string.type_password_hint),
+                Modifier.fillMaxWidth().testTag("type-password-field").semantics { password() },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+            )
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("type-password-return")
+                    .toggleable(value = sendReturn, role = Role.Checkbox) { sendReturn = it },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Checkbox(checked = sendReturn, onCheckedChange = null)
+                Text(stringResource(R.string.type_password_send_return))
+            }
+        },
+        actions = {
+            QuietCapsule(onClick = onClose, modifier = Modifier.testTag("cancel-type-password")) {
+                Text(stringResource(R.string.desk_cancel), style = MaterialTheme.typography.labelLarge)
+            }
+            PrimaryCapsule(
+                onClick = submit,
+                modifier = Modifier.testTag("confirm-type-password"),
+            ) { Text(stringResource(R.string.type_password_confirm), style = MaterialTheme.typography.labelLarge) }
+        },
+    )
+}
+
+/** Read only inline values on an explicit foreground tap. Never dereference a clipboard URI. */
 internal fun Context.paste(actions: DesktopActions, asKeys: Boolean) {
-    val text = try {
-        getSystemService(ClipboardManager::class.java)?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+    val clip = try {
+        getSystemService(ClipboardManager::class.java)?.primaryClip
     } catch (_: SecurityException) {
         null
     }
+    val rawText = try {
+        clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+    } catch (_: SecurityException) {
+        null
+    }
+    if (!asKeys) {
+        val content = AndroidClipboard.read(clip, allowSensitive = true)
+        if (content != null &&
+            (content.text.isNotEmpty() || !content.html.isNullOrEmpty()) &&
+            MacClipboard.canSend(content)
+        ) {
+            actions.sendClipboard(content)
+            return
+        }
+        val error = if (rawText.isNullOrEmpty()) R.string.desk_no_text else R.string.desk_clipboard_size
+        Toast.makeText(this, error, Toast.LENGTH_SHORT).show()
+        return
+    }
     val error = when {
-        text.isNullOrEmpty() -> R.string.desk_no_text
-        asKeys && text.length > 4096 -> R.string.desk_too_long
-        !asKeys && (text.length > 262144 || text.toString().toByteArray().size > 262144) -> R.string.desk_clipboard_size
+        rawText.isNullOrEmpty() -> R.string.desk_no_text
+        rawText.length > 4096 -> R.string.desk_too_long
         else -> {
-            if (asKeys) actions.text(text.toString()) else actions.sendClipboard(text.toString())
+            actions.text(rawText)
             return
         }
     }

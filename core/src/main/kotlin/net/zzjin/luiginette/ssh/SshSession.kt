@@ -13,6 +13,7 @@ import io.ktor.utils.io.writeFully
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -186,7 +187,7 @@ class SshSession private constructor(
                     // The outer exchange watchdog covers the handshake and pauses for host-key prompts.
                     handshakeTimeoutMs = 0
                     sftpRequestTimeoutMs = operationTimeoutMs
-                    preferPasswordAuth = true
+                    preferPasswordAuth = false
                     enableCompression = false
                 }
             } catch (error: Exception) {
@@ -737,6 +738,14 @@ class SshSession private constructor(
     }
 }
 
+/**
+ * Marks an [InputStream] returned by [SshChannel.inputStream] so socket adapters can bind
+ * timeouts and close operations to the owning channel.
+ */
+interface SshChannelInputStream {
+    val channel: SshChannel
+}
+
 /** A direct-tcpip channel exposed as blocking Java streams for the existing TunnelSocket. */
 class SshChannel internal constructor(
     private val scope: CoroutineScope,
@@ -754,6 +763,17 @@ class SshChannel internal constructor(
     private val closed = AtomicBoolean(false)
     @Volatile private var inputClosed = false
     @Volatile private var outputClosed = false
+
+    /**
+     * How long a blocking read waits for data before throwing [SocketTimeoutException], matching
+     * `java.net.Socket.setSoTimeout`. Zero waits indefinitely; negative is rejected.
+     */
+    @Volatile
+    var readTimeoutMs: Int = 0
+        set(value) {
+            require(value >= 0) { "timeout can't be negative" }
+            field = value
+        }
 
     private val readerJob: Job = scope.launch {
         val buffer = ByteArray(READ_CHUNK_BYTES)
@@ -826,7 +846,8 @@ class SshChannel internal constructor(
         }
     }
 
-    fun inputStream(): InputStream = object : InputStream() {
+    fun inputStream(): InputStream = object : InputStream(), SshChannelInputStream {
+        override val channel: SshChannel get() = this@SshChannel
         private var current: ByteArray? = null
         private var position = 0
 
@@ -839,6 +860,7 @@ class SshChannel internal constructor(
             if (length == 0) return 0
             if (offset < 0 || length < 0 || offset > buffer.size - length) throw IndexOutOfBoundsException()
             while (true) {
+                if (closed.get()) return -1
                 val chunk = current
                 if (chunk != null && position < chunk.size) {
                     val count = minOf(length, chunk.size - position)
@@ -849,17 +871,34 @@ class SshChannel internal constructor(
                 current = null
                 position = 0
                 var next: ByteArray? = null
+                val startedNanos = System.nanoTime()
                 while (next == null) {
+                    val timeoutMs = this@SshChannel.readTimeoutMs
+                    val pollMs = if (timeoutMs > 0) {
+                        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos)
+                        val remainingMs = timeoutMs - elapsedMs
+                        if (remainingMs <= 0) {
+                            if (closed.get() || (inputClosed && incoming.isEmpty())) return -1
+                            throw SocketTimeoutException("SSH channel read timed out")
+                        }
+                        minOf(QUEUE_WAIT_MS, remainingMs)
+                    } else {
+                        QUEUE_WAIT_MS
+                    }
                     val polled = try {
-                        incoming.poll(QUEUE_WAIT_MS, TimeUnit.MILLISECONDS)
+                        incoming.poll(pollMs, TimeUnit.MILLISECONDS)
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         return -1
                     }
                     if (polled != null) {
                         next = polled
-                    } else if (inputClosed && incoming.isEmpty()) {
+                    } else if (closed.get() || (inputClosed && incoming.isEmpty())) {
                         return -1
+                    } else if (timeoutMs > 0 &&
+                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos) >= timeoutMs
+                    ) {
+                        throw SocketTimeoutException("SSH channel read timed out")
                     }
                 }
                 current = next

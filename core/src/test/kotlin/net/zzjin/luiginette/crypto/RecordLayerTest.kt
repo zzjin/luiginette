@@ -7,6 +7,7 @@
 package net.zzjin.luiginette.crypto
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -106,4 +107,22 @@ class RecordLayerTest {
             assertThrows(IllegalArgumentException::class.java) { credentials(bad, "dev", charArrayOf()) }
         }
     }
+    @Test fun keyBlocksCarryFlagsKeyboardTypeAndVirtualKeyCode() {
+        val input = InputCipher("3c4fcf098815f7aba6d2ae2816157e2b".hexToByteArray())
+        val message = input.key(0x63, true, 1_595_257, virtualKeyCode = 0x08, keyboardType = 0x5b)
+        assertEquals(0x10, message[0].toInt() and 0xff)
+        assertEquals(0x03, message[1].toInt() and 0xff)
+        val cipher = javax.crypto.Cipher.getInstance("AES/ECB/NoPadding").apply {
+            init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec("3c4fcf098815f7aba6d2ae2816157e2b".hexToByteArray(), "AES"))
+        }
+        assertArrayEquals(
+            "ff0100000063001857790000005b0008".hexToByteArray(),
+            cipher.doFinal(message, 2, 16),
+        )
+        val plain = input.key(0x63, true, 1_595_257)
+        assertEquals(0x00, plain[1].toInt() and 0xff)
+        val block = cipher.doFinal(plain, 2, 16)
+        assertEquals(0, block.copyOfRange(10, 16).sumOf { it.toInt() and 0xff })
+    }
+
 }

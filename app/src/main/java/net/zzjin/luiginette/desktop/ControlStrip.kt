@@ -103,6 +103,7 @@ import kotlinx.coroutines.launch
 private val StripOuterPadding = 8.dp
 private val StripToolSize = 48.dp
 private val FloatingKeyboardStripGap = 8.dp
+private const val KeyScrollGuardMs = 110L
 
 /** Landscape windows stack the expanded control strip vertically along the end edge. */
 internal fun controlStripVertical(width: Dp, height: Dp): Boolean =
@@ -516,20 +517,33 @@ private fun KeySymbolCap(glyph: String, title: String, tag: String, symbol: Int,
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         held = true
-                        currentInput.keyboard.onScreenDown(pressId, symbol)
-                        currentInput.publish()
-                        val repeater = launch {
-                            delay(Keyboard.REPEAT_DELAY_MS)
-                            while (currentInput.keyboard.onScreenRepeat(pressId)) {
-                                delay(Keyboard.REPEAT_INTERVAL_MS)
-                            }
+                        var consumedByScroll = false
+                        val upInGuard = withTimeoutOrNull(KeyScrollGuardMs) {
+                            val up = waitForUpOrCancellation()
+                            if (up == null) consumedByScroll = true
+                            up
                         }
-                        try {
-                            waitForUpOrCancellation()
-                        } finally {
-                            repeater.cancel()
+                        if (upInGuard != null) {
                             held = false
-                            if (currentInput.keyboard.onScreenUp(pressId)) currentInput.publish()
+                            tap()
+                        } else if (consumedByScroll) {
+                            held = false
+                        } else {
+                            currentInput.keyboard.onScreenDown(pressId, symbol)
+                            currentInput.publish()
+                            val repeater = launch {
+                                delay((Keyboard.REPEAT_DELAY_MS - KeyScrollGuardMs).coerceAtLeast(0L))
+                                while (currentInput.keyboard.onScreenRepeat(pressId)) {
+                                    delay(Keyboard.REPEAT_INTERVAL_MS)
+                                }
+                            }
+                            try {
+                                waitForUpOrCancellation()
+                            } finally {
+                                repeater.cancel()
+                                held = false
+                                if (currentInput.keyboard.onScreenUp(pressId)) currentInput.publish()
+                            }
                         }
                     }
                 }

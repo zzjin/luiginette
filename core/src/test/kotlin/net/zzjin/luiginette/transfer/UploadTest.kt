@@ -66,19 +66,35 @@ class UploadTest {
     }
 
     @Test fun theBufferPieceAndAnnouncedSizeAllBoundEachChunk() {
-        val upload = Upload(token, "file", 32_769, clock)
+        val upload = Upload(token, "file", 65_537, clock)
         upload.begin()
-        val buffer = ByteArray(32_769) { it.toByte() }
-        for (count in listOf(Int.MIN_VALUE, -1, 0, 32_769, Int.MAX_VALUE)) {
+        val buffer = ByteArray(65_537) { it.toByte() }
+        for (count in listOf(Int.MIN_VALUE, -1, 0, 65_537, Int.MAX_VALUE)) {
             assertThrows(IllegalArgumentException::class.java) { upload.chunk(buffer, count) }
         }
         assertThrows(IllegalArgumentException::class.java) { upload.chunk(byteArrayOf(1), 2) }
-        val message = upload.chunk(buffer, 32_768)
-        val header = hex("2200 0000800c 0001 0066 deadbeef 00008000")
-        assertArrayEquals(header + buffer.copyOf(32_768), message)
+        val message = upload.chunk(buffer, 65_536)
+        val header = hex("2200 0001000c 0001 0066 deadbeef 00010000")
+        assertArrayEquals(header + buffer.copyOf(65_536), message)
         assertThrows(IllegalArgumentException::class.java) { upload.chunk(buffer, 2) }
         upload.chunk(buffer, 1)
         upload.end(false)
+    }
+
+    @Test fun optionalMetadataFillsModeAndCreatedModifiedSlots() {
+        val upload = Upload(token, "f.txt", 1, clock)
+        val created = Instant.ofEpochSecond(1_600_000_000L, 0)
+        val modified = Instant.ofEpochSecond(1_700_000_000L, 500_000_000L)
+        val message = upload.item("f.txt", 1, 0, mode = 0x1a4, modifiedAt = modified, createdAt = created)
+        val buffer = ByteBuffer.wrap(message)
+        assertEquals(0x81a4, buffer.getShort(108).toInt() and 0xffff)
+        val expectedCreated = (1_600_000_000L + 2_082_844_800L) shl 16
+        val expectedModified = ((1_700_000_000L + 2_082_844_800L) shl 16) or
+            (500_000_000L * 65_536L / 1_000_000_000L)
+        assertEquals(expectedCreated, buffer.getLong(64))
+        assertEquals(expectedModified, buffer.getLong(72))
+        val folder = upload.item("dir", null, 0, mode = 0x1ed)
+        assertEquals(0x41ed, ByteBuffer.wrap(folder).getShort(108).toInt() and 0xffff)
     }
 
     @Test fun onlyASafeComponentOfAtMost255Utf8BytesAndAtMostOneGiBIsAccepted() {

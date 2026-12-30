@@ -6,6 +6,7 @@ package net.zzjin.luiginette.desktop
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -14,9 +15,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,9 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.zzjin.luiginette.AppTextField
@@ -40,6 +46,7 @@ import net.zzjin.luiginette.DestructiveIconButton
 import net.zzjin.luiginette.QuietCapsule
 import net.zzjin.luiginette.R
 import net.zzjin.luiginette.TonalCapsule
+import net.zzjin.luiginette.ssh.SftpEntry
 import net.zzjin.luiginette.transfer.TransferQueue
 import java.io.File
 
@@ -176,9 +183,12 @@ internal fun FilesContent(
                     ) { Text(stringResource(R.string.sftp_title), style = MaterialTheme.typography.labelLarge) }
                 } else {
                     if (actions.canSignOutFiles) SignOutFiles(actions)
-                    Text(current, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
-                        overflow = TextOverflow.Ellipsis)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SftpBreadcrumbs(actions, current)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         if (current != "/") {
                             QuietCapsule(
                                 onClick = { actions.sftpParent() }, enabled = !actions.sftpBusy,
@@ -191,13 +201,19 @@ internal fun FilesContent(
                             modifier = Modifier.weight(1f).testTag("sftp-upload"),
                         ) { Text(stringResource(R.string.sftp_upload_here), style = MaterialTheme.typography.labelLarge,
                             maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        CompactQuietCapsule(
+                            onClick = { actions.sftpReload() }, enabled = !actions.sftpBusy,
+                            modifier = Modifier.testTag("sftp-reload"),
+                        ) { Text(stringResource(R.string.sftp_reload), style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                     if (actions.sftpBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (actions.sftpEntries.isEmpty() && !actions.sftpBusy) {
+                    val entries = remember(actions.sftpEntries) { sortSftpEntries(actions.sftpEntries) }
+                    if (entries.isEmpty() && !actions.sftpBusy) {
                         Text(stringResource(R.string.sftp_empty), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    for (entry in actions.sftpEntries) {
+                    for (entry in entries) {
                         val full = current.trimEnd('/') + "/" + entry.name
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sftp-" + entry.name)
@@ -232,6 +248,109 @@ internal fun FilesContent(
             }
         }
     }
+}
+
+@Composable
+private fun SftpBreadcrumbs(actions: DesktopActions, current: String) {
+    val segments = current.split('/').filter { it.isNotEmpty() }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("sftp-breadcrumbs"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        SftpCrumb(
+            label = "/",
+            tag = "sftp-crumb-root",
+            current = segments.isEmpty(),
+            enabled = !actions.sftpBusy,
+        ) { actions.sftpOpen("/") }
+        var path = ""
+        segments.forEachIndexed { index, segment ->
+            path += "/$segment"
+            Text(
+                "/",
+                Modifier.clearAndSetSemantics {},
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SftpCrumb(
+                label = segment,
+                tag = "sftp-crumb-$index",
+                current = index == segments.lastIndex,
+                enabled = !actions.sftpBusy,
+            ) { actions.sftpOpen(path) }
+        }
+    }
+}
+
+@Composable
+private fun SftpCrumb(
+    label: String,
+    tag: String,
+    current: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.testTag(tag).clip(MaterialTheme.shapes.small)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        shape = MaterialTheme.shapes.small,
+        color = if (current) MaterialTheme.colorScheme.primary else Color.Transparent,
+        contentColor = if (current) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+    ) {
+        Text(
+            label,
+            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+internal fun sortSftpEntries(entries: List<SftpEntry>): List<SftpEntry> =
+    entries.sortedWith { left, right ->
+        if (left.isDirectory != right.isDirectory) {
+            if (left.isDirectory) -1 else 1
+        } else {
+            val natural = compareNatural(left.name, right.name)
+            if (natural != 0) natural else left.name.compareTo(right.name)
+        }
+    }
+
+/** Case-insensitive natural order: ASCII digit runs compare by numeric value, then zero padding. */
+private fun compareNatural(left: String, right: String): Int {
+    var i = 0
+    var j = 0
+    while (i < left.length && j < right.length) {
+        val a = left[i]
+        val b = right[j]
+        if (a in '0'..'9' && b in '0'..'9') {
+            val startA = i
+            while (i < left.length && left[i] in '0'..'9') i++
+            val startB = j
+            while (j < right.length && right[j] in '0'..'9') j++
+            val digitsA = left.substring(startA, i)
+            val digitsB = right.substring(startB, j)
+            val significantA = digitsA.trimStart('0')
+            val significantB = digitsB.trimStart('0')
+            if (significantA.length != significantB.length) {
+                return significantA.length - significantB.length
+            }
+            val numeric = significantA.compareTo(significantB)
+            if (numeric != 0) return numeric
+            val zerosA = digitsA.length - significantA.length
+            val zerosB = digitsB.length - significantB.length
+            if (zerosA != zerosB) return zerosA - zerosB
+        } else {
+            val lowerA = a.lowercaseChar()
+            val lowerB = b.lowercaseChar()
+            if (lowerA != lowerB) return lowerA.compareTo(lowerB)
+            i++
+            j++
+        }
+    }
+    return (left.length - i) - (right.length - j)
 }
 
 @Composable

@@ -54,9 +54,15 @@ internal class Framebuffer : AutoCloseable {
         missing = BitSet(count)
         for (screen in layout.screens) {
             val region = screen.pixels
-            for (row in region.top until region.bottom) {
-                val start = row * frame.width + region.left
-                missing.set(start, start + region.width)
+            val left = maxOf(0, region.left)
+            val top = maxOf(0, region.top)
+            val right = minOf(frame.width, region.right)
+            val bottom = minOf(frame.height, region.bottom)
+            if (left < right && top < bottom) {
+                for (row in top until bottom) {
+                    val start = row * frame.width + left
+                    missing.set(start, start + (right - left))
+                }
             }
         }
     }
@@ -67,12 +73,9 @@ internal class Framebuffer : AutoCloseable {
             it.resize(frame.width, frame.height)
             adaptive = it
         }
-        try {
-            if (!decoder.decode(body, region, frame.pixels)) return
-        } catch (error: IllegalArgumentException) {
-            adaptive = null
-            throw error
-        }
+        // Keep the decoder and its quantisation tables after a failed picture: the Mac only sends
+        // the tables once, and a later Adaptive request could not decode without them.
+        if (!decoder.decode(body, region, frame.pixels)) return
         for (row in region.top until region.bottom) {
             val start = row * frame.width + region.left
             missing.clear(start, start + region.width)

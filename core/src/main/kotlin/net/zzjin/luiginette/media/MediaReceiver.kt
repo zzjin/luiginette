@@ -22,9 +22,12 @@ import java.net.SocketTimeoutException
 class RtpReorderBuffer(
     capacity: Int = DEFAULT_CAPACITY,
     holdMs: Long = DEFAULT_HOLD_MS,
+    startupHoldMs: Long = DEFAULT_STARTUP_HOLD_MS,
 ) {
     private val capacity = capacity.also { require(it > 0) { "capacity must be positive" } }
     private val holdNanos = holdMs.also { require(it >= 0) { "holdMs must not be negative" } }
+        .let { it * NANOS_PER_MILLISECOND }
+    private val startupHoldNanos = startupHoldMs.also { require(it >= 0) { "startupHoldMs must not be negative" } }
         .let { it * NANOS_PER_MILLISECOND }
     private val streams = LinkedHashMap<Long, StreamState>()
     private var pendingCount = 0
@@ -35,9 +38,40 @@ class RtpReorderBuffer(
         val ready = ArrayList<RtpPacket>()
         ready += releaseLocked(nowNanos)
 
+        // A new SSRC starts a new stream: what the old stream held goes out in order.
+        if (streams.isNotEmpty() && !streams.containsKey(packet.ssrc)) {
+            ready += flushStreamsLocked()
+        }
         val stream = streams.getOrPut(packet.ssrc) { StreamState() }
+
         if (!stream.initialised) {
+            if (startupHoldNanos > 0) {
+                if (!stream.initialising) {
+                    stream.initialising = true
+                    stream.origin = packet.sequence
+                    stream.startupDeadlineNanos = nowNanos + startupHoldNanos
+                }
+                stream.lastArrivalNanos = nowNanos
+                if (!stream.pending.containsKey(packet.sequence)) {
+                    stream.pending[packet.sequence] = Pending(packet, nowNanos)
+                    pendingCount++
+                }
+                if (pendingCount >= capacity) stream.startupDeadlineNanos = nowNanos
+                ready += releaseLocked(nowNanos)
+                return ready
+            }
             stream.initialised = true
+            stream.expected = nextSequence(packet.sequence)
+            stream.lastArrivalNanos = nowNanos
+            ready += packet
+            return ready
+        }
+
+        val lastArrival = stream.lastArrivalNanos
+        stream.lastArrivalNanos = nowNanos
+        if (lastArrival != null && nowNanos >= lastArrival && nowNanos - lastArrival >= DISCONTINUITY_SILENCE_NANOS) {
+            // The stream was silent long enough that a backwards-looking packet is a restart.
+            ready += drainAllPending(stream)
             stream.expected = nextSequence(packet.sequence)
             ready += packet
             return ready
@@ -50,12 +84,20 @@ class RtpReorderBuffer(
                 drainContiguous(stream, ready)
             }
             in 1 until SEQUENCE_HALF -> {
-                if (stream.pending.containsKey(packet.sequence)) return ready
-                makeRoom(ready)
-                stream.pending[packet.sequence] = Pending(packet, nowNanos)
-                pendingCount++
+                if (!stream.pending.containsKey(packet.sequence)) {
+                    makeRoom(ready)
+                    stream.pending[packet.sequence] = Pending(packet, nowNanos)
+                    pendingCount++
+                }
             }
-            else -> Unit // The packet is late, or exactly half a sequence space away.
+            in SEQUENCE_HALF until (0x10000 - MAXIMUM_LATENESS) -> {
+                // Further behind than any straggler can be: the sender jumped backwards, so
+                // release what was held and resynchronise rather than stalling forever.
+                ready += drainAllPending(stream)
+                stream.expected = nextSequence(packet.sequence)
+                ready += packet
+            }
+            else -> Unit // The packet is late by at most MAXIMUM_LATENESS; drop it.
         }
 
         ready += releaseLocked(nowNanos)
@@ -66,9 +108,37 @@ class RtpReorderBuffer(
     @Synchronized
     fun release(nowNanos: Long): List<RtpPacket> = releaseLocked(nowNanos)
 
+    /** Releases every held packet in stream order and forgets all stream state. */
+    @Synchronized
+    fun flushAll(): List<RtpPacket> {
+        val ready = flushStreamsLocked()
+        streams.clear()
+        pendingCount = 0
+        return ready
+    }
+
+    private fun flushStreamsLocked(): List<RtpPacket> {
+        val ready = ArrayList<RtpPacket>()
+        streams.values.forEach { stream -> ready += drainAllPending(stream) }
+        streams.clear()
+        pendingCount = 0
+        return ready
+    }
+
     private fun releaseLocked(nowNanos: Long): List<RtpPacket> {
         val ready = ArrayList<RtpPacket>()
         streams.values.forEach { stream ->
+            if (!stream.initialised && stream.initialising && nowNanos >= stream.startupDeadlineNanos) {
+                val first = stream.pending.values
+                    .minByOrNull { signedDistance(stream.origin, it.packet.sequence) }
+                if (first != null) {
+                    stream.initialising = false
+                    stream.initialised = true
+                    stream.expected = first.packet.sequence
+                    drainContiguous(stream, ready)
+                }
+            }
+            if (!stream.initialised) return@forEach
             while (stream.pending.isNotEmpty()) {
                 val first = stream.pending.values.minBy { forwardDistance(stream.expected, it.packet.sequence) }
                 if (!isDue(first.receivedAtNanos, nowNanos)) break
@@ -86,10 +156,31 @@ class RtpReorderBuffer(
                 .minByOrNull { stream ->
                     stream.pending.values.minOf { it.receivedAtNanos }
                 } ?: return
+            if (candidate.initialising) {
+                val first = candidate.pending.values
+                    .minByOrNull { signedDistance(candidate.origin, it.packet.sequence) } ?: return
+                candidate.initialising = false
+                candidate.initialised = true
+                candidate.expected = first.packet.sequence
+                drainContiguous(candidate, ready)
+                continue
+            }
             val first = candidate.pending.values.minBy { forwardDistance(candidate.expected, it.packet.sequence) }
             candidate.expected = first.packet.sequence
             drainContiguous(candidate, ready)
         }
+    }
+
+    private fun drainAllPending(stream: StreamState): List<RtpPacket> {
+        if (stream.pending.isEmpty()) return emptyList()
+        val sorted = if (stream.initialising || !stream.initialised) {
+            stream.pending.values.sortedBy { signedDistance(stream.origin, it.packet.sequence) }
+        } else {
+            stream.pending.values.sortedBy { forwardDistance(stream.expected, it.packet.sequence) }
+        }
+        stream.pending.clear()
+        pendingCount -= sorted.size
+        return sorted.map { it.packet }
     }
 
     private fun drainContiguous(stream: StreamState, ready: MutableList<RtpPacket>) {
@@ -106,21 +197,33 @@ class RtpReorderBuffer(
 
     private class StreamState {
         var initialised = false
+        var initialising = false
+        var origin = 0
+        var startupDeadlineNanos = 0L
         var expected = 0
+        var lastArrivalNanos: Long? = null
         val pending = HashMap<Int, Pending>()
     }
 
     private data class Pending(val packet: RtpPacket, val receivedAtNanos: Long)
 
     private companion object {
-        const val DEFAULT_CAPACITY = 2_048
+        const val DEFAULT_CAPACITY = 4_096
         const val DEFAULT_HOLD_MS = 15L
+        const val DEFAULT_STARTUP_HOLD_MS = 0L
         const val NANOS_PER_MILLISECOND = 1_000_000L
         const val SEQUENCE_HALF = 0x8000
+        const val MAXIMUM_LATENESS = 2_048
+        const val DISCONTINUITY_SILENCE_NANOS = 1_000_000_000L
 
         fun nextSequence(sequence: Int): Int = (sequence + 1) and 0xffff
 
         fun forwardDistance(from: Int, to: Int): Int = (to - from) and 0xffff
+
+        fun signedDistance(from: Int, to: Int): Int {
+            val raw = forwardDistance(from, to)
+            return if (raw >= SEQUENCE_HALF) raw - 0x1_0000 else raw
+        }
     }
 }
 
@@ -143,6 +246,14 @@ class UdpMediaReceiver(
     private val shouldRecoverJump: (ssrc: Long, arrivalNanos: Long) -> Boolean = { _, _ -> false },
     /** Called when an inbound RTP packet fails authentication or replay. */
     private val onRtpAuthFailure: (ssrc: Long) -> Unit = {},
+    /** Returns true for an already retired SSRC that can be dropped before authentication. */
+    private val shouldDropSsrc: (Long) -> Boolean = { false },
+    /** Optional hook to bind the UDP socket to a specific network before binding the port. */
+    private val socketBinder: ((DatagramSocket) -> Unit)? = null,
+    /** Requested socket receive buffer, reduced in eighths when the system refuses it. */
+    private val receiveBufferBytes: Int = MAX_DATAGRAM_SIZE,
+    /** Initial jitter hold for a new stream's first packets; zero preserves synchronous tests. */
+    private val startupHoldMs: Long = 8L,
 ) : AutoCloseable {
     private val lifecycle = Any()
     private var socket: DatagramSocket? = null
@@ -165,10 +276,14 @@ class UdpMediaReceiver(
             val receiver = DatagramSocket(null)
             try {
                 receiver.reuseAddress = true
+                socketBinder?.invoke(receiver)
                 receiver.bind(InetSocketAddress(bindPort))
                 receiver.soTimeout = RECEIVE_TIMEOUT_MS
-                receiver.receiveBufferSize = MAX_DATAGRAM_SIZE
+                applyReceiveBuffer(receiver)
             } catch (error: RuntimeException) {
+                receiver.close()
+                throw error
+            } catch (error: SocketException) {
                 receiver.close()
                 throw error
             }
@@ -212,8 +327,23 @@ class UdpMediaReceiver(
 
     override fun close() = stop()
 
+    private fun applyReceiveBuffer(receiver: DatagramSocket) {
+        var wanted = receiveBufferBytes.coerceAtLeast(MAX_DATAGRAM_SIZE)
+        while (true) {
+            val satisfied = try {
+                receiver.receiveBufferSize = wanted
+                receiver.receiveBufferSize >= wanted || wanted <= MAX_DATAGRAM_SIZE
+            } catch (_: Exception) {
+                wanted <= MAX_DATAGRAM_SIZE
+            }
+            if (satisfied) return
+            val reduced = wanted - wanted / 8
+            wanted = if (reduced <= MAX_DATAGRAM_SIZE) MAX_DATAGRAM_SIZE else reduced
+        }
+    }
+
     private fun receiveLoop(receiver: DatagramSocket) {
-        val reorder = RtpReorderBuffer()
+        val reorder = RtpReorderBuffer(startupHoldMs = startupHoldMs)
         val bytes = ByteArray(MAX_DATAGRAM_SIZE)
         try {
             while (running && !receiver.isClosed) {
@@ -244,15 +374,16 @@ class UdpMediaReceiver(
 
     private fun process(datagram: ByteArray, reorder: RtpReorderBuffer) {
         if (datagram.size < RTCP_DEMULTIPLEX_HEADER_LENGTH) return
+        if (((datagram[0].toInt() and 0xff) ushr 6) != 2) return
         try {
             if ((datagram[1].toInt() and 0xff) in RTCP_PAYLOAD_TYPE_RANGE) {
                 val clear = srtp.unprotectRtcp(datagram)
                 if (running) invokeRtcp(clear)
             } else {
+                if (datagram.size < RTP_HEADER_LENGTH) return
                 val arrival = System.nanoTime()
-                val claimedSsrc = if (datagram.size >= 12) {
-                    java.nio.ByteBuffer.wrap(datagram, 8, 4).int.toUInt().toLong()
-                } else -1L
+                val claimedSsrc = java.nio.ByteBuffer.wrap(datagram, 8, 4).int.toUInt().toLong()
+                if (shouldDropSsrc(claimedSsrc)) return
                 val clear = try {
                     if (claimedSsrc >= 0 && shouldRecoverJump(claimedSsrc, arrival)) {
                         srtp.unprotectAfterJump(datagram)
@@ -302,10 +433,11 @@ class UdpMediaReceiver(
     }
 
     private companion object {
-        const val MAX_DATAGRAM_SIZE = 1 shl 20
+        const val MAX_DATAGRAM_SIZE = 65_536
         const val MAX_PORT = 65_535
         const val RECEIVE_TIMEOUT_MS = 15
-        const val RTCP_DEMULTIPLEX_HEADER_LENGTH = 2
+        const val RTCP_DEMULTIPLEX_HEADER_LENGTH = 8
+        const val RTP_HEADER_LENGTH = 12
         const val THREAD_NAME = "Luiginette-UdpMediaReceiver"
         val RTCP_PAYLOAD_TYPE_RANGE = 192..223
     }

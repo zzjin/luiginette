@@ -85,7 +85,7 @@ class SrtpSession(
         val ssrc = u32(rtp, 8)
         val state = rtpStreams.getOrPut(ssrc) { RtpState(replayWindow) }
         val sequence = u16(rtp, 2)
-        val index = state.outboundIndex(sequence)
+        val index = state.nextOutboundIndex(sequence)
         val result = ByteArray(rtp.size + TAG_LENGTH)
         rtp.copyInto(result)
         val payloadLength = rtp.size - headerLength
@@ -106,10 +106,8 @@ class SrtpSession(
         requirePacket(packet.size >= headerLength + TAG_LENGTH)
         val ssrc = u32(packet, 8)
         val sequence = u16(packet, 2)
-        val state = rtpStreams[ssrc]
-        val candidate = state ?: RtpState(replayWindow)
-        val index = candidate.inboundIndex(sequence)
-        return finishUnprotect(packet, headerLength, ssrc, index, state, candidate)
+        val existing = rtpStreams[ssrc]
+        return finishUnprotect(packet, headerLength, ssrc, sequence, existing)
     }
 
     /**
@@ -158,10 +156,16 @@ class SrtpSession(
         packet: ByteArray,
         headerLength: Int,
         ssrc: Int,
-        index: Long,
+        sequence: Int,
         existing: RtpState?,
-        candidate: RtpState,
     ): ByteArray {
+        val index = if (existing != null) {
+            val candidate = existing.inboundIndex(sequence)
+            if (candidate < 0L || existing.seen(candidate)) throw SrtpException(Failure.REPLAY)
+            candidate
+        } else {
+            sequence.toLong()
+        }
         val bodyLength = packet.size - TAG_LENGTH
         val expected = hmacWithRoc(rtpMacKey, packet, bodyLength, (index ushr 16).toInt())
         if (!tagEquals(expected, packet, bodyLength)) {
@@ -173,8 +177,8 @@ class SrtpSession(
             cryptInPlace(clear, headerLength, payloadLength, rtpCipherKey, encryptionSalt, ssrc, index)
         }
         validateRtpPadding(clear, headerLength)
-        candidate.accept(index)
-        if (existing == null) rtpStreams[ssrc] = candidate
+        val state = existing ?: RtpState(replayWindow).also { rtpStreams[ssrc] = it }
+        state.accept(index)
         return clear
     }
 
@@ -210,25 +214,23 @@ class SrtpSession(
         requirePacket(trailerOffset >= RTCP_HEADER_LENGTH)
         val trailer = u32(packet, trailerOffset)
         val encrypted = trailer and E_BIT != 0
+        requirePacket(encrypted)
         val index = trailer and SRTCP_INDEX_MASK
         val ssrc = u32(packet, 4)
-        val state = rtcpStreams[ssrc]
-        val candidate = state ?: RtcpState(replayWindow)
+        val existing = rtcpStreams[ssrc]
+        if (existing != null && existing.seen(index)) throw SrtpException(Failure.REPLAY)
         val authenticatedLength = packet.size - TAG_LENGTH
         val expected = hmacSlice(rtcpMacKey, packet, authenticatedLength)
         if (!tagEquals(expected, packet, authenticatedLength)) {
             throw SrtpException(Failure.AUTHENTICATION)
         }
-        requirePacket(encrypted)
-        if (candidate.seen(index)) throw SrtpException(Failure.REPLAY)
         val clear = packet.copyOfRange(0, trailerOffset)
         if (clear.size > RTCP_HEADER_LENGTH) {
             cryptInPlace(clear, RTCP_HEADER_LENGTH, clear.size - RTCP_HEADER_LENGTH,
                 rtcpCipherKey, rtcpEncryptionSalt, ssrc, index.toLong())
         }
         validateRtcp(clear)
-        candidate.accept(index)
-        if (state == null) rtcpStreams[ssrc] = candidate
+        rtcpStreams.getOrPut(ssrc) { RtcpState(replayWindow) }.accept(index)
         return clear
     }
 
@@ -327,86 +329,121 @@ class SrtpSession(
         requirePacket(offset == packet.size)
     }
 
-    private class RtpState(private val windowSize: Int) {
-        var outboundInitialised = false
-        var outboundSequence = 0
-        var outboundRoc = 0L
-        var highestIndex = -1L
-        val received = LongArray((windowSize + 63) / 64)
+    private class ReplayWindow(private val size: Int) {
+        private var highest: Long = -1L
+        private var bitmap: LongArray? = null
 
-        fun outboundIndex(sequence: Int): Long {
-            if (!outboundInitialised) {
-                outboundInitialised = true
-                outboundSequence = sequence
-                return sequence.toLong()
-            }
-            val previous = outboundSequence
-            if (sequence < previous && previous - sequence > SEQUENCE_HALF) outboundRoc++
-            else if (sequence > previous && sequence - previous > SEQUENCE_HALF && outboundRoc > 0) outboundRoc--
-            outboundSequence = sequence
-            if (outboundRoc > MAX_ROC) throw SrtpException(Failure.KEY_EXPIRED)
-            return (outboundRoc shl 16) or sequence.toLong()
-        }
+        val highestIndex: Long get() = highest
 
-        fun inboundIndex(sequence: Int): Long {
-            if (highestIndex < 0) return sequence.toLong()
-            val localRoc = highestIndex ushr 16
-            val localSequence = highestIndex and 0xffffL
-            val guessedRoc = when {
-                localSequence < SEQUENCE_HALF && sequence - localSequence > SEQUENCE_HALF -> localRoc - 1
-                localSequence >= SEQUENCE_HALF && localSequence - sequence > SEQUENCE_HALF -> localRoc + 1
-                else -> localRoc
-            }
-            if (guessedRoc < 0 || guessedRoc > MAX_ROC) throw SrtpException(Failure.REPLAY)
-            return (guessedRoc shl 16) or sequence.toLong()
+        fun seen(index: Long): Boolean {
+            if (highest < 0L || index < 0L) return false
+            val bits = bitmap ?: return false
+            val distance = highest - index
+            if (distance < 0L) return false
+            if (distance >= size) return true
+            return (bits[(distance / 64).toInt()] ushr ((distance % 64).toInt()) and 1L) != 0L
         }
 
         fun accept(index: Long) {
-            if (highestIndex < 0) {
-                highestIndex = index
-                setBit(0)
+            if (index < 0L) throw SrtpException(Failure.REPLAY)
+            val bits = bitmap ?: LongArray((size + 63) / 64).also { bitmap = it }
+            if (highest < 0L) {
+                highest = index
+                bits[0] = 1L
                 return
             }
-            val delta = index - highestIndex
-            if (delta > 0) {
-                shift(delta)
-                highestIndex = index
-                setBit(0)
+            val delta = index - highest
+            if (delta > 0L) {
+                shift(bits, delta)
+                highest = index
+                bits[0] = bits[0] or 1L
             } else {
                 val distance = -delta
-                if (distance >= windowSize || getBit(distance.toInt())) throw SrtpException(Failure.REPLAY)
-                setBit(distance.toInt())
+                if (distance >= size) throw SrtpException(Failure.REPLAY)
+                val word = (distance / 64).toInt()
+                val bit = (distance % 64).toInt()
+                if ((bits[word] ushr bit and 1L) != 0L) throw SrtpException(Failure.REPLAY)
+                bits[word] = bits[word] or (1L shl bit)
             }
         }
 
-        private fun shift(delta: Long) {
-            if (delta >= windowSize) {
-                received.fill(0)
+        private fun shift(bits: LongArray, delta: Long) {
+            if (delta >= size) {
+                bits.fill(0)
                 return
             }
-            val bits = delta.toInt()
-            val words = bits / 64
-            val remainder = bits % 64
-            for (i in received.indices.reversed()) {
-                var value = if (i >= words) received[i - words] else 0L
+            val shiftBits = delta.toInt()
+            val words = shiftBits / 64
+            val remainder = shiftBits % 64
+            for (i in bits.indices.reversed()) {
+                var value = if (i >= words) bits[i - words] else 0L
                 if (remainder != 0) {
-                    val lower = if (i > words) received[i - words - 1] else 0L
+                    val lower = if (i > words) bits[i - words - 1] else 0L
                     value = (value shl remainder) or (lower ushr (64 - remainder))
                 }
-                received[i] = value
+                bits[i] = value
             }
-            val extraBits = received.size * 64 - windowSize
-            if (extraBits > 0) received[received.lastIndex] = received.last() and (-1L ushr extraBits)
+            val extraBits = bits.size * 64 - size
+            if (extraBits > 0) bits[bits.lastIndex] = bits.last() and (-1L ushr extraBits)
+        }
+    }
+
+    private class RtpState(private val windowSize: Int) {
+        private val inboundWindow = ReplayWindow(windowSize)
+        private val outboundWindow = ReplayWindow(maxOf(windowSize, 128))
+        private var outboundInitialised = false
+        private var outboundSequence = 0
+        private var outboundRoc = 0L
+
+        val highestIndex: Long get() = inboundWindow.highestIndex
+
+        fun nextOutboundIndex(sequence: Int): Long {
+            val nextRoc: Long
+            if (!outboundInitialised) {
+                nextRoc = 0L
+            } else {
+                val localSequence = outboundSequence
+                val guessedRoc = when {
+                    localSequence < SEQUENCE_HALF && sequence - localSequence > SEQUENCE_HALF ->
+                        if (outboundRoc > 0L) outboundRoc - 1 else 0L
+                    localSequence >= SEQUENCE_HALF && localSequence - sequence > SEQUENCE_HALF -> outboundRoc + 1
+                    else -> outboundRoc
+                }
+                nextRoc = if (guessedRoc > outboundRoc) guessedRoc else outboundRoc
+            }
+            if (nextRoc > MAX_ROC) throw SrtpException(Failure.KEY_EXPIRED)
+            val index = (nextRoc shl 16) or sequence.toLong()
+            if (index < 0L || outboundWindow.seen(index)) throw SrtpException(Failure.REPLAY)
+            outboundInitialised = true
+            outboundSequence = sequence
+            outboundRoc = nextRoc
+            outboundWindow.accept(index)
+            return index
         }
 
-        private fun getBit(distance: Int): Boolean = (received[distance / 64] ushr (distance % 64) and 1L) != 0L
-        private fun setBit(distance: Int) { received[distance / 64] = received[distance / 64] or (1L shl (distance % 64)) }
+        fun inboundIndex(sequence: Int): Long {
+            val highest = inboundWindow.highestIndex
+            if (highest < 0L) return sequence.toLong()
+            val localRoc = highest ushr 16
+            val localSequence = highest and 0xffffL
+            val guessedRoc = when {
+                localSequence < SEQUENCE_HALF && sequence - localSequence > SEQUENCE_HALF ->
+                    if (localRoc > 0L) localRoc - 1 else 0L
+                localSequence >= SEQUENCE_HALF && localSequence - sequence > SEQUENCE_HALF -> localRoc + 1
+                else -> localRoc
+            }
+            if (guessedRoc < 0L || guessedRoc > MAX_ROC) throw SrtpException(Failure.REPLAY)
+            return (guessedRoc shl 16) or sequence.toLong()
+        }
+
+        fun seen(index: Long): Boolean = inboundWindow.seen(index)
+
+        fun accept(index: Long) = inboundWindow.accept(index)
     }
 
     private class RtcpState(private val windowSize: Int) {
+        private val window = ReplayWindow(windowSize)
         var outboundIndex = -1
-        var highestIndex = -1L
-        val received = LongArray((windowSize + 63) / 64)
 
         fun nextOutboundIndex(): Long {
             if (outboundIndex == SRTCP_INDEX_MASK) throw SrtpException(Failure.KEY_EXPIRED)
@@ -414,56 +451,9 @@ class SrtpSession(
             return outboundIndex.toLong()
         }
 
-        fun seen(index: Int): Boolean {
-            if (highestIndex < 0) return false
-            val distance = highestIndex - index.toLong()
-            return distance >= 0 && distance < windowSize && getBit(distance.toInt())
-        }
+        fun seen(index: Int): Boolean = window.seen(index.toLong())
 
-        fun accept(index: Int) {
-            if (highestIndex < 0) {
-                highestIndex = index.toLong()
-                setBit(0)
-                return
-            }
-            val delta = index.toLong() - highestIndex
-            if (delta > 0) {
-                shift(delta)
-                highestIndex = index.toLong()
-                setBit(0)
-            } else {
-                val distance = -delta
-                if (distance >= windowSize || getBit(distance.toInt())) throw SrtpException(Failure.REPLAY)
-                setBit(distance.toInt())
-            }
-        }
-
-        private fun shift(delta: Long) {
-            if (delta >= windowSize) {
-                received.fill(0)
-                return
-            }
-            val bits = delta.toInt()
-            val words = bits / 64
-            val remainder = bits % 64
-            for (i in received.indices.reversed()) {
-                var value = if (i >= words) received[i - words] else 0L
-                if (remainder != 0) {
-                    val lower = if (i > words) received[i - words - 1] else 0L
-                    value = (value shl remainder) or (lower ushr (64 - remainder))
-                }
-                received[i] = value
-            }
-            val extraBits = received.size * 64 - windowSize
-            if (extraBits > 0) received[received.lastIndex] = received.last() and (-1L ushr extraBits)
-        }
-
-        private fun getBit(distance: Int): Boolean =
-            (received[distance / 64] ushr (distance % 64) and 1L) != 0L
-
-        private fun setBit(distance: Int) {
-            received[distance / 64] = received[distance / 64] or (1L shl (distance % 64))
-        }
+        fun accept(index: Int) = window.accept(index.toLong())
     }
 
     private companion object {

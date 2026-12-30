@@ -54,6 +54,8 @@ data class Computer(
     val tunnelUsername: String = "",
     val tunnelPasswordCipher: String? = null,
     val tunnelKeyName: String? = null,
+    /** True once this exact target has completed an SRP login, so Diffie-Hellman is refused. */
+    val provenSrp: Boolean = false,
 ) {
     val displayName: String get() = name.ifBlank { host }
     /** SSH tunnel host: its own address, or this computer's. */
@@ -87,6 +89,20 @@ internal data class SavedComputer(
     /** JPEG of the last frame a session showed, or null before the first connection. */
     val thumbnail: ByteArray? = null,
 )
+
+/** Records that [computerId] has completed SRP authentication on its current target. */
+fun markProvenSrp(context: Context, computerId: String) {
+    try {
+        ComputerStore(context).use { store ->
+            val values = ContentValues().apply { put("proven_srp", 1) }
+            if (store.writableDatabase.update("computers", values, "id = ?", arrayOf(computerId)) > 0) {
+                LibraryUpdates.notifyChanged()
+            }
+        }
+    } catch (_: SQLiteException) {
+        // A full disk must not break an established session.
+    }
+}
 
 /** Called on an I/O dispatcher on the first frame. A late frame cannot recreate a deleted record. */
 fun markConnected(context: Context, computer: Computer, lastMode: String? = null) {
@@ -140,6 +156,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
                 password_cipher TEXT, tunnel_enabled INTEGER NOT NULL DEFAULT 0,
                 tunnel_host TEXT NOT NULL DEFAULT '', tunnel_port INTEGER NOT NULL DEFAULT 22,
                 tunnel_username TEXT NOT NULL DEFAULT '', tunnel_password_cipher TEXT, tunnel_key_name TEXT,
+                proven_srp INTEGER NOT NULL DEFAULT 0,
                 last_mode TEXT, thumbnail BLOB
             )""",
         )
@@ -152,7 +169,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
         val sql = """SELECT id, name, host, port, account, read_only, service, last_connected, mode, quality,
             display_kind, prefers_retina, hdr_enabled, secondary_display, audio_enabled, clipboard_enabled, protection,
             password_cipher, tunnel_enabled, tunnel_host, tunnel_port, tunnel_username, tunnel_password_cipher,
-            tunnel_key_name, last_mode, thumbnail FROM computers ORDER BY rowid"""
+            tunnel_key_name, last_mode, thumbnail, proven_srp FROM computers ORDER BY rowid"""
         return readableDatabase.rawQuery(sql, null).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -175,6 +192,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
                         tunnelUsername = cursor.getString(21).orEmpty(),
                         tunnelPasswordCipher = cursor.getString(22),
                         tunnelKeyName = cursor.getString(23),
+                        provenSrp = cursor.getInt(26) != 0,
                     )
                     add(SavedComputer(computer, cursor.getString(6), if (cursor.isNull(7)) null else cursor.getLong(7),
                         cursor.getString(24), if (cursor.isNull(25)) null else cursor.getBlob(25)))
@@ -185,6 +203,13 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
 
     fun save(record: SavedComputer, original: SavedComputer?) {
         val computer = record.computer
+        val targetChanged = original != null &&
+            (original.computer.host != computer.host || original.computer.port != computer.port)
+        val provenSrp = if (targetChanged) {
+            false
+        } else {
+            computer.provenSrp || (original?.computer?.provenSrp == true)
+        }
         val values = ContentValues().apply {
             put("id", computer.id)
             put("name", computer.name)
@@ -209,8 +234,9 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
             put("tunnel_username", computer.tunnelUsername)
             put("tunnel_password_cipher", computer.tunnelPasswordCipher)
             put("tunnel_key_name", computer.tunnelKeyName)
+            put("proven_srp", if (provenSrp) 1 else 0)
             put("last_mode", record.lastMode)
-            if (original?.computer?.host != computer.host || original.computer.port != computer.port) {
+            if (targetChanged) {
                 putNull("last_connected")
                 putNull("thumbnail")
             }

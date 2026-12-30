@@ -36,12 +36,14 @@ internal class VideoOutputDrain(
                     if (worker !== Thread.currentThread()) return@thread
                     when {
                         index == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
-                        index < 0 -> sawOutput = true
+                        // INFO_OUTPUT_FORMAT_CHANGED / INFO_OUTPUT_BUFFERS_CHANGED are not frames:
+                        // counting them would reset the stall watchdog while no picture ever arrives.
+                        index < 0 -> Unit
                         else -> {
-                            sawOutput = true
                             val render = isFrame(info.size, info.flags)
                             codec.releaseOutputBuffer(index, render)
                             if (render) {
+                                sawOutput = true
                                 picture = synchronized(pendingLock) { pending.remove(info.presentationTimeUs) }
                                 if (picture != null) {
                                     val size = synchronized(owner) { dimensions() }
@@ -89,7 +91,8 @@ internal class VideoOutputDrain(
                     if (worker !== Thread.currentThread()) return@thread
                     try {
                         val output = poll()
-                        sawOutput = output != null
+                        // Only an output with a timestamp is a decoded frame; metadata slots are not.
+                        sawOutput = output?.timestampUs != null
                         val hasPending = synchronized(pendingLock) { pending.isNotEmpty() }
                         if (output == null) delay = if (!hasPending) 50_000_000L else 2_000_000L
                         output?.timestampUs?.let { ts ->

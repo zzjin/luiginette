@@ -8,6 +8,7 @@ import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -23,6 +24,7 @@ import kotlinx.coroutines.withTimeout
 import org.connectbot.sshlib.StreamForwarder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -106,6 +108,68 @@ class SshChannelTest {
                 throw AssertionError("output write stayed blocked after writer failure", timeout)
             }
             assertTrue("expected IOException, got $error", error is IOException)
+        } finally {
+            executor.shutdownNow()
+            channel.close()
+            scope.cancel()
+            inbound.cancel(IOException("closed"))
+            outbound.cancel(IOException("closed"))
+        }
+    }
+
+    @Test
+    fun readTimeoutThrowsSocketTimeoutAndKeepsStreamUsable() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val inbound = ByteChannel(autoFlush = true)
+        val outbound = ByteChannel(autoFlush = true)
+        val channel = SshChannel(scope, outbound, inbound, NoopForwarder())
+        try {
+            assertThrows(IllegalArgumentException::class.java) { channel.readTimeoutMs = -1 }
+            channel.readTimeoutMs = 80
+            val input = channel.inputStream()
+            val started = System.nanoTime()
+            val error = runCatching { input.read(ByteArray(16)) }.exceptionOrNull()
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            assertTrue("expected SocketTimeoutException, got $error", error is SocketTimeoutException)
+            assertTrue("timeout took ${elapsedMs}ms", elapsedMs in 40..2_000)
+
+            channel.readTimeoutMs = 2_000
+            val payload = "after-timeout".toByteArray()
+            inbound.writeFully(payload)
+            val buffer = ByteArray(payload.size)
+            var offset = 0
+            while (offset < buffer.size) {
+                val count = input.read(buffer, offset, buffer.size - offset)
+                assertTrue("stream closed after timeout", count > 0)
+                offset += count
+            }
+            assertArrayEquals(payload, buffer)
+        } finally {
+            channel.close()
+            scope.cancel()
+            inbound.cancel(IOException("closed"))
+            outbound.cancel(IOException("closed"))
+        }
+    }
+
+    @Test
+    fun closeUnblocksBlockingReadWithEof() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val inbound = ByteChannel(autoFlush = true)
+        val outbound = ByteChannel(autoFlush = true)
+        val channel = SshChannel(scope, outbound, inbound, NoopForwarder())
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            channel.readTimeoutMs = 0
+            val input = channel.inputStream()
+            val future = executor.submit<Int> { input.read(ByteArray(16)) }
+            delay(100)
+            val started = System.nanoTime()
+            channel.close()
+            val result = future.get(2, TimeUnit.SECONDS)
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            assertEquals(-1, result)
+            assertTrue("close wake-up took ${elapsedMs}ms", elapsedMs < 1_500)
         } finally {
             executor.shutdownNow()
             channel.close()

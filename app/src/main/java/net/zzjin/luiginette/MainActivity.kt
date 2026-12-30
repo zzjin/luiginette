@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -42,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -158,6 +160,18 @@ private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt)
     val failure = attempt.failure
     val prompt = attempt.prompt
     val live = state.stage == Stage.LIVE && failure == null && !attempt.reconnecting
+    val activity = LocalActivity.current
+    DisposableEffect(activity, live) {
+        // Watching a remote screen is not idle, even with no touches (mirrors SessionScreen.swift).
+        if (live) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
     // High Performance only publishes the first decoded picture after it has a Surface.
     // Keep the desktop surface composed behind the connecting screen while waiting for it,
     // without exposing its controls or semantics until the session is actually live.
@@ -185,7 +199,7 @@ private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt)
                     val picked = attempt.transfer.document
                     if (picked != null) {
                         attempt.transfer.armDrag()
-                        attempt.beginDragMode(listOf(picked.name))
+                        attempt.beginDragMode(attempt.transfer.pendingNames.ifEmpty { listOf(picked.name) })
                     }
                 }
                 if (prompt != null && prompt.fileLogin) {

@@ -45,8 +45,9 @@ class VirtualDisplaySizerTest {
         deviceScale: Double,
         limits: DisplayLimits = macLimits,
         retina: Boolean = true,
+        zoom: DisplayZoom = DisplayZoom.STANDARD,
     ): VirtualDisplaySizer.Proposal =
-        checkNotNull(VirtualDisplaySizer.proposal(width, height, deviceScale, limits, retina))
+        checkNotNull(VirtualDisplaySizer.proposal(width, height, deviceScale, limits, retina, zoom))
 
     @Test fun aPhoneHeldUprightGetsAPortraitDisplayOfTwiceItsPoints() {
         val proposal = propose(402.0, 874.0, deviceScale = 3.0)
@@ -226,6 +227,44 @@ class VirtualDisplaySizerTest {
         assertNull(sizer.nextDeadline)
         sizer.paneChanged(874.0, 402.0, 3.0, 3.0)
         assertNotNull(sizer.poll(4.0))
+    }
+
+    @Test fun moreSpaceFallsBackToScaleOneWhenRetinaIsWidthCapped() {
+        val standard = propose(1032.0, 1376.0, 2.0)
+        assertEquals(2, standard.request.scale)
+        assertEquals(810 to 1080, standard.request.width to standard.request.height)
+
+        val more = propose(1032.0, 1376.0, 2.0, zoom = DisplayZoom.MORE_SPACE)
+        assertEquals(1, more.request.scale)
+        assertEquals(1376 to 1834, more.request.width to more.request.height)
+        assertTrue(more.request.width > standard.request.width * 1.5)
+        assertEquals(0.75, more.residualZoom, 1e-6)
+
+        // Without the pixel cap the 2x request is not "short" and stays at Retina scale.
+        val roomy = propose(1032.0, 1376.0, 2.0, limits = roomyLimits, zoom = DisplayZoom.MORE_SPACE)
+        assertEquals(2, roomy.request.scale)
+        assertEquals(1376 to 1834, roomy.request.width to roomy.request.height)
+        assertEquals(0.75, roomy.residualZoom, 0.01)
+    }
+
+    @Test fun zoomChangesDebounceAndProposalEvenForTheSamePane() {
+        val sizer = VirtualDisplaySizer(limits = macLimits, zoom = DisplayZoom.STANDARD)
+        sizer.paneChanged(1032.0, 1376.0, 2.0, 0.0)
+        val standard = checkNotNull(sizer.poll(0.35))
+        assertEquals(2, standard.request.scale)
+
+        sizer.zoom = DisplayZoom.MORE_SPACE
+        sizer.paneChanged(1032.0, 1376.0, 2.0, 1.0)
+        val more = checkNotNull(sizer.poll(1.35))
+        assertEquals(1, more.request.scale)
+        assertEquals(1376, more.request.width)
+    }
+
+    @Test fun isPixelSizeCloseEnoughChecksBothAxesAndPositiveSizes() {
+        assertTrue(VirtualDisplaySizer.isPixelSizeCloseEnough(2000, 1200, 1840, 1140))
+        assertFalse(VirtualDisplaySizer.isPixelSizeCloseEnough(2000, 1200, 1838, 1200))
+        assertFalse(VirtualDisplaySizer.isPixelSizeCloseEnough(0, 1200, 0, 1200))
+        assertFalse(VirtualDisplaySizer.isPixelSizeCloseEnough(2000, 1200, 0, 1200))
     }
 
     @Test fun isCloseEnoughToleratesEightPercentPixelChangesAtMatchingScaleAndHdr() {

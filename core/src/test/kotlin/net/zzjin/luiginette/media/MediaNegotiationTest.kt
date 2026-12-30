@@ -123,6 +123,25 @@ class MediaNegotiationTest {
         assertThrows(IllegalArgumentException::class.java) { MediaNegotiation.parseOffer(malformed) }
     }
 
+    @Test fun offerReusesSessionIdAndEncodesPerLegHdrAndNonZeroSsrcs() {
+        val session = java.util.UUID.randomUUID()
+        val message = MediaNegotiation.offerPixels(
+            listOf(1600 to 1000, 1280 to 800),
+            MediaVideoCodec.HEVC,
+            listOf(true, false),
+            sessionId = session,
+        )
+        val parsed = MediaNegotiation.parseOffer(message)
+        assertEquals(session, parsed.sessionId)
+        assertEquals(listOf(true, false), parsed.videos.map { it.offersHdr })
+        assertTrue(parsed.audioSsrc != 0L)
+        assertTrue(parsed.videos.all { it.ssrc != 0L })
+        val single = MediaNegotiation.offer(
+            800, 600, 1, MediaVideoCodec.HEVC, false, 1, 7, session,
+        )
+        assertEquals(session, MediaNegotiation.parseOffer(single).sessionId)
+    }
+
     private fun u16(bytes: ByteArray, offset: Int): Int =
         ((bytes[offset].toInt() and 0xff) shl 8) or (bytes[offset + 1].toInt() and 0xff)
 
@@ -177,6 +196,17 @@ class RtpPacketTest {
         val parsed = RtpPacket.parse(bytes("90 64 00 01 00 00 00 01 00 00 00 02 be de 00 01 aa bb cc dd cc"))
         assertEquals(null, parsed.mediaControl)
         assertArrayEquals(byteArrayOf(0xcc.toByte()), parsed.payload)
+    }
+
+    @Test fun truncatedAppleExtensionKeepsPayloadAndDropsMediaControl() {
+        val parsed = RtpPacket.parse(bytes(
+            "90 64 00 01 00 00 00 01 00 00 00 02 " +
+                "93 03 00 01 78 56 34 12 aa",
+        ))
+        assertEquals(null, parsed.mediaControl)
+        assertFalse(parsed.wantsAcknowledgement)
+        assertFalse(parsed.isRefresh)
+        assertArrayEquals(byteArrayOf(0xaa.toByte()), parsed.payload)
     }
 
     private fun bytes(value: String): ByteArray = value.split(Regex("\\s+")).map { it.toInt(16).toByte() }.toByteArray()

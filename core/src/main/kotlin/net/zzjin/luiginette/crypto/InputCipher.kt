@@ -10,16 +10,31 @@ import java.nio.ByteBuffer
 import javax.crypto.Cipher
 
 /**
- * EncryptedInputEvent (0x10) under the record key, not the login key. The flags are zero so the
- * Mac maps keysyms and counts clicks. `micros` is the unsigned 32-bit interval since the last event.
+ * EncryptedInputEvent (0x10) under the record key, not the login key. Pointer events and
+ * keysym-only key events use plain flags (the Mac maps keysyms and counts clicks itself); key
+ * events carrying a macOS virtual key code use flags 0x03. `micros` is the unsigned 32-bit
+ * interval since the last event.
  */
 class InputCipher(key: ByteArray) {
     private val cipher = ecb(key, Cipher.ENCRYPT_MODE)
 
-    fun key(keysym: Int, down: Boolean, micros: Int): ByteArray {
+    fun key(keysym: Int, down: Boolean, micros: Int): ByteArray =
+        key(keysym, down, micros, virtualKeyCode = null, keyboardType = 0)
+
+    fun key(
+        keysym: Int,
+        down: Boolean,
+        micros: Int,
+        virtualKeyCode: Int?,
+        keyboardType: Int,
+    ): ByteArray {
         val block = ByteBuffer.allocate(16)
         block.put(0xff.toByte()).put(if (down) 1 else 0).putInt(keysym).putInt(micros)
-        return message(block.array())
+        block.putShort(0)
+        block.putShort(keyboardType.toShort())
+        block.putShort((virtualKeyCode ?: 0).toShort())
+        val flags = if (virtualKeyCode != null) KEY_CODE_FLAGS else PLAIN_FLAGS
+        return message(block.array(), flags)
     }
 
     /** Coordinates are remote pixels; mask bits 0, 1 and 2 mean left, right and centre. */
@@ -28,15 +43,20 @@ class InputCipher(key: ByteArray) {
         val block = ByteBuffer.allocate(16)
         block.position(6)
         block.putInt(micros).put(0xff.toByte()).put(mask.toByte()).putShort(x.toShort()).putShort(y.toShort())
-        return message(block.array())
+        return message(block.array(), PLAIN_FLAGS)
     }
 
     @Synchronized
-    private fun message(block: ByteArray): ByteArray {
+    private fun message(block: ByteArray, flags: Int): ByteArray {
         try {
-            return byteArrayOf(0x10, 0) + cipher.doFinal(block)
+            return byteArrayOf(0x10, flags.toByte()) + cipher.doFinal(block)
         } finally {
             block.fill(0)
         }
+    }
+
+    companion object {
+        const val PLAIN_FLAGS = 0x00
+        const val KEY_CODE_FLAGS = 0x03
     }
 }

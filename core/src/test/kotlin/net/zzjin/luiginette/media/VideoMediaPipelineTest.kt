@@ -225,7 +225,7 @@ class VideoMediaPipelineTest {
                 val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1300)
                 while (System.nanoTime() < until) {
                     val packet = feedback.unprotectRtcp(receive(remote))
-                    assertEquals(32, packet.size)
+                    assertTrue(packet.size == 32 || packet.size == 44)
                 }
                 assertTrue(pictures.isEmpty())
                 sendPicture(4, 8, false)
@@ -235,6 +235,57 @@ class VideoMediaPipelineTest {
                 pipeline.decoderLost()
                 pipeline.decoded(current)
                 val pli = nextFeedback()
+                assertEquals(12, pli.size)
+                assertEquals(0x81ce0002.toInt(), ByteBuffer.wrap(pli).int)
+            }
+        }
+    }
+
+    @Test fun keyframeDoesNotClearRefreshAckAndDecoderSkippedPrefersRefreshOverPli() {
+        val master = ByteArray(46) { it.toByte() }
+        val sender = SrtpSession(SrtpSession.Direction.OUTBOUND, master)
+        val feedback = SrtpSession(SrtpSession.Direction.INBOUND, master)
+        val pictures = java.util.concurrent.LinkedBlockingQueue<MediaPicture>()
+        DatagramSocket(0).use { remote ->
+            remote.soTimeout = 3_000
+            VideoMediaPipeline(
+                InetAddress.getLoopbackAddress(), MediaReply.Ports(0, remote.localPort, null, listOf(false)),
+                video(master).copy(codec = MediaVideoCodec.HEVC), { pictures.add(it) },
+            ).use { pipeline ->
+                pipeline.startReceiving(0)
+                fun sendKeyframe(seq: Int, timestamp: Int) {
+                    val payload = byteArrayOf(96, 1, 0, 2, 66, 1, 0, 2, 68, 1, 0, 2, 38, 1)
+                    val packet = rtp(seq, timestamp, true, payload, 0x0a0b_0c0d, true)
+                    packet[1] = (128 or MediaVideoCodec.HEVC.payloadType).toByte()
+                    send(remote, pipeline.localPort, sender.protect(packet))
+                }
+                fun nextRestartRequest(): ByteArray {
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                    while (System.nanoTime() < deadline) {
+                        val packet = feedback.unprotectRtcp(receive(remote))
+                        if (packet[1].toInt() and 0xff == 206) return packet
+                    }
+                    error("No restart request")
+                }
+                sendKeyframe(1, 1)
+                val first = requireNotNull(pictures.poll(2, TimeUnit.SECONDS))
+                pipeline.decoded(first)
+                val ackDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                while (true) {
+                    val packet = feedback.unprotectRtcp(receive(remote))
+                    if (packet.size == 16 && (packet[1].toInt() and 0xff) == 204) break
+                    if (System.nanoTime() >= ackDeadline) error("No acknowledgement")
+                }
+                // A later keyframe must not clear the refresh capability enabled by the ACK.
+                sendKeyframe(2, 2)
+                requireNotNull(pictures.poll(2, TimeUnit.SECONDS))
+                Thread.sleep(1_150)
+                pipeline.decoderSkipped()
+                val refresh = nextRestartRequest()
+                assertEquals(16, refresh.size)
+                assertEquals(0x82ce0003.toInt(), ByteBuffer.wrap(refresh).int)
+                pipeline.decoderLost()
+                val pli = nextRestartRequest()
                 assertEquals(12, pli.size)
                 assertEquals(0x81ce0002.toInt(), ByteBuffer.wrap(pli).int)
             }

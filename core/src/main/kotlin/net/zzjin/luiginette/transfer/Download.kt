@@ -13,6 +13,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.file.Files
+import java.nio.file.Paths
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 
@@ -98,11 +101,15 @@ class DownloadReceiver(private val stagingDir: File) {
     // Open item state.
     private var topFile: File? = null
     private val openFolders = mutableListOf<File>()
+    private val openFolderModes = mutableListOf<Int>()
+    private val openFolderModified = mutableListOf<Long>()
     private var currentFile: File? = null
     private var currentOut: FileOutputStream? = null
     private var currentDataRemaining = 0L
     private var currentResourceRemaining = 0L
     private var currentIsFolder = false
+    private var currentMode = 0
+    private var currentModifiedMillis = 0L
     private var finishedFlag = false
 
     @Synchronized
@@ -113,7 +120,7 @@ class DownloadReceiver(private val stagingDir: File) {
         val fields = ByteBuffer.wrap(body, header.bodyOffset, body.size - header.bodyOffset)
         return when (header.command) {
             FileTransferWire.SUMMARY -> {
-                require(!sawSummary) { "Duplicate summary" }
+                if (sawSummary || sawTop) throw DownloadException("Unexpected transfer summary", -1)
                 sawSummary = true
                 require(fields.remaining() >= 52) { "Short summary" }
                 fields.int // singleFile
@@ -126,7 +133,11 @@ class DownloadReceiver(private val stagingDir: File) {
                 progressStep()
             }
             FileTransferWire.DATA -> {
-                data(fields.int, ByteArray(fields.remaining()).also { fields.get(it) })
+                if (fields.remaining() < 4) throw DownloadException("Short data piece", -1)
+                val count = fields.int
+                if (count !in 0..65_536) throw DownloadException("File data piece of $count bytes", -1)
+                require(count == fields.remaining()) { "Data chunk size mismatch" }
+                data(count, ByteArray(count).also { fields.get(it) })
                 progressStep()
             }
             FileTransferWire.COMPRESSED_DATA -> {
@@ -139,7 +150,7 @@ class DownloadReceiver(private val stagingDir: File) {
                 finish(status)
             }
             FileTransferWire.PROGRESS -> Step.Continue // Upload-direction only; ignore here.
-            FileTransferWire.RECEIVED -> Step.Continue
+            FileTransferWire.RECEIVED -> throw DownloadException("Unexpected upload receipt during download", -1)
             else -> throw DownloadException("Unexpected file-transfer command ${header.command}")
         }
     }
@@ -164,34 +175,50 @@ class DownloadReceiver(private val stagingDir: File) {
         fields.position(fields.position() + 32) // finder info
         val resourceSize = fields.long
         val dataSize = fields.long
-        repeat(5) { fields.long } // dates
+        fields.long // created
+        val modifiedRaw = fields.long
+        fields.long // attributes modified
+        fields.long // accessed
+        fields.long // backed up
         fields.short // flags
         val depth = fields.short.toInt() and 0xffff
         val mode = fields.short.toInt() and 0xffff
         fields.int // 0x7e constant
         val nameLength = fields.short.toInt() and 0xffff
-        val targetLengthField = fields.short.toInt() and 0xffff
+        fields.short // Target length field; only dataSize is authoritative.
         require(nameLength in 1..1024 && fields.remaining() >= nameLength) { "Bad item name length" }
         val wireName = ByteArray(nameLength).also { fields.get(it) }.toString(Charsets.UTF_8)
         val name = wireName.map { if (it == '/') ':' else if (it == ':') '/' else it }.joinToString("")
         validateName(name)
+        if (depth == 0 && sawTop) throw DownloadException("Multiple top-level items refused", -1)
         // The name NUL is consumed only for symlinks by the Mac's writer; a following target
         // (symlinks) uses dataSize bytes. Folder/file items carry no target bytes.
         var target: String? = null
         if (kind == 3) {
+            // Check the full 64-bit length before narrowing: a truncated Int must not bypass it.
+            if (dataSize !in 0L..0x3ffL) throw DownloadException("Bad symlink target length $dataSize", -1)
+            if (depth == 0) throw DownloadException("Top-level symbolic link refused", -1)
+            if (dataSize == 0L) throw DownloadException("Empty symbolic link target", -1)
             if (fields.remaining() > 0 && fields.get(fields.position()).toInt() == 0) fields.get()
             val targetLength = dataSize.toInt()
-            require(targetLength in 0..0x3ff && fields.remaining() >= targetLength) { "Bad symlink target" }
-            target = ByteArray(targetLength).also { fields.get(it) }.toString(Charsets.UTF_8)
+            if (fields.remaining() < targetLength) throw DownloadException("Truncated symlink target", -1)
+            val targetBytes = ByteArray(targetLength).also { fields.get(it) }
+            target = try {
+                targetBytes.decodeToString(throwOnInvalidSequence = true)
+            } catch (_: CharacterCodingException) {
+                throw DownloadException("Bad symlink target text", -1)
+            }
+            receivedBytes += targetLength
         }
 
         require(depth <= MAX_DEPTH) { "Item nesting too deep" }
-        while (openFolders.size > depth) openFolders.removeAt(openFolders.lastIndex)
+        trimFolders(depth)
         val parent = when {
             depth == 0 -> stagingDir
             else -> openFolders.getOrNull(depth - 1) ?: throw DownloadException("Item depth $depth has no folder")
         }
         val path = File(parent, name)
+        val modifiedMillis = carbonMillis(modifiedRaw)
         when (kind) {
             1 -> {
                 parent.mkdirs()
@@ -200,6 +227,8 @@ class DownloadReceiver(private val stagingDir: File) {
                 currentDataRemaining = dataSize
                 currentResourceRemaining = resourceSize
                 currentIsFolder = false
+                currentMode = mode
+                currentModifiedMillis = modifiedMillis
                 if (!sawTop) {
                     sawTop = true
                     topFile = path
@@ -212,18 +241,29 @@ class DownloadReceiver(private val stagingDir: File) {
                     topFile = path
                 }
                 // folderStack[d] is the folder an item at depth d+1 lives under.
-                while (openFolders.size > depth) openFolders.removeAt(openFolders.lastIndex)
-                if (openFolders.size == depth) openFolders.add(path) else openFolders[depth] = path
+                if (openFolders.size == depth) {
+                    openFolders.add(path)
+                    openFolderModes.add(mode)
+                    openFolderModified.add(modifiedMillis)
+                } else {
+                    openFolders[depth] = path
+                    openFolderModes[depth] = mode
+                    openFolderModified[depth] = modifiedMillis
+                }
                 currentIsFolder = true
                 currentFile = null
                 currentOut = null
             }
             3 -> {
-                // Symlinks are refused rather than created: the download continues without them.
-                // (Top-level links are always refused, matching the reference.)
-                if (depth == 0) {
-                    sawTop = true
-                    topFile = path
+                val linkTarget = target ?: throw DownloadException("Missing symbolic link target", -1)
+                if (!staysInside(linkTarget, depth)) {
+                    throw DownloadException("Symbolic link escapes transfer root", -1)
+                }
+                parent.mkdirs()
+                try {
+                    Files.createSymbolicLink(path.toPath(), Paths.get(linkTarget))
+                } catch (error: IOException) {
+                    throw DownloadException("Could not create symbolic link: ${error.message}", -1)
                 }
                 currentFile = null
                 currentOut = null
@@ -254,6 +294,7 @@ class DownloadReceiver(private val stagingDir: File) {
 
     private fun finish(status: Int): Step {
         closeCurrent()
+        trimFolders(0)
         finishedFlag = true
         inflater.end()
         val top = topFile ?: throw DownloadException("Download ended with no item", status.takeIf { it != 0 })
@@ -276,9 +317,61 @@ class DownloadReceiver(private val stagingDir: File) {
         if (file != null && (currentDataRemaining > 0 || currentResourceRemaining > 0)) {
             throw DownloadException("File ended ${currentDataRemaining + currentResourceRemaining} bytes short")
         }
+        if (file != null) restoreMetadata(file, currentMode, currentModifiedMillis)
         currentFile = null
         currentDataRemaining = 0
         currentResourceRemaining = 0
+        currentMode = 0
+        currentModifiedMillis = 0L
+    }
+
+    private fun trimFolders(depth: Int) {
+        while (openFolders.size > depth) {
+            val folder = openFolders.removeAt(openFolders.lastIndex)
+            val mode = openFolderModes.removeAt(openFolderModes.lastIndex)
+            val modified = openFolderModified.removeAt(openFolderModified.lastIndex)
+            restoreMetadata(folder, mode, modified)
+        }
+    }
+
+    private fun restoreMetadata(file: File, posixMode: Int, modifiedAtMillis: Long) {
+        if (modifiedAtMillis > 0) file.setLastModified(modifiedAtMillis)
+        file.setReadable(true)
+        file.setWritable(true)
+        if (posixMode and 0x49 != 0) file.setExecutable(true)
+    }
+
+    // Carbon UTCDateTime: 48 bits of seconds since 1904 and 16 bits of fractional seconds.
+    private fun carbonMillis(raw: Long): Long {
+        if (raw <= 0L) return 0L
+        val seconds = raw ushr 16
+        val fraction = raw and 0xffffL
+        val epochSecond = seconds - 2_082_844_800L
+        if (epochSecond < 0L) return 0L
+        return epochSecond * 1000L + fraction * 1000L / 65_536L
+    }
+
+    /**
+     * Rejects absolute targets, NULs and links that would climb above the transfer's top folder.
+     * Leading `..` components may climb only through folders this transfer created.
+     */
+    private fun staysInside(target: String, depth: Int): Boolean {
+        if (target.isEmpty() || target.startsWith("/") || '\u0000' in target) return false
+        var remainingDepth = depth - 1
+        for (component in target.split('/')) {
+            when (component) {
+                "", "." -> Unit
+                ".." -> {
+                    if (remainingDepth == 0) return false
+                    remainingDepth--
+                }
+                else -> {
+                    if ('\u0000' in component) return false
+                    remainingDepth++
+                }
+            }
+        }
+        return true
     }
 
     /** One persistent zlib stream; each piece inflates to exactly its announced length. */

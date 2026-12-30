@@ -71,6 +71,36 @@ class CurtainTest {
         )
     }
 
+    @Test fun localObserveModeDoesNotLookLikeServerReadOnly() {
+        assertEquals(
+            Curtain.UnavailableReason.NONE,
+            Curtain.unavailableReason(
+                flags = 0x6,
+                serverReadOnly = false,
+                localObserveMode = true,
+                highPerformance = false,
+            ),
+        )
+        assertEquals(
+            Curtain.UnavailableReason.NOT_PERMITTED,
+            Curtain.unavailableReason(
+                flags = 0x6,
+                serverReadOnly = true,
+                localObserveMode = true,
+                highPerformance = false,
+            ),
+        )
+        assertEquals(
+            Curtain.UnavailableReason.REQUIRES_STANDARD,
+            Curtain.unavailableReason(
+                flags = 0x6,
+                serverReadOnly = false,
+                localObserveMode = true,
+                highPerformance = true,
+            ),
+        )
+    }
+
     @Test fun controlModeWireValues() {
         assertArrayEquals(byteArrayOf(0x0a, 0, 0, 0), ControlMode.OBSERVE.message())
         assertArrayEquals(byteArrayOf(0x0a, 0, 0, 1), ControlMode.CONTROL.message())

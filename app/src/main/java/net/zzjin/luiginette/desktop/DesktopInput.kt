@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import net.zzjin.luiginette.interaction.Auxiliary
 import net.zzjin.luiginette.interaction.Keyboard
+import net.zzjin.luiginette.interaction.KeyEvent as RemoteKeyEvent
 import net.zzjin.luiginette.interaction.Latch
 import net.zzjin.luiginette.interaction.Layout
 import net.zzjin.luiginette.interaction.Pixel
@@ -91,6 +92,7 @@ interface DesktopActions {
     fun signOutFiles() {}
     fun sftpOpen(path: String) {}
     fun sftpParent() {}
+    fun sftpReload() {}
     fun sftpDownload(remotePath: String) {}
     fun sftpUpload(uri: Uri, remoteDirectory: String) {}
     fun sftpUpload(uris: List<Uri>, remoteDirectory: String) {
@@ -100,11 +102,19 @@ interface DesktopActions {
     fun detachVideoSurface(surface: Surface)
     fun attachSecondVideoSurface(surface: Surface, width: Int, height: Int) {}
     fun detachSecondVideoSurface(surface: Surface) {}
+    fun canUseHdr(): Boolean = true
     fun hdrEnabled(): Boolean = true
     fun setHdrEnabled(enabled: Boolean) {}
+    fun isFitToDeviceDisplay(): Boolean = true
+    fun displayZoom(): net.zzjin.luiginette.interaction.DisplayZoom = preferences.displayZoom
+    fun setDisplayZoom(zoom: net.zzjin.luiginette.interaction.DisplayZoom) {}
     fun selectDisplay(id: Int?)
     fun selectedDocument(uri: Uri)
+    fun selectedDocuments(uris: List<Uri>) {
+        uris.forEach(::selectedDocument)
+    }
     fun key(keysym: Int, down: Boolean)
+    fun keyEvent(event: RemoteKeyEvent) = key(event.symbol, event.down)
     fun pointer(x: Int, y: Int, mask: Int)
     fun scroll(
         x: Int,
@@ -120,6 +130,10 @@ interface DesktopActions {
     fun sendClipboard(text: String)
     fun sendClipboard(text: net.zzjin.luiginette.clipboard.ClipboardContent) = sendClipboard(text.text)
     fun fetchClipboard()
+    fun pasteClipboard() {}
+    fun typePassword(secret: String, sendReturn: Boolean = false) {}
+    val canTypeLoginPassword: Boolean get() = false
+    fun typeLoginPassword(sendReturn: Boolean = false) {}
     fun disconnect()
     fun releaseInput()
 }
@@ -177,7 +191,7 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
     private var held = 0
     private var position: Pixel? = null
     private var remote = CursorUpdate()
-    val keyboard = Keyboard(actions::key, actions::text)
+    val keyboard = Keyboard(actions::key, actions::text, actions::keyEvent)
     var pointer: PointerInput? = null
         private set
     /** Snapshot state read during layout so projection sees the viewport configured in the same frame. */
@@ -222,6 +236,15 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
     var isPointerOverChrome: (Point) -> Boolean = { false }
     var naturalScrolling = actions.preferences.naturalScrolling
     var pointerSpeed = actions.preferences.pointerSpeed
+    var scrollSpeed = 1f
+    var remoteScale = 1f
+    /** Touching the remote picture zooms the local viewport by default; dedicated trackpad surfaces forward pinch/rotate. */
+    var forwardsPinchRotate = false
+        set(value) {
+            field = value
+            pointer?.forwardsPinchRotate = value
+            inset?.forwardsPinchRotate = value
+        }
     private var zoomAnimator: ValueAnimator? = null
     private var zoomAnimating = false
 
@@ -323,11 +346,17 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         input.naturalScrolling = naturalScrolling
         input.pointerSpeed = pointerSpeed
         input.pointerAcceleration = true
+        input.scrollSpeed = scrollSpeed
+        input.remoteScale = remoteScale
+        input.forwardsPinchRotate = forwardsPinchRotate
         inset?.let {
             it.configure(second?.layout ?: it.view.layout, relative, enabled)
             it.naturalScrolling = naturalScrolling
             it.pointerSpeed = pointerSpeed
             it.pointerAcceleration = true
+            it.scrollSpeed = scrollSpeed
+            it.remoteScale = remoteScale
+            it.forwardsPinchRotate = forwardsPinchRotate
         }
         if (remoteFrameChanged) {
             position = position?.takeIf(input::remoteCursor)
@@ -398,6 +427,28 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
 
     private fun wire(input: PointerInput) = input.apply {
         onScroll = ::scroll
+        onMagnify = { x, y, delta, phase ->
+            actions.gesture(3, x + (area?.left ?: 0), y + (area?.top ?: 0), delta, phase)
+        }
+        onRotate = { x, y, degrees, phase ->
+            actions.gesture(5, x + (area?.left ?: 0), y + (area?.top ?: 0), degrees, phase)
+        }
+        onEdgePush = edge@{ dir ->
+            if (primary == null || secondary == null || held != 0) return@edge false
+            when {
+                !onInset && dir > 0 -> {
+                    onInset = true
+                    publish()
+                    true
+                }
+                onInset && dir < 0 -> {
+                    onInset = false
+                    publish()
+                    true
+                }
+                else -> false
+            }
+        }
         onSmartMagnify = ::smartMagnify
         onLookUp = ::lookUp
         onShortcut = actions::performShortcut
@@ -480,7 +531,12 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     private var pointerGestureAnchor = Point(0f, 0f)
     private var pointerGestureLast = Point(0f, 0f)
     private var pointerPinchSpan: Float? = null
+    private var pointerPinchAnchor: Pixel? = null
+    private var pointerPinchPhase = 0L
     private var implicitPrimary = false
+    private var stylusDown = false
+    private var lastTouchReport: List<Finger>? = null
+    private var momentumTarget: PointerInput? = null
     private val tick = object : Runnable {
         override fun run() {
             val pointer = input.current ?: return
@@ -504,6 +560,30 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
             input.publish()
             syncPending(pointer)
         }
+    }
+    private val momentumTick = object : Runnable {
+        override fun run() {
+            val pointer = momentumTarget ?: return
+            val running = pointer.advanceMomentum(SystemClock.uptimeMillis())
+            input.publish()
+            if (running && pointer.momentumActive) {
+                postOnAnimation(this)
+            } else {
+                momentumTarget = null
+            }
+        }
+    }
+
+    private fun startMomentum(pointer: PointerInput) {
+        if (!pointer.momentumActive) return
+        momentumTarget = pointer
+        removeCallbacks(momentumTick)
+        postOnAnimation(momentumTick)
+    }
+
+    private fun stopMomentumTick() {
+        removeCallbacks(momentumTick)
+        momentumTarget = null
     }
 
     init {
@@ -620,12 +700,17 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     private fun cancelInput(discardEditor: Boolean = true) {
         removeCallbacks(tick)
         removeCallbacks(pendingTick)
+        stopMomentumTick()
         pendingTarget = null
         fingers.clear()
+        lastTouchReport = null
         resetPointers()
         pointerGesture = PointerGesture.None
         pointerPinchSpan = null
+        pointerPinchAnchor = null
+        pointerPinchPhase = 0L
         implicitPrimary = false
+        stylusDown = false
         if (discardEditor) editor?.invalidate()
         input.reset()
     }
@@ -674,11 +759,18 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         val action = event.actionMasked
         val changed = event.actionIndex
         fun at(index: Int) = Point(event.getX(index), event.getY(index))
-        if (action == MotionEvent.ACTION_DOWN) fingers.clear()
+        if (action == MotionEvent.ACTION_DOWN) {
+            fingers.clear()
+            lastTouchReport = null
+        }
+        val changedId = event.getPointerId(changed)
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            if (input.pixel(at(changed)) != null) {
+            val onDesktop = input.pixel(at(changed)) != null
+            if (onDesktop || fingers.isNotEmpty()) {
                 val slot = (0..4).firstOrNull { it !in fingers.values } ?: return
-                fingers[event.getPointerId(changed)] = slot
+                fingers[changedId] = slot
+            } else {
+                return
             }
         }
         val lifting = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
@@ -686,10 +778,17 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
             val index = event.findPointerIndex(id)
             if (index < 0) return@mapNotNull null
             val pixel = input.pixel(at(index), clip = true) ?: return@mapNotNull null
-            Finger(slot, pixel.x, pixel.y, !(lifting && index == changed))
+            Finger(slot, pixel.x, pixel.y, !(lifting && id == changedId))
         }
-        if (contacts.isNotEmpty()) input.actions.touch(contacts)
-        if (lifting) fingers.remove(event.getPointerId(changed))
+        if (contacts.isNotEmpty()) {
+            if (contacts != lastTouchReport) {
+                input.actions.touch(contacts)
+                lastTouchReport = contacts
+            }
+        } else {
+            lastTouchReport = null
+        }
+        if (lifting) fingers.remove(changedId)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -699,9 +798,13 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
             cancelInput(discardEditor = false)
             return true
         }
-        if (action == MotionEvent.ACTION_DOWN) requestFocus()
+        if (action == MotionEvent.ACTION_DOWN) {
+            stopMomentumTick()
+            requestFocus()
+        }
         if (isHardwarePointerEvent(event)) return pointerTouch(event)
         if (isStylusEvent(event)) return stylus(event)
+        if (stylusDown) return true
         if (action == MotionEvent.ACTION_DOWN) {
             val down = Point(event.x, event.y)
             input.select(down)
@@ -753,7 +856,7 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
                 } else if (first >= 0 && second >= 0) {
                     val a = event.findPointerIndex(first)
                     val b = event.findPointerIndex(second)
-                    if (a >= 0 && b >= 0) p.movePair(at(a), at(b))
+                    if (a >= 0 && b >= 0) p.movePair(at(a), at(b), time)
                 } else {
                     val a = event.findPointerIndex(first)
                     if (a >= 0) {
@@ -791,6 +894,7 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
                 }
             }
         }
+        if (p.momentumActive) startMomentum(p)
         input.publish()
         syncPending(p)
         return true
@@ -827,6 +931,8 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         MotionEvent.CLASSIFICATION_PINCH -> {
             pointerGestureAnchor = anchor
             pointerPinchSpan = null
+            pointerPinchAnchor = null
+            pointerPinchPhase = 0L
             input.select(anchor)
             PointerGesture.Pinch
         }
@@ -868,7 +974,9 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
                         input.publish()
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        input.current?.pointerScrollEnd(cancelled = action == MotionEvent.ACTION_CANCEL)
+                        val pointer = input.current
+                        pointer?.pointerScrollEnd(cancelled = action == MotionEvent.ACTION_CANCEL)
+                        if (pointer?.momentumActive == true) startMomentum(pointer)
                         pointerGesture = PointerGesture.None
                         input.publish()
                     }
@@ -888,14 +996,41 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
                     MotionEvent.ACTION_MOVE -> {
                         val factor = touchpadPinchFactor(event)
                         if (factor != null) {
-                            input.current?.pointerMagnify(factor, input.local(pointerGestureAnchor))
-                            input.publish()
+                            val pointer = input.current
+                            if (pointer?.trackpad == true && input.writable) {
+                                val anchor = pointerPinchAnchor ?: input.pixel(pointerGestureAnchor, clip = true)
+                                    ?.also { pointerPinchAnchor = it }
+                                if (anchor != null) {
+                                    val phase = if (pointerPinchPhase == 0L) 1L else 2L
+                                    pointerPinchPhase = phase
+                                    input.actions.gesture(
+                                        3, anchor.x.toInt(), anchor.y.toInt(),
+                                        (factor - 1f).toDouble(), phase,
+                                    )
+                                    input.publish()
+                                }
+                            } else {
+                                pointer?.pointerMagnify(factor, input.local(pointerGestureAnchor))
+                                input.publish()
+                            }
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        input.current?.pointerMagnifyEnd()
+                        val pointer = input.current
+                        if (pointerPinchPhase != 0L) {
+                            pointerPinchAnchor?.let { anchor ->
+                                input.actions.gesture(
+                                    3, anchor.x.toInt(), anchor.y.toInt(), 0.0,
+                                    if (action == MotionEvent.ACTION_CANCEL) 8L else 4L,
+                                )
+                            }
+                        } else {
+                            pointer?.pointerMagnifyEnd()
+                        }
                         pointerGesture = PointerGesture.None
                         pointerPinchSpan = null
+                        pointerPinchAnchor = null
+                        pointerPinchPhase = 0L
                         input.publish()
                     }
                 }
@@ -984,6 +1119,14 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         val lifting = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
         if (lifting && event.actionIndex != index) return true
         val at = Point(event.getX(index), event.getY(index))
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) stylusDown = true
+        if (action == MotionEvent.ACTION_CANCEL) {
+            stylusDown = false
+            input.current?.mouse(input.local(at), 0)
+            input.publish()
+            return true
+        }
+        if (lifting) stylusDown = false
         if (action == MotionEvent.ACTION_DOWN) {
             requestFocus()
             input.select(at)

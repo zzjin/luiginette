@@ -1,0 +1,99 @@
+// Copyright © 2026 Turing Software, LLC
+// Copyright © 2026 Luiginette contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Kotlin adaptation of Marionette's ARDProtocol MacVirtualKeyCode.
+
+package net.zzjin.luiginette.interaction
+
+/**
+ * macOS virtual key codes (HIToolbox kVK_*) for physical keys, sent inside `0x10` key blocks so
+ * the Mac posts the physical key with its modifiers intact instead of mapping the keysym itself.
+ */
+object MacVirtualKeyCode {
+    /** Standard Apple ANSI keyboard type (kKeyboardANSI). */
+    const val ANSI_KEYBOARD_TYPE = 0x28
+
+    private const val VOID_KEYSYM = 0xffffff
+
+    /** The Mac key code at this physical position, or null for a key a Mac keyboard lacks. */
+    fun forKey(hidUsage: Int): Int? = table[hidUsage]
+
+    /**
+     * The key to press at a Mac with [layout] for a physical key pressed here, or null when no key
+     * there does the same and the keysym must be sent by itself. In a shortcut the character
+     * without modifiers counts; where the layout has no such key, the position decides.
+     */
+    fun forEvent(event: KeyEvent, layout: MacKeyMap?): Int? {
+        val key = event.key ?: return null
+        val position = table[key] ?: return null
+        if (layout == null || isOnKeypad(key)) return position
+        var held = event.modifiers
+        var isDead = false
+        var typed = event.characters
+        if (KeyModifiers.hasCommand(held) || KeyModifiers.hasControl(held) ||
+            (typed == null && KeyModifiers.hasOption(held))
+        ) {
+            // What Option makes of the key is left to the Mac.
+            held = KeyModifiers.without(held, KeyModifiers.Option)
+            typed = event.charactersIgnoringModifiers?.let {
+                if (KeyModifiers.hasShift(held)) it.uppercase() else it.lowercase()
+            }
+        } else if (typed == null) {
+            typed = event.charactersIgnoringModifiers
+            isDead = true
+        } else {
+            return layout.key(typed, held, position = position)
+        }
+        if (typed == null || !isSingleGrapheme(typed)) return position
+        val code = layout.key(typed, held, isDead, position)
+        if (code != null) return code
+        return if (isDead || layout.stroke(typed) == null) position else null
+    }
+
+    /** A symbol for a dead key that has a code but no character. */
+    const val DEAD_KEY_KEYSYM = VOID_KEYSYM
+
+    private fun isOnKeypad(key: Int): Boolean = key in 0x53..0x63 || key == 0x67
+
+    private val table: Map<Int, Int> = mapOf(
+        // Letters
+        0x04 to 0x00, 0x16 to 0x01, 0x07 to 0x02, 0x09 to 0x03, 0x0B to 0x04, 0x0A to 0x05,
+        0x1D to 0x06, 0x1B to 0x07, 0x06 to 0x08, 0x19 to 0x09, 0x05 to 0x0B, 0x14 to 0x0C,
+        0x1A to 0x0D, 0x08 to 0x0E, 0x15 to 0x0F, 0x1C to 0x10, 0x17 to 0x11, 0x12 to 0x1F,
+        0x18 to 0x20, 0x0C to 0x22, 0x13 to 0x23, 0x0F to 0x25, 0x0D to 0x26, 0x0E to 0x28,
+        0x11 to 0x2D, 0x10 to 0x2E,
+
+        // Number row
+        0x1E to 0x12, 0x1F to 0x13, 0x20 to 0x14, 0x21 to 0x15, 0x23 to 0x16, 0x22 to 0x17,
+        0x26 to 0x19, 0x24 to 0x1A, 0x25 to 0x1C, 0x27 to 0x1D,
+
+        // Editing, punctuation and whitespace
+        0x2E to 0x18, 0x2D to 0x1B, 0x30 to 0x1E, 0x2F to 0x21, 0x28 to 0x24, 0x34 to 0x27,
+        0x33 to 0x29, 0x31 to 0x2A, 0x32 to 0x2A, 0x36 to 0x2B, 0x38 to 0x2C, 0x37 to 0x2F,
+        0x2B to 0x30, 0x2C to 0x31, 0x35 to 0x32, 0x2A to 0x33, 0x29 to 0x35, 0x64 to 0x0A,
+
+        // On a Japanese keyboard: _, ¥, かな and 英数
+        0x87 to 0x5E, 0x89 to 0x5D, 0x90 to 0x68, 0x91 to 0x66,
+
+        // Modifiers
+        0xE7 to 0x36, 0xE3 to 0x37, 0xE1 to 0x38, 0xE2 to 0x3A, 0xE0 to 0x3B,
+        0xE5 to 0x3C, 0xE6 to 0x3D, 0xE4 to 0x3E,
+
+        // Function keys
+        0x3A to 0x7A, 0x3B to 0x78, 0x3C to 0x63, 0x3D to 0x76, 0x3E to 0x60,
+        0x3F to 0x61, 0x40 to 0x62, 0x41 to 0x64, 0x42 to 0x65, 0x43 to 0x6D,
+        0x44 to 0x67, 0x45 to 0x6F, 0x68 to 0x69, 0x69 to 0x6B, 0x6A to 0x71,
+        0x6B to 0x6A, 0x6C to 0x40, 0x6D to 0x4F, 0x6E to 0x50, 0x6F to 0x5A,
+
+        // Navigation and contextual menu
+        0x65 to 0x6E, 0x4A to 0x73, 0x4B to 0x74, 0x4C to 0x75, 0x4D to 0x77,
+        0x4E to 0x79, 0x50 to 0x7B, 0x4F to 0x7C, 0x51 to 0x7D, 0x52 to 0x7E,
+
+        // Keypad
+        0x63 to 0x41, 0x55 to 0x43, 0x57 to 0x45, 0x53 to 0x47, 0x54 to 0x4B,
+        0x58 to 0x4C, 0x56 to 0x4E, 0x67 to 0x51, 0x62 to 0x52, 0x59 to 0x53,
+        0x5A to 0x54, 0x5B to 0x55, 0x5C to 0x56, 0x5D to 0x57, 0x5E to 0x58,
+        0x5F to 0x59, 0x60 to 0x5B, 0x61 to 0x5C,
+    )
+}

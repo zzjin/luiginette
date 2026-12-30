@@ -29,6 +29,7 @@ import net.zzjin.luiginette.library.QualityMode
 import net.zzjin.luiginette.library.SecretProtection
 import net.zzjin.luiginette.library.SecretStore
 import net.zzjin.luiginette.library.markConnected
+import net.zzjin.luiginette.library.markProvenSrp
 import net.zzjin.luiginette.library.saveThumbnail
 import net.zzjin.luiginette.session.Choice
 import net.zzjin.luiginette.session.Failure
@@ -120,6 +121,14 @@ internal sealed interface Prompt {
 
 internal data class HostKeyReply(val accepted: Boolean, val remember: Boolean = false)
 
+private inline fun ignoreError(action: () -> Unit) {
+    try {
+        action()
+    } catch (_: Exception) {
+        // Best-effort cleanup.
+    }
+}
+
 /** What was last shown on screen, so leaving the session knows which renderer holds the last frame. */
 private enum class ShownMode { NONE, STANDARD, HIGH_PERFORMANCE }
 
@@ -139,6 +148,20 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
     private val sftpWork = LinkedHashMap<String, SftpWork>()
     private val sftpPreparations = java.util.concurrent.CopyOnWriteArraySet<Job>()
     private var sftpRunner: Job? = null
+    /** Passphrases already unlocked in this session, keyed by stored SSH key name. */
+    private val sshKeyPassphrases = java.util.concurrent.ConcurrentHashMap<String, CharArray>()
+    private fun cachedSshKeyPassphrase(name: String): CharArray? = sshKeyPassphrases[name]?.copyOf()
+    private fun rememberSshKeyPassphrase(name: String, passphrase: CharArray) {
+        sshKeyPassphrases.put(name, passphrase.copyOf())?.fill('\u0000')
+    }
+    private fun forgetSshKeyPassphrase(name: String) {
+        sshKeyPassphrases.remove(name)?.fill('\u0000')
+    }
+    private fun clearSshKeyPassphrases() {
+        for (key in sshKeyPassphrases.keys.toList()) {
+            sshKeyPassphrases.remove(key)?.fill('\u0000')
+        }
+    }
     var active by mutableStateOf<Attempt?>(null)
         private set
     var closingComputerIds by mutableStateOf(emptySet<String>())
@@ -158,8 +181,20 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         if (active == null && !isClosing(computer.id)) start(computer, 0)
     }
 
-    private fun start(computer: Computer, retries: Int, standardOnly: Boolean = false) {
-        val attempt = Attempt(computer, standardOnly)
+    private fun start(
+        computer: Computer,
+        retries: Int,
+        standardOnly: Boolean = false,
+        desktopAuthAttempt: Int = 1,
+        desktopAccount: String = "",
+        skipAutoPassword: Boolean = false,
+    ) {
+        val attempt = Attempt(
+            computer, standardOnly,
+            desktopAuthAttempt = desktopAuthAttempt,
+            prefillAccount = desktopAccount,
+            skipAutoPassword = skipAutoPassword,
+        )
         active = attempt
         running = viewModelScope.launch {
             // Apple Screen Sharing only: a server that is not a Mac fails with its reason.
@@ -173,17 +208,35 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             attempt.prompt = null
             attempt.captureThumbnail()
             val wasLive = attempt.session.state.value.stage == Stage.LIVE
-            val transient = attempt.sshFailure == null && (reason == Failure.NETWORK || reason == Failure.TIMEOUT)
+            if (reason == Failure.AUTHENTICATION && attempt.shouldRetryDesktopAuth) {
+                start(
+                    computer, retries, standardOnly,
+                    desktopAuthAttempt = attempt.desktopAuthAttempt + 1,
+                    desktopAccount = attempt.lastDesktopAccount,
+                    skipAutoPassword = true,
+                )
+                return@launch
+            }
+            val transient = attempt.sshFailure == null && reason != Failure.ENDED && (
+                reason == Failure.NETWORK || reason == Failure.TIMEOUT ||
+                    reason == Failure.CONNECTION_LOST_AFTER_STALL ||
+                    (reason == Failure.HIGH_PERFORMANCE_BUSY && !attempt.isExplicitHighPerformance)
+                )
             // A DNS-SD grant must be re-resolved via the library, never retried against a stale IP.
             if (transient && computer.network == null && (wasLive || retries > 0) && retries < 4) {
                 attempt.reconnecting = true
                 retry = viewModelScope.launch {
                     foreground.first { it }
-                    delay(1000L shl retries)
+                    val baseMs = 1000L shl retries
+                    val jitterMs = (baseMs * (0.5 + kotlin.random.Random.nextDouble() * 0.5)).toLong()
+                    delay(jitterMs)
                     foreground.first { it }
                     if (active === attempt) {
                         attempt.image.clear()
-                        start(computer, retries + 1, standardOnly)
+                        start(
+                            computer, retries + 1,
+                            standardOnly || attempt.hpFailedDueToLoss,
+                        )
                     }
                 }
             } else {
@@ -287,11 +340,14 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
     }
 
     fun stop(markClosing: Boolean = true) {
+        clearSshKeyPassphrases()
         val old = active ?: return
         old.captureThumbnail()
         active = null
         retry?.cancel()
+        old.cancelNativeDownloads()
         old.transfer.stop()
+        old.stopSftpTransfers()
         old.abortSshLogin()
         old.signOutFiles()
         fileQueue.clearCompleted()
@@ -329,12 +385,20 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
      * state/flows, so it is safe to treat as @Stable for recomposition.
      */
     @Stable
-    inner class Attempt(val computer: Computer, private val standardOnly: Boolean = false) : SessionObserver, DesktopActions {
+    inner class Attempt(
+        val computer: Computer,
+        private val standardOnly: Boolean = false,
+        val desktopAuthAttempt: Int = 1,
+        private val prefillAccount: String = "",
+        private val skipAutoPassword: Boolean = false,
+    ) : SessionObserver, DesktopActions {
         val image = DesktopImage()
         val session = StandardSession(
             this, computer.readOnly,
             maxPixels = minOf(16_000_000L, Runtime.getRuntime().maxMemory() / 16).toInt(), timing = timing,
             initialAdaptive = computer.quality == QualityMode.ADAPTIVE,
+            watchesPasteboard = effectiveClipboard(),
+            socketBinder = computer.network?.let { net -> { sock -> net.bindSocket(sock) } },
         )
         override var preferences: SessionPreferences = SessionPreferences.load(app)
             private set
@@ -392,9 +456,29 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             else -> ModePreference.STANDARD
         }
 
+        override fun allowDiffieHellman(): Boolean = !computer.provenSrp
+
+        override fun securityNegotiated(securityType: Int) {
+            if (securityType != 36 || computer.provenSrp) return
+            viewModelScope.launch(Dispatchers.IO) {
+                markProvenSrp(app, computer.id)
+            }
+        }
+
         private val explicitHighPerformance: Boolean
             get() = !standardOnly && !computer.tunnelEnabled &&
                 computer.effectiveMode == ConnectionMode.HIGH_PERFORMANCE
+
+        val isExplicitHighPerformance: Boolean get() = explicitHighPerformance
+        val hpFailedDueToLoss: Boolean get() = hp.failedDueToLoss
+        var lastDesktopAccount: String = ""
+            private set
+        private var desktopLoginAttempted = false
+        private var desktopLoginFromUser = false
+        private var desktopPrompted = false
+        val shouldRetryDesktopAuth: Boolean
+            get() = sshFailure == null && desktopLoginAttempted && desktopAuthAttempt < 3 &&
+                (desktopLoginFromUser || !desktopPrompted)
 
         private fun classifyHighPerformanceFailure(current: net.zzjin.luiginette.session.SessionState): Failure = when {
             current.mediaFailure is net.zzjin.luiginette.media.MediaFailure.HeldByAnotherViewer ->
@@ -422,7 +506,12 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                     if (session.state.value.stage != Stage.LIVE || !foreground.value || !focused) continue
                     val text = try {
                         val manager = app.getSystemService(ClipboardManager::class.java)
-                        AndroidClipboard.read(manager?.primaryClip)
+                        val clip = manager?.primaryClip
+                        if (clip != null && AndroidClipboard.isOwnWrite(clip)) {
+                            null
+                        } else {
+                            AndroidClipboard.read(clip, allowSensitive = false)
+                        }
                     } catch (_: SecurityException) {
                         null
                     }
@@ -478,6 +567,14 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                         }
                         if (state.inputReady && !clipboardFetchedThisSession && active === this@Attempt) {
                             clipboardFetchedThisSession = true
+                            // Baseline: whatever the phone copied before connecting must not silently
+                            // replace the Mac's pasteboard on the first poll.
+                            lastAutoSentClipboard = try {
+                                val manager = app.getSystemService(ClipboardManager::class.java)
+                                AndroidClipboard.read(manager?.primaryClip, allowSensitive = false)
+                            } catch (_: SecurityException) {
+                                null
+                            }
                             if (effectiveClipboard() && foreground.value && focused) session.fetchClipboard()
                         }
                     }
@@ -524,7 +621,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                     start(computer, 0, standardOnly = true)
                 }
             }
-        }
+        }.also { it.displayZoom = preferences.displayZoom }
         private val audioManager by lazy { app.getSystemService(android.media.AudioManager::class.java) }
         private var audioFocusHeld = false
         private var noisyReceiverRegistered = false
@@ -567,7 +664,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             val result = runCatching { manager.requestAudioFocus(audioFocusRequest) }.getOrNull()
             audioFocusHeld = result == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             if (audioFocusHeld && !noisyReceiverRegistered) {
-                runCatching {
+                ignoreError {
                     app.registerReceiver(
                         noisyReceiver,
                         android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
@@ -580,11 +677,11 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
 
         private fun releaseAudioFocus() {
             if (noisyReceiverRegistered) {
-                runCatching { app.unregisterReceiver(noisyReceiver) }
+                ignoreError { app.unregisterReceiver(noisyReceiver) }
                 noisyReceiverRegistered = false
             }
             if (audioFocusHeld) {
-                runCatching { audioManager?.abandonAudioFocusRequest(audioFocusRequest) }
+                ignoreError { audioManager?.abandonAudioFocusRequest(audioFocusRequest) }
                 audioFocusHeld = false
             }
         }
@@ -641,10 +738,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         }
         override fun setAudioMuted(muted: Boolean) {
             mutedState = muted
-            if (muted) {
-                audioOutput?.stop()
-                releaseAudioFocus()
-            }
+            audioOutput?.setMuted(muted)
             val updated = preferences.copy(audioMutedByDefault = muted)
             preferences = updated
             updated.save(app)
@@ -678,6 +772,18 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override fun selectedDocument(uri: Uri) {
             if (active === this) transfer.choose(uri)
         }
+        override fun selectedDocuments(uris: List<Uri>) {
+            if (active === this) transfer.choose(uris)
+        }
+        override fun canUseHdr(): Boolean = HighPerformanceSession.canUseHdr(app)
+        override fun isFitToDeviceDisplay(): Boolean = computer.displayKind == DisplayKind.FIT_TO_DEVICE
+        override fun displayZoom(): net.zzjin.luiginette.interaction.DisplayZoom = preferences.displayZoom
+        override fun setDisplayZoom(zoom: net.zzjin.luiginette.interaction.DisplayZoom) {
+            val updated = preferences.copy(displayZoom = zoom)
+            preferences = updated
+            updated.save(app)
+            hp.displayZoom = zoom
+        }
         override fun cursor(state: CursorState) = image.cursor(state)
         override fun mediaPicture(picture: MediaPicture) = hp.displays[0].submit(picture)
         override fun mediaSecondPicture(picture: MediaPicture) = hp.displays[1].submit(picture)
@@ -686,6 +792,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             if (!acquireAudioFocus()) return
             if (audioOutput == null) {
                 audioOutput = AudioOutput().apply {
+                    setMuted(mutedState)
                     onFailure = {
                         viewModelScope.launch(Dispatchers.Main) {
                             if (active === this@Attempt) {
@@ -704,7 +811,10 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             viewModelScope.launch(Dispatchers.Main) {
                 if (active !== this@Attempt) return@launch
                 when (state) {
-                    HighPerformanceController.State.STARTED -> hp.ready()
+                    HighPerformanceController.State.STARTED -> {
+                        audioOutput?.flushForNewStream()
+                        hp.ready()
+                    }
                     HighPerformanceController.State.FAILED -> {
                         // Classify before stopHighPerformance clears the structured failure fields.
                         pendingHpFailure = classifyHighPerformanceFailure(session.state.value)
@@ -740,30 +850,50 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         fun retryWithoutTunnel() {
             if (active !== this || sshFailure == null || !computer.tunnelEnabled) return
             stop(markClosing = false)
-            // Don't carry a saved desktop password to an unverified direct route.
-            connect(computer.copy(tunnelEnabled = false, passwordCipher = null))
+            // A gateway tunnel has a different route than direct; a tunnel on the computer itself
+            // still connects to the same Mac, so its saved desktop password remains valid.
+            val direct = if (computer.tunnelServerIsComputer) {
+                computer.copy(tunnelEnabled = false)
+            } else {
+                computer.copy(tunnelEnabled = false, passwordCipher = null)
+            }
+            connect(direct)
         }
 
         private var desktopLogin: Login? = null
-        override suspend fun login(): Login = requestDesktopLogin().also {
-            if (!computer.tunnelEnabled) desktopLogin = Login(it.account, it.password.copyOf())
+        override suspend fun login(): Login {
+            desktopLoginAttempted = true
+            val promptedBefore = desktopPrompted
+            val result = requestDesktopLogin()
+            lastDesktopAccount = result.account
+            desktopLoginFromUser = promptedBefore || desktopPrompted
+            if (!computer.tunnelEnabled || computer.tunnelServerIsComputer) {
+                desktopLogin?.close()
+                desktopLogin = Login(result.account, result.password.copyOf())
+            }
+            return result
         }
 
         private suspend fun requestDesktopLogin(): Login {
+            desktopPrompted = false
             // A Keystore-saved password signs in without a prompt. A biometric-locked one is
             // offered on the credentials screen, where the system prompt can unlock it.
             val stored = computer.passwordCipher
-            if (computer.protection == SecretProtection.KEYSTORE && stored != null) {
+            if (!skipAutoPassword && computer.protection == SecretProtection.KEYSTORE && stored != null) {
                 val chars = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     SecretStore.decrypt(stored)
                 }
                 if (chars != null) return Login(computer.account, chars)
             }
             val channel = Channel<Login>(1, onUndeliveredElement = Login::close)
+            desktopPrompted = true
             val request = Prompt.Credentials(
                 channel,
                 biometricCipher = stored?.takeIf { computer.protection == SecretProtection.BIOMETRIC },
                 hasSavedPassword = stored != null,
+                account = prefillAccount,
+                attempt = desktopAuthAttempt,
+                previousFailure = if (desktopAuthAttempt > 1) app.getString(R.string.auth_failed) else null,
             )
             return try {
                 present(request)
@@ -957,24 +1087,44 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                 secret.fill('\u0000')
                 var passphrase: CharArray? = null
                 var attempt = 1
+                var triedCached = false
+                var fromCache = false
                 try {
                     while (true) {
+                        if (!triedCached) {
+                            triedCached = true
+                            val cached = cachedSshKeyPassphrase(name)
+                            if (cached != null && cached.isNotEmpty()) {
+                                passphrase?.fill('\u0000')
+                                passphrase = cached
+                                fromCache = true
+                            } else {
+                                cached?.fill('\u0000')
+                            }
+                        }
                         try {
                             val parsed = withContext(Dispatchers.IO) {
                                 net.zzjin.luiginette.ssh.SshKeys.parse(text, passphrase)
                             }
+                            passphrase?.let { rememberSshKeyPassphrase(name, it) }
                             return@provider parsed
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: net.zzjin.luiginette.ssh.SshKeys.EncryptedKey) {
                             // Ask for the passphrase; the first ask is attempt 1.
                         } catch (_: net.zzjin.luiginette.ssh.SshKeys.WrongPassphrase) {
-                            if (attempt >= 3) return@provider null
-                            attempt++
+                            if (fromCache) {
+                                forgetSshKeyPassphrase(name)
+                            } else if (attempt < 3) {
+                                attempt++
+                            } else {
+                                return@provider null
+                            }
                         } catch (_: Exception) {
                             // A deleted or unusable key is simply not offered; password remains.
                             return@provider null
                         } finally {
+                            fromCache = false
                             passphrase?.fill('\u0000')
                             passphrase = null
                         }
@@ -1050,8 +1200,8 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
             } catch (error: Throwable) {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { session.close() }
-                    runCatching { rawSocket.close() }
+                    ignoreError { session.close() }
+                    ignoreError { rawSocket.close() }
                 }
                 throw error
             } finally {
@@ -1065,7 +1215,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         @Volatile private var tunnelSocketRef: Socket? = null
 
         fun abortSshLogin() {
-            tunnelSocketRef?.let { socket -> runCatching { socket.close() } }
+            tunnelSocketRef?.let { socket -> ignoreError { socket.close() } }
         }
 
         suspend fun openSshSocket(computer: Computer): Socket = connectSshSocket(computer)
@@ -1114,10 +1264,13 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         }
 
         override fun signOutFiles() {
+            val hadOwnLogin = ownFiles != null || fileLoginBusy
             cancelFileLogin()
-            stopSftpTransfers()
-            sftpPath = null
-            sftpEntries = emptyList()
+            if (hadOwnLogin) {
+                stopSftpTransfers()
+                sftpPath = null
+                sftpEntries = emptyList()
+            }
             val previous = ownFiles
             ownFiles = null
             if (previous != null) viewModelScope.launch(NonCancellable + Dispatchers.IO) { previous.close() }
@@ -1145,7 +1298,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                     val resolved = withContext(Dispatchers.IO) { client.realpath(path) }
                     val entries = withContext(Dispatchers.IO) { client.list(resolved) }
                     sftpPath = resolved
-                    sftpEntries = entries.sortedByDescending { it.isDirectory }
+                    sftpEntries = net.zzjin.luiginette.desktop.sortSftpEntries(entries)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -1161,6 +1314,11 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             val trimmed = current.trimEnd('/')
             val parent = if (trimmed.isEmpty() || trimmed == "/") "/" else trimmed.substringBeforeLast('/').ifEmpty { "/" }
             if (parent != current) sftpOpen(parent)
+        }
+
+        override fun sftpReload() {
+            val current = sftpPath ?: return
+            sftpOpen(current)
         }
 
         override fun sftpDownload(remotePath: String) {
@@ -1403,6 +1561,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
 
         override fun touch(fingers: List<Finger>) = session.touch(fingers)
         override fun key(keysym: Int, down: Boolean) = session.key(keysym, down)
+        override fun keyEvent(event: net.zzjin.luiginette.interaction.KeyEvent) = session.keyEvent(event)
         override fun pointer(x: Int, y: Int, mask: Int) = session.pointer(x, y, mask)
         override fun scroll(
             x: Int,
@@ -1425,6 +1584,9 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         private val transferJobs get() = fileJobs
         private var downloadJob: kotlinx.coroutines.Job? = null
         private var currentDownloadItemId: String? = null
+        private val nativeDownloads = LinkedHashMap<String, String>()
+        private val nativeStaging = java.util.concurrent.CopyOnWriteArraySet<java.io.File>()
+        private var nativeDownloadRunner: Job? = null
 
         override fun remoteDrag(files: List<String>, previewPng: ByteArray?) {
             viewModelScope.launch(Dispatchers.Main) {
@@ -1452,63 +1614,124 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
 
         override fun fetchMacFile(path: String) {
             if (path.isBlank()) return
-            downloadJob?.cancel()
             val item = transferQueue.enqueue(
                 path.substringAfterLast('/').ifBlank { path },
                 net.zzjin.luiginette.transfer.TransferQueue.Direction.DOWNLOAD,
             )
-            currentDownloadItemId = item.id
-            val job = viewModelScope.launch {
-                transferQueue.start(item.id)
-                downloadProgress = 0.0
+            nativeDownloads[item.id] = path
+            pumpNativeDownloads()
+        }
+
+        private fun pumpNativeDownloads() {
+            if (nativeDownloadRunner?.isActive == true) return
+            nativeDownloadRunner = viewModelScope.launch {
                 try {
-                    val top = withContext(Dispatchers.IO) {
-                        session.download(path, downloadsDir) { fraction ->
-                            downloadProgress = fraction
-                            transferQueue.progress(item.id, fraction)
+                    while (true) {
+                        val next = nativeDownloads.entries.firstOrNull { (id, _) ->
+                            transferQueue.items.value.any {
+                                it.id == id && it.state == net.zzjin.luiginette.transfer.TransferQueue.State.WAITING
+                            }
+                        } ?: break
+                        val id = next.key
+                        val path = next.value
+                        val staging = java.io.File(
+                            java.io.File(app.cacheDir, "mac-download-staging"),
+                            "fetch-" + java.util.UUID.randomUUID(),
+                        )
+                        nativeStaging.add(staging)
+                        currentDownloadItemId = id
+                        downloadProgress = 0.0
+                        val job = viewModelScope.launch {
+                            try {
+                                if (!staging.exists() && !staging.mkdirs()) {
+                                    throw IOException("Cannot create staging folder")
+                                }
+                                transferQueue.start(id)
+                                val top = withContext(Dispatchers.IO) {
+                                    session.download(path, staging) { fraction ->
+                                        downloadProgress = fraction
+                                        transferQueue.progress(id, fraction)
+                                    }
+                                }
+                                val saved = withContext(Dispatchers.IO) {
+                                    val destination = uniqueDownloadFile(top.name)
+                                    if (!top.renameTo(destination)) {
+                                        top.copyRecursively(destination, overwrite = true)
+                                        top.deleteRecursively()
+                                    }
+                                    completedDownloads = downloadsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
+                                    destination
+                                }
+                                transferQueue.complete(id, saved)
+                                Toast.makeText(app, R.string.download_success, Toast.LENGTH_SHORT).show()
+                            } catch (cancelled: CancellationException) {
+                                transferQueue.cancel(id)
+                                throw cancelled
+                            } catch (error: Exception) {
+                                transferQueue.fail(id, error.message)
+                                Toast.makeText(app, R.string.download_failed, Toast.LENGTH_LONG).show()
+                            } finally {
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    staging.deleteRecursively()
+                                }
+                                nativeStaging.remove(staging)
+                                nativeDownloads.remove(id)
+                                transferJobs.remove(id)
+                                if (currentDownloadItemId == id) {
+                                    currentDownloadItemId = null
+                                    downloadJob = null
+                                }
+                            }
                         }
+                        transferJobs[id] = job
+                        downloadJob = job
+                        job.join()
                     }
-                    val saved = withContext(Dispatchers.IO) {
-                        val destination = uniqueDownloadFile(top.name)
-                        if (!top.renameTo(destination)) {
-                            top.copyTo(destination, overwrite = true)
-                            top.deleteRecursively()
-                        }
-                        completedDownloads = downloadsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
-                        destination
-                    }
-                    transferQueue.complete(item.id, saved)
-                    Toast.makeText(app, R.string.download_success, Toast.LENGTH_SHORT).show()
-                } catch (_: kotlinx.coroutines.CancellationException) {
-                    transferQueue.cancel(item.id)
-                } catch (error: Exception) {
-                    transferQueue.fail(item.id, error.message)
-                    Toast.makeText(app, R.string.download_failed, Toast.LENGTH_LONG).show()
                 } finally {
-                    transferJobs.remove(item.id)
-                    if (currentDownloadItemId == item.id) {
+                    if (nativeDownloadRunner === coroutineContext[Job]) nativeDownloadRunner = null
+                    if (nativeDownloads.isEmpty()) {
                         currentDownloadItemId = null
-                        downloadProgress = null
                         downloadJob = null
+                        downloadProgress = null
                     }
                 }
             }
-            transferJobs[item.id] = job
-            downloadJob = job
         }
 
-        override fun cancelDownload() {
+        /** Cancels the running and queued Mac downloads and removes their staging trees. */
+        fun cancelNativeDownloads() {
+            nativeDownloadRunner?.cancel()
+            nativeDownloadRunner = null
+            for (id in nativeDownloads.keys.toList()) {
+                transferQueue.cancel(id)
+                transferJobs.remove(id)?.cancel()
+            }
+            nativeDownloads.clear()
             currentDownloadItemId?.let { transferQueue.cancel(it) }
             downloadJob?.cancel()
             downloadJob = null
             currentDownloadItemId = null
             downloadProgress = null
+            val staging = nativeStaging.toList()
+            nativeStaging.clear()
+            if (staging.isNotEmpty()) {
+                thumbnails.launch(Dispatchers.IO) {
+                    staging.forEach { it.deleteRecursively() }
+                }
+            }
         }
+
+        override fun cancelDownload() = cancelNativeDownloads()
 
         override fun cancelTransfer(id: String) {
             transferQueue.cancel(id)
+            val nativePath = nativeDownloads.remove(id)
             val job = transferJobs.remove(id)
-            if (job != null) job.cancel() else discardSftpWork(id)
+            if (job != null) {
+                job.cancel()
+            } else if (nativePath == null) {
+                discardSftpWork(id)
+            }
             if (currentDownloadItemId == id) {
                 currentDownloadItemId = null
                 downloadJob = null
@@ -1604,6 +1827,69 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         }
         override fun fetchClipboard() {
             if (effectiveClipboard()) session.fetchClipboard()
+        }
+        override fun pasteClipboard() {
+            viewModelScope.launch {
+                if (active !== this@Attempt) return@launch
+                val content = try {
+                    val manager = app.getSystemService(ClipboardManager::class.java)
+                    AndroidClipboard.read(manager?.primaryClip, allowSensitive = true)
+                } catch (_: SecurityException) {
+                    null
+                }
+                if (content == null || (content.text.isEmpty() && content.html.isNullOrEmpty())) {
+                    Toast.makeText(app, R.string.desk_no_text, Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                if (net.zzjin.luiginette.clipboard.MacClipboard.canSend(content)) {
+                    lastAutoSentClipboard = content
+                    session.sendClipboard(content)
+                    delay(60)
+                    if (active !== this@Attempt) return@launch
+                    val command = net.zzjin.luiginette.interaction.Keys.Command
+                    val letter = 'v'.code
+                    val modifiers = net.zzjin.luiginette.interaction.KeyModifiers.LeftCommand
+                    val hid = net.zzjin.luiginette.interaction.HidKeyCodes.V
+                    session.keyEvent(net.zzjin.luiginette.interaction.KeyEvent(command, down = true))
+                    session.keyEvent(
+                        net.zzjin.luiginette.interaction.KeyEvent(
+                            letter, down = true, key = hid, characters = "v",
+                            charactersIgnoringModifiers = "v", modifiers = modifiers,
+                        ),
+                    )
+                    session.keyEvent(
+                        net.zzjin.luiginette.interaction.KeyEvent(
+                            letter, down = false, key = hid, characters = "v",
+                            charactersIgnoringModifiers = "v", modifiers = modifiers,
+                        ),
+                    )
+                    session.keyEvent(net.zzjin.luiginette.interaction.KeyEvent(command, down = false))
+                } else if (content.text.isNotEmpty() && content.text.length <= 4096) {
+                    session.text(content.text)
+                }
+            }
+        }
+        override fun typePassword(secret: String, sendReturn: Boolean) {
+            val state = session.state.value
+            if (secret.isEmpty() || state.readOnly || !state.inputReady) return
+            session.releaseInput()
+            var index = 0
+            while (index < secret.length) {
+                val end = minOf(index + 4096, secret.length)
+                session.text(secret.substring(index, end))
+                index = end
+            }
+            if (sendReturn) {
+                session.key(net.zzjin.luiginette.interaction.Keys.Return, true)
+                session.key(net.zzjin.luiginette.interaction.Keys.Return, false)
+            }
+        }
+        override val canTypeLoginPassword: Boolean
+            get() = desktopLogin?.password?.isNotEmpty() == true &&
+                !session.state.value.readOnly && session.state.value.inputReady
+        override fun typeLoginPassword(sendReturn: Boolean) {
+            val pwd = desktopLogin?.password?.takeIf { it.isNotEmpty() } ?: return
+            typePassword(String(pwd), sendReturn)
         }
         override fun releaseInput() {
             session.releaseInput()

@@ -11,6 +11,9 @@ import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
 
+/** The server sent Diffie-Hellman parameters this client refuses to use. */
+class InvalidDhParametersException(message: String) : IllegalStateException(message)
+
 /**
  * Security type 30: a Diffie-Hellman exchange whose shared secret encrypts the account's name and
  * password. Used only when a Mac does not offer SRP (type 36); never as a fallback after SRP fails.
@@ -28,7 +31,9 @@ object DiffieHellmanLogin {
             fun parse(input: DataInput): Challenge {
                 val generator = input.readUnsignedShort()
                 val length = input.readUnsignedShort()
-                require(length in MIN_KEY_LENGTH..MAX_KEY_LENGTH) { "Diffie-Hellman key of $length bytes" }
+                if (length !in MIN_KEY_LENGTH..MAX_KEY_LENGTH) {
+                    throw InvalidDhParametersException("Diffie-Hellman key of $length bytes")
+                }
                 val prime = ByteArray(length).also(input::readFully)
                 val serverPublic = ByteArray(length).also(input::readFully)
                 return Challenge(generator, prime, serverPublic)
@@ -50,9 +55,15 @@ object DiffieHellmanLogin {
         val generator = BigInteger.valueOf(challenge.generator.toLong())
         val serverPublic = BigInteger(1, challenge.serverPublicBytes)
         val primeMinusOne = prime.subtract(BigInteger.ONE)
-        require(prime > BigInteger.valueOf(3) && prime.testBit(0)) { "Invalid DH prime" }
-        require(generator > BigInteger.ONE && generator < primeMinusOne) { "Invalid DH generator" }
-        require(serverPublic > BigInteger.ONE && serverPublic < primeMinusOne) { "Invalid DH server public key" }
+        if (!(prime > BigInteger.valueOf(3) && prime.testBit(0))) {
+            throw InvalidDhParametersException("Invalid DH prime")
+        }
+        if (!(generator > BigInteger.ONE && generator < primeMinusOne)) {
+            throw InvalidDhParametersException("Invalid DH generator")
+        }
+        if (!(serverPublic > BigInteger.ONE && serverPublic < primeMinusOne)) {
+            throw InvalidDhParametersException("Invalid DH server public key")
+        }
 
         val privateBytes = ByteArray(PRIVATE_KEY_BYTES).also(random::nextBytes)
         privateBytes[privateBytes.lastIndex] = (privateBytes[privateBytes.lastIndex].toInt() or 1).toByte()

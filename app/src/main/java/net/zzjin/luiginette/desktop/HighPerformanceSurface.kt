@@ -51,7 +51,7 @@ internal fun HighPerformanceSurface(
         }
     }
     val secure = !LocalContext.current.isDebuggableBuild()
-    key(actions, second, size) {
+    key(actions, second) {
         AndroidExternalSurface(
             modifier = modifier.testTag(if (second) "second-display-surface" else "high-performance-surface"),
             surfaceSize = size,
@@ -62,6 +62,10 @@ internal fun HighPerformanceSurface(
                 surface.onDestroyed {
                     if (second) actions.detachSecondVideoSurface(surface)
                     else actions.detachVideoSurface(surface)
+                }
+                surface.onChanged { width, height ->
+                    if (second) actions.attachSecondVideoSurface(surface, width, height)
+                    else actions.attachVideoSurface(surface, width, height)
                 }
                 if (second) actions.attachSecondVideoSurface(surface, size.width, size.height)
                 else actions.attachVideoSurface(surface, size.width, size.height)

@@ -16,6 +16,8 @@ class CursorImage(
     val hotspotX: Int,
     val hotspotY: Int,
     val pixels: IntArray,
+    val id: Long = 0L,
+    val scale: Float = 1f,
 )
 
 /** Only moves of the Mac's own mouse report coordinates, in framebuffer pixels. */
@@ -30,6 +32,7 @@ data class CursorState(
 internal class CursorCache {
     private val shapes = LinkedHashMap<Int, CursorImage>(16, 0.75f, true)
     private var stored = 0
+    private var nextGeneration = 0L
 
     fun apply(id: Int, header: Bounds, payload: ByteArray): CursorImage? {
         if (payload.isEmpty()) return shapes[id]
@@ -46,7 +49,8 @@ internal class CursorCache {
                 if (n == 0) break
                 written += n
             }
-            if (written != size * 5 || inflater.needsDictionary() || !inflater.needsInput()) return null
+            // A finished zlib stream may carry padding bytes after its end marker.
+            if (written != size * 5 || inflater.needsDictionary()) return null
         } catch (_: DataFormatException) {
             return null
         } finally {
@@ -59,7 +63,15 @@ internal class CursorCache {
                 ((raw[4 * i + 1].toInt() and 255) shl 8) or
                 (raw[4 * i].toInt() and 255)
         }
-        val image = CursorImage(header.width, header.height, header.left, header.top, pixels)
+        val image = CursorImage(
+            header.width,
+            header.height,
+            header.left,
+            header.top,
+            pixels,
+            id = (++nextGeneration shl 32) or (id.toLong() and 0xffff_ffffL),
+            scale = 1f,
+        )
         val replaced = shapes.put(id, image)
         stored += size - (replaced?.pixels?.size ?: 0)
         // Cap both the number of keys and their combined decoded size (16 MiB).

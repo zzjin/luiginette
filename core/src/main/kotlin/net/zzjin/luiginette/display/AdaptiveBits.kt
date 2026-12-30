@@ -184,7 +184,10 @@ private object LuminanceAC {
         var code = 0
         for (length in 1..16) {
             code = (code shl 1) or bits.get(1)
-            if (code <= largest[length]) return symbols[code + offset[length]]
+            if (code <= largest[length]) {
+                val index = code + offset[length]
+                return if (index in symbols.indices) symbols[index] else 0
+            }
         }
         // An unknown code consumes one extra bit and ends the block on Apple's viewer.
         bits.get(1)

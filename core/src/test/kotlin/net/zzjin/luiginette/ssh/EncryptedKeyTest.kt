@@ -8,6 +8,8 @@ package net.zzjin.luiginette.ssh
 
 import java.io.File
 import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -42,10 +44,20 @@ class EncryptedKeyTest {
         val generated = generateKeyPair(type, passphrase) ?: return
         val (text, public) = generated
         assumeTrue("encrypted OpenSSH format", text.contains("BEGIN OPENSSH PRIVATE KEY"))
+        val info = SshKeys.inspectPublicKey(text)
+        assertNotNull("encrypted OpenSSH key should expose its outer public key", info)
+        info!!
+        assertTrue(info.isEncrypted)
+        assertNotNull(info.cipherName)
+        assertTrue(info.publicBlob.contentEquals(public))
+        assertEquals(SshKeys.fingerprint(public), info.fingerprint)
         assertThrows(SshKeys.EncryptedKey::class.java) { SshKeys.parse(text) }
         assertThrows(SshKeys.WrongPassphrase::class.java) { SshKeys.parse(text, "wrong".toCharArray()) }
         val key = SshKeys.parse(text, passphrase.toCharArray())
         assertTrue(key.publicBlob.contentEquals(public))
+        assertEquals(key.algorithm, info.algorithm)
+        assertEquals(key.fingerprint, info.fingerprint)
+        assertEquals(key.typeName, info.typeName)
     }
 
     @Test fun encryptedEd25519KeyParses() = roundTrip("ed25519")
