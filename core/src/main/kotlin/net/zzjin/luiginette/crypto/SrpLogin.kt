@@ -11,6 +11,9 @@ import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.security.SecureRandom
 
+/** A malformed SRP SASL frame or field, distinct from a server proof mismatch. */
+class SrpFramingException(message: String) : IllegalArgumentException(message)
+
 /**
  * One type-36 login. Call [start], [respond] and [verify] in order. Close an abandoned login to
  * clear its password copy or pending proof. The caller owns and clears the original password.
@@ -86,7 +89,7 @@ class SrpLogin internal constructor(
             val proof = fields.bytes(fields.u8())
             fields.bytes(fields.u8()) // Server IV, unused: the session starts with an AES rekey.
             fields.bytes(fields.u16()) // No session resumption.
-            require(fields.remaining() == 4) // TTL
+            if (fields.remaining() != 4) throw SrpFramingException("Malformed SRP verdict") // TTL
             return expected.verify(proof)
         } finally {
             close()
@@ -106,19 +109,31 @@ private const val OPTIONS = "mda=SHA-512,replay_detection,kdf=SALTED-SHA512-PBKD
 
 private fun parseChallenge(message: ByteArray): SrpChallenge {
     val fields = unframe(message)
-    require(fields.u8() == 0) // Do not accept a resumed session.
-    require(fields.mpi() == srpModulus && fields.mpi() == srpGenerator)
+    if (fields.u8() != 0) throw SrpFramingException("SRP challenge offers to reuse a session")
+    val modulus = fields.mpi()
+    val generator = fields.mpi()
+    if (modulus != srpModulus || generator != srpGenerator) {
+        throw SrpFramingException("Server offered an unsupported SRP group")
+    }
     val salt = fields.bytes(fields.u8())
-    require(salt.isNotEmpty())
+    if (salt.isEmpty()) throw SrpFramingException("Empty SRP salt")
     val server = fields.mpi()
-    require(server.signum() > 0 && server < srpModulus)
-    require(fields.remaining() >= 8)
+    if (server.signum() <= 0 || server >= srpModulus) {
+        throw SrpFramingException("Degenerate SRP server key")
+    }
+    if (fields.remaining() < 8) throw SrpFramingException("Truncated SRP iteration count")
     val rounds = fields.long
-    require(rounds in 1_000L..20_000_000L)
+    if (rounds !in 1_000L..20_000_000L) {
+        throw SrpFramingException("SRP iteration count $rounds out of range")
+    }
     val length = fields.u16()
-    require(length == fields.remaining() && length <= 1024)
+    if (length != fields.remaining() || length > 1024) {
+        throw SrpFramingException("Malformed SRP options")
+    }
     val offered = fields.bytes(length).toString(Charsets.US_ASCII).lowercase().split(',')
-    require(offered.containsAll(OPTIONS.lowercase().split(',')))
+    if (!offered.containsAll(OPTIONS.lowercase().split(','))) {
+        throw SrpFramingException("Unsupported SRP options")
+    }
     return SrpChallenge(salt, server, rounds.toInt())
 }
 
@@ -127,29 +142,35 @@ private fun frame(fields: ByteArray): ByteArray = ByteBuffer.allocate(fields.siz
     .putInt(fields.size + 4).putInt(fields.size).put(fields).array()
 
 private fun unframe(message: ByteArray): ByteBuffer {
-    require(message.size in 8..(65_536 + 4))
+    if (message.size !in 8..(65_536 + 4)) {
+        throw SrpFramingException("SRP frame of ${message.size} bytes")
+    }
     val fields = ByteBuffer.wrap(message)
-    require(fields.int == message.size - 4 && fields.int == message.size - 8)
+    val outerLength = fields.int
+    val innerLength = fields.int
+    if (outerLength != message.size - 4 || innerLength != message.size - 8) {
+        throw SrpFramingException("Malformed SRP frame lengths")
+    }
     return fields
 }
 
 private fun ByteBuffer.u8(): Int {
-    require(hasRemaining())
+    if (!hasRemaining()) throw SrpFramingException("Truncated SRP field")
     return get().toInt() and 0xff
 }
 
 private fun ByteBuffer.u16(): Int {
-    require(remaining() >= 2)
+    if (remaining() < 2) throw SrpFramingException("Truncated SRP field")
     return short.toInt() and 0xffff
 }
 
 private fun ByteBuffer.bytes(count: Int): ByteArray {
-    require(count <= remaining())
+    if (count < 0 || count > remaining()) throw SrpFramingException("Truncated SRP field")
     return ByteArray(count).also { get(it) }
 }
 
 private fun ByteBuffer.mpi(): BigInteger {
     val count = u16()
-    require(count in 1..512)
+    if (count !in 1..512) throw SrpFramingException("SRP number of $count bytes")
     return BigInteger(1, bytes(count))
 }

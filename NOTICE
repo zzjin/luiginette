@@ -11,13 +11,14 @@ following upstream reference project and third-party works:
 
 Marionette — https://github.com/TuringSoftware/Marionette
   Copyright © 2026 Turing Software, LLC.
-  Reference baseline: tag v1.0.1-1 (commit 854290c3f68b9f6e46e73fc097eb10842d10f0ac).
+  Reference baseline: tag v1.0.2-1 (commit 46c05fa68e665b038f155c40d884f731fa794669).
   Packages under Marionette's Packages/ (except SwiftVNCClient) are licensed under the Apache
   License 2.0; Marionette's App/ and combined distribution are licensed under the GNU General
   Public License, version 3 or later. Files adapted from Marionette carry both copyright notices
   and name the corresponding upstream component. The 4 binary test samples under
   core/src/test/resources/fixtures/adaptive/ are copied from Marionette's Apache-2.0
-  ARDProtocolTests fixtures.
+  ARDProtocolTests fixtures. The macOS keyboard layout table under core/src/main/resources
+  is adapted from Marionette's Apache-2.0 RemoteDesktopCore MacKeyboardLayouts resource.
 
 remotex — https://github.com/andrewtheguy/remotex
   Copyright © 2026 Andrew Chen. MIT License.

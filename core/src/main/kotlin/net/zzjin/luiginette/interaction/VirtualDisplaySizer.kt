@@ -35,6 +35,16 @@ data class DisplayLimits(
 }
 
 /**
+ * How much a display made for a pane shows on it, as in iPadOS's setting of the same name: the
+ * shape stays, and everything is drawn larger or smaller.
+ */
+enum class DisplayZoom(val contentScale: Double) {
+    LARGER_TEXT(0.75),
+    STANDARD(1.0),
+    MORE_SPACE(4.0 / 3.0),
+}
+
+/**
  * Decides what virtual display to ask the remote Mac for, given the pane (in dp/points) and
  * [deviceScale] (pixels per dp) it will be shown in, mirroring Marionette's `VirtualDisplaySizer`.
  */
@@ -42,6 +52,7 @@ class VirtualDisplaySizer(
     var limits: DisplayLimits = DisplayLimits.MAC,
     var prefersRetina: Boolean = true,
     val debounceIntervalSeconds: Double = 0.35,
+    var zoom: DisplayZoom = DisplayZoom.STANDARD,
 ) {
     data class Proposal(
         val request: MediaNegotiation.DisplayRequest,
@@ -57,6 +68,7 @@ class VirtualDisplaySizer(
         val paneHeight: Double,
         val deviceScale: Double,
         val timeSeconds: Double,
+        val zoom: DisplayZoom,
     )
 
     private var pending: Pending? = null
@@ -67,14 +79,21 @@ class VirtualDisplaySizer(
         get() = pending?.let { it.timeSeconds + debounceIntervalSeconds }
 
     /** Records the pane's current size; restarts the debounce window only when it changes. */
-    fun paneChanged(paneWidth: Double, paneHeight: Double, deviceScale: Double, atSeconds: Double) {
+    fun paneChanged(
+        paneWidth: Double,
+        paneHeight: Double,
+        deviceScale: Double,
+        atSeconds: Double,
+        zoom: DisplayZoom = this.zoom,
+    ) {
         val current = pending
         if (current != null &&
             current.paneWidth == paneWidth &&
             current.paneHeight == paneHeight &&
-            current.deviceScale == deviceScale
+            current.deviceScale == deviceScale &&
+            current.zoom == zoom
         ) return
-        pending = Pending(paneWidth, paneHeight, deviceScale, atSeconds)
+        pending = Pending(paneWidth, paneHeight, deviceScale, atSeconds, zoom)
     }
 
     /** Emits a proposal once the pane has stayed stable for [debounceIntervalSeconds]. */
@@ -88,6 +107,7 @@ class VirtualDisplaySizer(
             deviceScale = waiting.deviceScale,
             limits = limits,
             prefersRetina = prefersRetina,
+            zoom = waiting.zoom,
         ) ?: return null
         if (proposed.request == lastProposal?.request) return null
         lastProposal = proposed
@@ -119,20 +139,33 @@ class VirtualDisplaySizer(
             deviceScale: Double,
             limits: DisplayLimits = DisplayLimits.MAC,
             prefersRetina: Boolean = true,
+            zoom: DisplayZoom = DisplayZoom.STANDARD,
         ): Proposal? {
             if (limits.maximumVirtualDisplays <= 0) return null
             if (!paneWidth.isFinite() || !paneHeight.isFinite() || paneWidth < 1.0 || paneHeight < 1.0) return null
             val density = if (deviceScale.isFinite() && deviceScale > 0.0) deviceScale else 1.0
             val isDense = density > DENSE_THRESHOLD
             if (isDense && prefersRetina) {
-                val retina = fitted(paneWidth, paneHeight, scale = 2, multiple = density / 2.0, limits = limits)
-                if (!retina.isCut) return retina.proposal
+                val multiple = density / 2.0 * zoom.contentScale
+                val retina = fitted(paneWidth, paneHeight, scale = 2, multiple = multiple, limits = limits)
+                // A Retina display that the pixel cap keeps well short of the requested width gives
+                // way to a scale-1 display, which has the space and is less sharp (e.g. "More Space"
+                // on an iPad where the 2x request hits the 3840px cap).
+                val isShort = zoom == DisplayZoom.MORE_SPACE &&
+                    retina.proposal.request.width < paneWidth * multiple * 0.9
+                if (!retina.isCut) {
+                    return if (isShort) {
+                        fitted(paneWidth, paneHeight, scale = 1, multiple = multiple, limits = limits).proposal
+                    } else {
+                        retina.proposal
+                    }
+                }
             }
             return fitted(
                 paneWidth = paneWidth,
                 paneHeight = paneHeight,
                 scale = 1,
-                multiple = if (isDense) 2.0 else 1.0,
+                multiple = (if (isDense) 2.0 else 1.0) * zoom.contentScale,
                 limits = limits,
             ).proposal
         }
@@ -149,12 +182,31 @@ class VirtualDisplaySizer(
             currentHdr: Boolean = wanted.hdr,
         ): Boolean {
             if (wanted.scale != currentScale || wanted.hdr != currentHdr) return false
-            if (currentPixelWidth <= 0 || currentPixelHeight <= 0) return false
-            val wantedPixelsW = wanted.width * wanted.scale
-            val wantedPixelsH = wanted.height * wanted.scale
+            return isPixelSizeCloseEnough(
+                wantedPixelWidth = wanted.width * wanted.scale,
+                wantedPixelHeight = wanted.height * wanted.scale,
+                currentPixelWidth = currentPixelWidth,
+                currentPixelHeight = currentPixelHeight,
+            )
+        }
+
+        /**
+         * Whether [wantedPixelWidth] × [wantedPixelHeight] is within 8% on each axis of
+         * [currentPixelWidth] × [currentPixelHeight] when both sides are positive.
+         */
+        fun isPixelSizeCloseEnough(
+            wantedPixelWidth: Int,
+            wantedPixelHeight: Int,
+            currentPixelWidth: Int,
+            currentPixelHeight: Int,
+        ): Boolean {
+            if (wantedPixelWidth <= 0 || wantedPixelHeight <= 0 ||
+                currentPixelWidth <= 0 || currentPixelHeight <= 0
+            ) return false
             fun close(a: Int, b: Int): Boolean =
                 abs(a - b).toLong() * 100L <= maxOf(a, b).toLong() * CLOSE_ENOUGH_PERCENT
-            return close(wantedPixelsW, currentPixelWidth) && close(wantedPixelsH, currentPixelHeight)
+            return close(wantedPixelWidth, currentPixelWidth) &&
+                close(wantedPixelHeight, currentPixelHeight)
         }
 
         private data class FitOutcome(val proposal: Proposal, val isCut: Boolean)

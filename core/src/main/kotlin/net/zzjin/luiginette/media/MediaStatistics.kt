@@ -22,4 +22,6 @@ data class MediaStatistics(
     val streamStartedAtNanos: Long? = null,
     val lastAuthenticPacketNanos: Long? = null,
     val waitingForRestartSinceNanos: Long? = null,
+    /** Broken or withheld pictures on the current stream, for the startup watchdog. */
+    val spoiledPictures: Long = 0L,
 )

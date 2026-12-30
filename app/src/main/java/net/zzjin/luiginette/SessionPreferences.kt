@@ -7,6 +7,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import net.zzjin.luiginette.interaction.DisplayZoom
 
 /** The last keyboard panel tab chosen; restored the next time the panel opens, across sessions. */
 enum class KeyboardTab { SYSTEM, MAC, SHORTCUTS }
@@ -25,6 +26,8 @@ data class FloatingKeyboardPosition(val x: Float = 0.5f, val y: Float = 1f) {
 data class SessionPreferences(
     val naturalScrolling: Boolean = true,
     val pointerSpeed: Float = 1f,
+    val scrollSpeed: Float = 1f,
+    val displayZoom: DisplayZoom = DisplayZoom.STANDARD,
     val relativeByDefault: Boolean = false,
     val audioMutedByDefault: Boolean = false,
     val fullScreen: Boolean = false,
@@ -42,6 +45,8 @@ data class SessionPreferences(
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_NATURAL, naturalScrolling)
             .putFloat(KEY_SPEED, pointerSpeed)
+            .putFloat(KEY_SCROLL_SPEED, scrollSpeed)
+            .putString(KEY_DISPLAY_ZOOM, displayZoom.name)
             .putBoolean(KEY_RELATIVE, relativeByDefault)
             .putBoolean(KEY_MUTED, audioMutedByDefault)
             .putBoolean(KEY_FULL_SCREEN, fullScreen)
@@ -57,6 +62,8 @@ data class SessionPreferences(
         private const val FILE = "session_preferences"
         private const val KEY_NATURAL = "input.naturalScrolling"
         private const val KEY_SPEED = "input.pointerSpeed"
+        private const val KEY_SCROLL_SPEED = "input.scrollSpeed"
+        private const val KEY_DISPLAY_ZOOM = "display.zoom"
         private const val KEY_RELATIVE = "input.relativeByDefault"
         private const val KEY_MUTED = "audio.muted"
         private const val KEY_FULL_SCREEN = "session.fullScreen"
@@ -71,6 +78,10 @@ data class SessionPreferences(
             return SessionPreferences(
                 naturalScrolling = prefs.getBoolean(KEY_NATURAL, true),
                 pointerSpeed = prefs.getFloat(KEY_SPEED, 1f).coerceIn(0.25f, 3f),
+                scrollSpeed = prefs.getFloat(KEY_SCROLL_SPEED, 1f).coerceIn(0.25f, 3f),
+                displayZoom = runCatching {
+                    DisplayZoom.valueOf(prefs.getString(KEY_DISPLAY_ZOOM, DisplayZoom.STANDARD.name)!!)
+                }.getOrDefault(DisplayZoom.STANDARD),
                 relativeByDefault = prefs.getBoolean(KEY_RELATIVE, false),
                 audioMutedByDefault = prefs.getBoolean(KEY_MUTED, false),
                 fullScreen = prefs.getBoolean(KEY_FULL_SCREEN, false),

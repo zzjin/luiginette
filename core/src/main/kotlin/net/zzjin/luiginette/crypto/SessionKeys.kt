@@ -8,6 +8,7 @@ package net.zzjin.luiginette.crypto
 
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -53,6 +54,11 @@ fun credentials(wrapKey: ByteArray, account: String, password: CharArray): ByteA
 /** Reject truncation, malformed surrogates and embedded terminators without making a password String. */
 internal fun ByteBuffer.putUtf8(chars: CharBuffer): ByteBuffer {
     require(chars.remaining() <= remaining() && '\u0000' !in chars)
-    require(Charsets.UTF_8.newEncoder().encode(chars, this, true).isUnderflow)
+    val encoder = Charsets.UTF_8.newEncoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+    val result = encoder.encode(chars, this, true)
+    val flush = if (result.isUnderflow) encoder.flush(this) else result
+    require(flush.isUnderflow) { "Invalid UTF-8 credential characters" }
     return this
 }

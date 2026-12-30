@@ -27,6 +27,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
     private var hasAppleLayout = false
     private var closed = false
     @Volatile private var paused = false
+    private var cursorUpdatedWhilePaused = false
 
     @Volatile var layout: DesktopLayout? = null
         private set
@@ -55,11 +56,22 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
     var onDropDestination: (Int, String) -> Unit = { _, _ -> }
     @Volatile var highPerformance = false
     @Volatile private var adaptive = false
+    /** Whether arming a High Performance layout requests pasteboard announcements. */
+    var watchesPasteboard: Boolean = true
+    /** Negotiate Adaptive (0x3f3) from the first SetEncodings. */
+    var initialAdaptive: Boolean = false
 
     /** Changing codecs never resets the connection's zlib history. */
     fun quality(useAdaptive: Boolean): ByteArray {
         adaptive = useAdaptive
-        return messages { encodings() } + arm()
+        return messages {
+            encodings()
+            layout?.let { current ->
+                writeByte(3)
+                writeByte(0)
+                area(current)
+            }
+        }
     }
 
     /** Sends BGRX pixel format, incremental update arming, and optional auto-pasteboard for HP layouts. */
@@ -74,16 +86,19 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
 
     /** Enables or disables MiscStatus 2 pasteboard-change announcements from the Mac. */
     fun autoPasteboard(enabled: Boolean): ByteArray =
-        byteArrayOf(0x15, 0, 0, if (enabled) 1 else 0, 0, 0, 0, 0)
+        byteArrayOf(0x15, 0, 0, if (enabled) 1 else 2, 0, 0, 0, 0)
 
     /** Post-rekey configuration. The Mac sends its layout in response to SetEncodings. */
-    fun setup(): ByteArray = messages {
-        writeInt(0) // SetPixelFormat with three pad bytes.
-        write(byteArrayOf(32, 24, 0, 1))
-        repeat(3) { writeShort(255) }
-        write(byteArrayOf(16, 8, 0, 0, 0, 0))
-        encodings()
-        write(selectDisplay(null))
+    fun setup(): ByteArray {
+        if (initialAdaptive) adaptive = true
+        return messages {
+            writeInt(0) // SetPixelFormat with three pad bytes.
+            write(byteArrayOf(32, 24, 0, 1))
+            repeat(3) { writeShort(255) }
+            write(byteArrayOf(16, 8, 0, 0, 0, 0))
+            encodings()
+            write(selectDisplay(null))
+        }
     }
 
     /** Remember ServerInit too, for a server that sends pixels before its first layout. */
@@ -117,6 +132,10 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
     @Synchronized
     fun resume(): ByteArray {
         paused = false
+        if (cursorUpdatedWhilePaused) {
+            cursorUpdatedWhilePaused = false
+            onCursor(cursor)
+        }
         return arm()
     }
 
@@ -217,7 +236,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
     private fun moveCursor(state: CursorState) {
         if (state == cursor) return
         cursor = state
-        if (!paused) onCursor(state)
+        if (paused) cursorUpdatedWhilePaused = true else onCursor(state)
     }
 
     private fun update(input: DataInput, send: (ByteArray) -> Unit, frame: (DesktopFrame) -> Unit) {
@@ -287,7 +306,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
                     val decoded = width.toLong() * height * 4
                     require(decoded <= MAX_PIXEL_PAYLOAD)
                     budget.charge(maxOf(length, decoded.toInt()))
-                    if (adaptive && !refresh && length <= (16 shl 20)) {
+                    if (adaptive && !refresh) {
                         val body = ByteArray(length).also { input.readFully(it) }
                         try {
                             framebuffer.tiles(body, bounds)
@@ -317,9 +336,14 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
             val current = requireNotNull(layout)
             if (adaptive) onQualityFallback()
             adaptive = false
-            onResize()
-            framebuffer.resize(current)
-            send(messages { encodings() } + arm())
+            // Keep the existing picture and tile history; ask for a full non-incremental Raw/Zlib
+            // frame so the Mac paints over it without flashing black or resetting layout state.
+            send(messages {
+                encodings()
+                writeByte(3)
+                writeByte(0)
+                area(current)
+            })
         } else if (!paused) {
             framebuffer.takeFrame()?.let(frame)
         }
@@ -336,7 +360,7 @@ class StandardDisplay(private val maxPixels: Int) : AutoCloseable {
         }
         layout = next
         onLayout(next)
-        if (highPerformance) return armForHighPerformance(wantsClipboard = true)
+        if (highPerformance) return armForHighPerformance(wantsClipboard = watchesPasteboard)
         // Even a repeated layout disarms automatic updates on the Mac.
         return arm()
     }

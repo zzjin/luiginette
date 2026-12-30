@@ -68,6 +68,38 @@ class SshKeyAlgorithm private constructor(val type: SshKeyType, val bits: Int) {
     }
 }
 
+/** What a private key file reveals without its passphrase, mirroring the reference's SSHPrivateKeyFile. */
+data class SshPublicKeyInfo(
+    val algorithm: String,
+    val publicBlob: ByteArray,
+    val fingerprint: String,
+    val typeName: String,
+    val isEncrypted: Boolean,
+    val cipherName: String? = null,
+    val comment: String = "",
+) {
+    override fun equals(other: Any?): Boolean =
+        other is SshPublicKeyInfo &&
+            algorithm == other.algorithm &&
+            publicBlob.contentEquals(other.publicBlob) &&
+            fingerprint == other.fingerprint &&
+            typeName == other.typeName &&
+            isEncrypted == other.isEncrypted &&
+            cipherName == other.cipherName &&
+            comment == other.comment
+
+    override fun hashCode(): Int {
+        var result = algorithm.hashCode()
+        result = 31 * result + publicBlob.contentHashCode()
+        result = 31 * result + fingerprint.hashCode()
+        result = 31 * result + typeName.hashCode()
+        result = 31 * result + isEncrypted.hashCode()
+        result = 31 * result + (cipherName?.hashCode() ?: 0)
+        result = 31 * result + comment.hashCode()
+        return result
+    }
+}
+
 /** A parsed or generated private key, ready for public-key authentication through cbssh. */
 class SshPrivateKey internal constructor(
     val algorithm: String,
@@ -106,6 +138,17 @@ object SshKeys {
 
     private const val OPENSSH_LABEL = "OPENSSH PRIVATE KEY"
     private val OPENSSH_MAGIC = "openssh-key-v1\u0000".toByteArray(Charsets.US_ASCII)
+    private val SUPPORTED_OPENSSH_CIPHERS = setOf(
+        "aes128-ctr",
+        "aes192-ctr",
+        "aes256-ctr",
+        "aes128-cbc",
+        "aes192-cbc",
+        "aes256-cbc",
+        "aes128-gcm@openssh.com",
+        "aes256-gcm@openssh.com",
+        "chacha20-poly1305@openssh.com",
+    )
 
     fun parse(text: String, passphrase: CharArray? = null): SshPrivateKey {
         val block = extractKeyBlock(text) ?: throw UnsupportedKey("Not a recognized private key")
@@ -114,13 +157,18 @@ object SshKeys {
         if (label !in setOf(OPENSSH_LABEL, "RSA PRIVATE KEY", "EC PRIVATE KEY", "PRIVATE KEY", "ENCRYPTED PRIVATE KEY")) {
             throw UnsupportedKey("Not a recognized private key")
         }
-        val encryptedAs = encryptionKind(block)
+        val openSshHeader = if (label == OPENSSH_LABEL) parseOpenSshHeader(block) else null
+        if (openSshHeader != null) validateOpenSshHeader(openSshHeader)
+        val encryptedAs = if (openSshHeader != null) openSshHeader.encryptionName() else encryptionKind(block)
         val pass = passphrase?.let { String(it) }
         if (encryptedAs != null && pass == null) throw EncryptedKey(encryptedAs)
         val keyPair = try {
             org.connectbot.sshlib.SshKeys.ensureEd25519Support()
             org.connectbot.sshlib.SshKeys.decodePemPrivateKey(block.trim(), pass)
         } catch (error: Exception) {
+            if (isUnsupportedAlgorithmFailure(error)) {
+                throw UnsupportedKey(error.message ?: "Unsupported private key")
+            }
             if (encryptedAs != null && pass != null) throw WrongPassphrase()
             throw UnsupportedKey(error.message ?: "Unsupported private key")
         }
@@ -139,6 +187,48 @@ object SshKeys {
             text = block.trimEnd() + "\n",
             comment = comment,
             isEncrypted = encryptedAs != null,
+        )
+    }
+
+    /**
+     * Reads what a private-key file reveals without its passphrase. Encrypted OpenSSH keys carry
+     * their outer public key in the clear, so the type and fingerprint are known before decrypting;
+     * older encrypted PEM/PKCS#8 formats hide the public key and return null.
+     */
+    fun inspectPublicKey(text: String): SshPublicKeyInfo? {
+        val block = extractKeyBlock(text) ?: throw UnsupportedKey("Not a recognized private key")
+        val label = block.substringAfter("-----BEGIN ").substringBefore("-----")
+        if (label == "DSA PRIVATE KEY") throw UnsupportedKey("Unsupported key type DSA")
+        if (label !in setOf(OPENSSH_LABEL, "RSA PRIVATE KEY", "EC PRIVATE KEY", "PRIVATE KEY", "ENCRYPTED PRIVATE KEY")) {
+            throw UnsupportedKey("Not a recognized private key")
+        }
+        if (label == OPENSSH_LABEL) {
+            val header = parseOpenSshHeader(block) ?: throw UnsupportedKey("Not a recognized private key")
+            validateOpenSshHeader(header)
+            if (header.isEncrypted) {
+                val algorithm = algorithmOf(header.publicKey)
+                return SshPublicKeyInfo(
+                    algorithm = algorithm,
+                    publicBlob = header.publicKey,
+                    fingerprint = fingerprint(header.publicKey),
+                    typeName = typeName(algorithm, header.publicKey),
+                    isEncrypted = true,
+                    cipherName = header.cipher,
+                    comment = "",
+                )
+            }
+        } else if (encryptionKind(block) != null) {
+            return null
+        }
+        val parsed = parse(text)
+        return SshPublicKeyInfo(
+            algorithm = parsed.algorithm,
+            publicBlob = parsed.publicBlob,
+            fingerprint = parsed.fingerprint,
+            typeName = parsed.typeName,
+            isEncrypted = false,
+            cipherName = null,
+            comment = parsed.comment,
         )
     }
 
@@ -255,11 +345,24 @@ object SshKeys {
             if (block.contains("Proc-Type: 4,ENCRYPTED", ignoreCase = true) ||
                 block.contains("DEK-Info:", ignoreCase = true)
             ) "pem" else null
-        block.startsWith("-----BEGIN $OPENSSH_LABEL-----") -> openSshCipher(block)
+        block.startsWith("-----BEGIN $OPENSSH_LABEL-----") -> parseOpenSshHeader(block)?.encryptionName()
         else -> null
     }
 
-    private fun openSshCipher(block: String): String? {
+    private class OpenSshHeader(
+        val cipher: String,
+        val kdf: String,
+        val publicKey: ByteArray,
+    ) {
+        val isEncrypted: Boolean get() = cipher != "none" || kdf != "none"
+
+        fun encryptionName(): String? =
+            if (isEncrypted) cipher.ifEmpty { kdf.ifEmpty { "encrypted" } } else null
+    }
+
+    /** Reads only the clear-text outer header of an OpenSSH key; the private section stays opaque. */
+    private fun parseOpenSshHeader(block: String): OpenSshHeader? {
+        if (!block.startsWith("-----BEGIN $OPENSSH_LABEL-----")) return null
         val bytes = decodeOpenSshBody(block) ?: return null
         if (bytes.size < OPENSSH_MAGIC.size || !bytes.copyOfRange(0, OPENSSH_MAGIC.size).contentEquals(OPENSSH_MAGIC)) {
             return null
@@ -267,7 +370,56 @@ object SshKeys {
         val cursor = WireCursor(bytes, OPENSSH_MAGIC.size)
         val cipher = cursor.string()?.toString(Charsets.US_ASCII) ?: return null
         val kdf = cursor.string()?.toString(Charsets.US_ASCII) ?: return null
-        return if (cipher != "none" || kdf != "none") cipher.ifEmpty { kdf.ifEmpty { "encrypted" } } else null
+        cursor.string() ?: return null // kdfOptions
+        if (cursor.uint32() != 1) return null
+        val publicKey = cursor.string() ?: return null
+        return OpenSshHeader(cipher, kdf, publicKey)
+    }
+
+    private fun validateOpenSshHeader(header: OpenSshHeader) {
+        if (header.isEncrypted) {
+            if (header.kdf != "bcrypt") {
+                throw UnsupportedKey("Unsupported OpenSSH key derivation: ${header.kdf.ifEmpty { "unknown" }}")
+            }
+            if (header.cipher !in SUPPORTED_OPENSSH_CIPHERS) {
+                throw UnsupportedKey("Unsupported OpenSSH cipher: ${header.cipher.ifEmpty { "unknown" }}")
+            }
+        }
+        val algorithm = algorithmOf(header.publicKey)
+        if (!supported(algorithm)) {
+            throw UnsupportedKey("Unsupported key type ${algorithm.ifEmpty { "unknown" }}")
+        }
+    }
+
+    /**
+     * Separates an unsupported algorithm/cipher/curve from a wrong passphrase so callers never
+     * report "wrong passphrase" for a key this app cannot decode at all.
+     */
+    private fun isUnsupportedAlgorithmFailure(error: Throwable): Boolean {
+        var current: Throwable? = error
+        val seen = HashSet<Throwable>()
+        while (current != null && seen.add(current)) {
+            val message = current.message.orEmpty().lowercase()
+            if (current is java.security.NoSuchAlgorithmException) return true
+            if (message.contains("unsupported") ||
+                message.contains("unknown cipher") ||
+                message.contains("unknown kdf") ||
+                message.contains("unknown ec curve") ||
+                message.contains("no such algorithm") ||
+                message.contains("nosuchalgorithmexception")
+            ) {
+                return true
+            }
+            if (current is java.security.spec.InvalidKeySpecException &&
+                (message.contains("algorithm") || message.contains("oid") ||
+                    message.contains("curve") || message.contains("unknown") ||
+                    message.contains("unsupported"))
+            ) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
     }
 
     /** Reads the comment of an unencrypted OpenSSH key from its clear-text private section. */

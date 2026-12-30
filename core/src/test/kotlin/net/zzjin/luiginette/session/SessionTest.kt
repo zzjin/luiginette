@@ -538,7 +538,7 @@ class SessionTest {
     }
 
     @Test fun negotiatedTouchAndASingleFileTravelInsideTheRecordLayer() {
-        val payload = ByteArray(40000) { (it % 251).toByte() }
+        val payload = ByteArray(80000) { (it % 251).toByte() }
         loopback(server = { socket ->
             val peer = ScriptedMac(touch = true)
             peer.handshake(socket)
@@ -556,7 +556,7 @@ class SessionTest {
                 assertEquals(102, piece.getShort(8).toInt())
                 assertEquals(token, piece.getInt(10))
                 val length = piece.getInt(14)
-                assertTrue(length in 1..32768)
+                assertTrue(length in 1..65536)
                 assertArrayEquals(payload.copyOfRange(offset, offset + length), piece.array().copyOfRange(18, 18 + length))
                 offset += length
             }
@@ -570,7 +570,7 @@ class SessionTest {
             session.touch(listOf(Finger(0, 1f, 0f, false)))
             val progress = mutableListOf<Long>()
             val receipt = session.upload("a.txt", payload.size.toLong(), payload.inputStream(), { progress += it })
-            assertEquals(listOf(32768L, 40000L), progress)
+            assertEquals(listOf(65536L, 80000L), progress)
             assertTrue(receipt.success)
             assertEquals("a.txt", receipt.name)
             session.disconnect()
@@ -746,4 +746,47 @@ class SessionTest {
         assertArrayEquals(ByteArray(36), Opening.rekey(wire))
         assertEquals(12, wire.readUnsignedByte())
     }
+    @Test fun earlyClearPasteboardBeforeRekeyIsAccepted() {
+        loopback(server = { socket ->
+            val peer = ScriptedMac(earlyPasteboard = true)
+            peer.handshake(socket)
+            peer.sendFrame()
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }) { session, viewer, end ->
+            assertArrayEquals(intArrayOf(0xffff0000.toInt(), 0xff0000ff.toInt()), viewer.picture.await())
+            session.state.first { it.stage == Stage.LIVE }
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
+    @Test fun highPerformanceLeavesOutDisplaysWithoutAStream() {
+        val offered = CompletableDeferred<Pair<Int, Int>>()
+        loopback(server = { socket ->
+            val peer = ScriptedMac(highPerformance = true)
+            peer.handshake(socket)
+            peer.sendFrame()
+            peer.nextMessage(0x1d)
+            peer.sendMediaPorts(audio = 61_090, video = 61_091)
+            // Another display is listed ahead of the session's own and carries no stream.
+            peer.sendLayout(
+                listOf(
+                    ScriptedMac.Screen(id = 99, left = 0, top = 0, width = 200, height = 100, flags = 0),
+                    ScriptedMac.Screen(id = 77, left = 200, top = 0, width = 400, height = 300, main = true, flags = 5),
+                ),
+                flags = 5,
+            )
+            peer.sendRawPixel()
+            val parsed = MediaNegotiation.parseOffer(peer.readMediaOffer())
+            offered.complete(parsed.video.width to parsed.video.height)
+            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+        }) { session, _, end ->
+            session.state.first { it.stage == Stage.LIVE }
+            assertTrue(session.startHighPerformance(400, 300, 1, audio = false))
+            assertEquals(400 to 300, withTimeout(5_000) { offered.await() })
+            session.disconnect()
+            assertEquals(null, end.await())
+        }
+    }
+
 }

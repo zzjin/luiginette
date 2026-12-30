@@ -16,6 +16,7 @@ import java.util.zip.Deflater
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -290,6 +291,156 @@ class StandardDisplayTest {
         assertTrue(received.isEmpty())
     }
 
+    @Test fun autoPasteboardUsesOneToEnableAndTwoToDisable() {
+        StandardDisplay(8).use { display ->
+            assertArrayEquals(hex("15000001 00000000"), display.autoPasteboard(true))
+            assertArrayEquals(hex("15000002 00000000"), display.autoPasteboard(false))
+        }
+    }
+
+    @Test fun initialAdaptiveAndClipboardSwitchesShapeTheFirstRequests() {
+        StandardDisplay(8).use { display ->
+            display.initialAdaptive = true
+            assertArrayEquals(hex(
+                "00000000 20180001 00ff00ff00ff 100800000000 " +
+                    "0200000c 00000000 0000044c 0000044d 0000044f 00000450 00000451 " +
+                    "00000453 00000455 ffffff21 ffffff20 000003f3 00000006 0d010000 00000000",
+            ), display.setup())
+        }
+        StandardDisplay(8).use { display ->
+            display.highPerformance = true
+            display.watchesPasteboard = false
+            display.read(update(layout()))
+            // SetPixelFormat(20) + FBURequest(10) + AutoFBU(16), without AutoPasteboard(8).
+            assertEquals(46, sent.single().size)
+            assertEquals(0, sent.single()[0].toInt())
+        }
+    }
+
+    @Test fun virtualDisplayLayoutsKeepTheMacsScreenOrderAndUnclippedGeometry() {
+        val sessionVirtual = requireNotNull(DesktopLayout.parse(layoutPayload(
+            0x01000000,
+            listOf(screen(11, 0, 2, 2, flags = 0), screen(12, 2, 4, 2, flags = 1)),
+        )))
+        assertEquals(listOf(11, 12), sessionVirtual.screens.map { it.id })
+
+        val screenFlagged = requireNotNull(DesktopLayout.parse(layoutPayload(
+            0x04000000,
+            listOf(screen(21, 0, 2, 2, flags = 0x200), screen(22, 2, 4, 2, flags = 1)),
+        )))
+        assertEquals(listOf(21, 22), screenFlagged.screens.map { it.id })
+
+        val standard = requireNotNull(DesktopLayout.parse(layoutPayload(
+            0x04000000,
+            listOf(screen(31, 0, 2, 2, flags = 0), screen(32, 2, 4, 2, flags = 1)),
+        )))
+        assertEquals(listOf(32, 31), standard.screens.map { it.id })
+
+        val clipped = bytes {
+            writeDouble(2.0)
+            writeDouble(1.0)
+            writeInt(41)
+            listOf(0, -2, 4, 2).forEach { writeShort(it) } // points
+            listOf(-2, -2, 4, 2).forEach { writeShort(it) } // pixels
+            writeInt(1)
+            write(ByteArray(16))
+        }
+        val outside = requireNotNull(DesktopLayout.parse(
+            layoutPayload(0x04000000, listOf(clipped), width = 4, height = 4),
+        ))
+        val only = outside.screens.single()
+        assertEquals(Bounds(-2, -2, 2, 4), only.wirePixels)
+        assertEquals(Bounds(0, 0, 2, 4), only.pixels)
+
+        assertNull(DesktopLayout.parse(bytes {
+            write(hex("0005 ffff ffff ffff ffff"))
+            writeInt(-1)
+            writeInt(0x04000000)
+            writeShort(1)
+            write(screen(51, 0, 2, 2, flags = 1))
+        }))
+    }
+
+    @Test fun brokenAdaptiveFallbackKeepsExistingPictureAndSkipsReArming() {
+        StandardDisplay(8).use { display ->
+            var fallback = false
+            display.onQualityFallback = { fallback = true }
+            display.read(update(layout(), rect(0, 4, 2, hex("11223300".repeat(8)))))
+            assertEquals(1, received.size)
+            val before = received.single().pixels.copyOf()
+            assertTrue(before.all { it == 0xff332211.toInt() })
+            display.quality(true)
+            display.read(update(rect(0x3f3, 4, 2, counted(byteArrayOf(0)))))
+            assertTrue(fallback)
+            assertEquals(1, received.size)
+            assertArrayEquals(before, received.single().pixels)
+            assertArrayEquals(hex(
+                "0200000b 00000000 0000044c 0000044d 0000044f 00000450 00000451 " +
+                    "00000453 00000455 ffffff21 ffffff20 00000006 " +
+                    "0300 00000000 00040002",
+            ), sent.last())
+            display.read(update(rect(0, 1, 1, hex("ffffffff"))))
+            assertEquals(2, received.size)
+            val after = received.last().pixels
+            assertEquals(-1, after[0])
+            assertArrayEquals(before.copyOfRange(1, before.size), after.copyOfRange(1, after.size))
+        }
+    }
+
+    @Test fun failedAdaptiveDecodeKeepsLoadedTablesAndExistingPixels() {
+        Framebuffer().use { framebuffer ->
+            framebuffer.resize(DesktopLayout.single(4, 2))
+            framebuffer.read(DataInputStream(ByteArray(32) { 0x11 }.inputStream()), Bounds(0, 0, 4, 2), null)
+            val painted = requireNotNull(framebuffer.takeFrame())
+            assertTrue(painted.pixels.all { it == 0xff111111.toInt() })
+            framebuffer.tiles(byteArrayOf(2) + ByteArray(128) { 1 }, Bounds(0, 0, 4, 2))
+            assertThrows(IllegalArgumentException::class.java) {
+                framebuffer.tiles(byteArrayOf(0, 3, 5, 0, 0, 6, 0, 0), Bounds(0, 0, 4, 2))
+            }
+            // A valid full Adaptive frame still decodes without the tables being re-sent.
+            framebuffer.tiles(
+                byteArrayOf(0, 3, 5, 0, 0, 8, 0x03, 0x68, 0x6d),
+                Bounds(0, 0, 4, 2),
+            )
+            val adaptive = requireNotNull(framebuffer.takeFrame())
+            assertTrue(adaptive.pixels.all { it == -1 })
+        }
+    }
+
+    @Test fun cursorStreamsAllowTrailingBytesAndAssignFreshIds() {
+        val cache = CursorCache()
+        val raw = byteArrayOf(0x33, 0x22, 0x11, 0x00, 0xff.toByte())
+        val first = requireNotNull(
+            cache.apply(9, Bounds(1, 2, 2, 3), zlib(raw) + byteArrayOf(0x7f, 0x00, 0x55)),
+        )
+        assertTrue(first.id != 0L)
+        assertEquals(0xff112233.toInt(), first.pixels.single())
+        assertEquals(1.0, first.scale.toDouble(), 0.0)
+        assertSame(first, cache.apply(9, Bounds(1, 2, 2, 3), ByteArray(0)))
+        val second = requireNotNull(cache.apply(9, Bounds(1, 2, 2, 3), zlib(raw)))
+        assertTrue(second.id > first.id)
+    }
+
+    @Test fun cursorUpdatesDuringPauseAreReplayedOnResume() {
+        StandardDisplay(8).use { display ->
+            val states = mutableListOf<CursorState>()
+            display.onCursor = { states += it }
+            display.read(update(layout(), rect(0, 4, 2, ByteArray(32))))
+            display.pause()
+            display.read(update(rect(0x44c, x = 5, y = 6)))
+            display.read(update(rect(0x44c, x = 7, y = 8)))
+            assertTrue(states.isEmpty())
+            assertEquals(7, display.cursor.x)
+            assertEquals(8, display.cursor.y)
+            display.resume()
+            assertEquals(listOf(CursorState(7, 8)), states)
+            // Resuming without a change while paused does not repeat the callback.
+            display.pause()
+            display.resume()
+            assertEquals(1, states.size)
+        }
+    }
+
     private fun screen(id: Int, left: Int, right: Int, bottom: Int, flags: Int) = bytes {
         writeDouble(0.0)
         writeDouble(0.5)
@@ -299,16 +450,41 @@ class StandardDisplayTest {
         write(ByteArray(16))
     }
 
+    private fun layoutPayload(
+        flags: Int,
+        screens: List<ByteArray>,
+        width: Int = 4,
+        height: Int = 2,
+        selection: Int = -1,
+    ) = bytes {
+        write(hex("0005"))
+        writeShort(width)
+        writeShort(height)
+        writeShort(width)
+        writeShort(height)
+        writeInt(selection)
+        writeInt(flags)
+        writeShort(screens.size)
+        screens.forEach { write(it) }
+    }
+
     private fun layout(vararg screens: ByteArray, selection: Int = -1): ByteArray {
         val records = screens.ifEmpty { arrayOf(screen(1, 0, 4, 2, flags = 1)) }
-        val payload = bytes {
-            write(hex("0005 00040002 00040002"))
-            writeInt(selection)
-            writeInt(0x04000000)
-            writeShort(records.size)
-            records.forEach { write(it) }
-        }
+        val payload = layoutPayload(0x04000000, records.toList(), selection = selection)
         return rect(0x451, body = bytes { writeShort(payload.size); write(payload) })
+    }
+
+    private fun zlib(data: ByteArray): ByteArray {
+        val deflater = Deflater()
+        try {
+            deflater.setInput(data)
+            deflater.finish()
+            val output = ByteArray(data.size * 2 + 128)
+            val size = deflater.deflate(output)
+            return output.copyOf(size)
+        } finally {
+            deflater.end()
+        }
     }
 
     private fun rect(

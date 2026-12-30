@@ -24,6 +24,7 @@ data class DesktopScreen(
     val density: Double,
     val serverScale: Double,
     val flags: Int,
+    val wirePixels: Bounds = pixels,
 ) {
     val main get() = flags and 1 != 0
 }
@@ -55,7 +56,8 @@ data class DesktopLayout(
             // Some releases write this word alone in host order. Defined bits fit in a byte.
             val flags = if (rawFlags and 0x00ffffff == 0) rawFlags ushr 24 else rawFlags
             val count = input.readUnsignedShort()
-            if (width == 0 || height == 0 || count !in 1..25 || input.available() < count * 56) return null
+            if (width <= 0 || height <= 0 || width.toLong() * height.toLong() > MAX_FRAMEBUFFER_PIXELS) return null
+            if (count !in 1..25 || input.available() < count * 56) return null
 
             val screens = mutableListOf<DesktopScreen>()
             val mirrors = mutableSetOf<Pair<Int, Int>>()
@@ -77,13 +79,21 @@ data class DesktopLayout(
                 val frame = if (selection != null) Bounds(0, 0, width, height) else Bounds(
                     maxOf(0, pixels.left), maxOf(0, pixels.top), minOf(width, pixels.right), minOf(height, pixels.bottom),
                 )
-                if (!frame.empty) screens += DesktopScreen(id, points, frame, density, scale, screenFlags)
+                if (!frame.empty) screens += DesktopScreen(id, points, frame, density, scale, screenFlags, wirePixels = pixels)
             }
             if (screens.isEmpty()) return null
-            val shown = if (selection == null) screens.sortedByDescending { it.main }
-                else listOf(screens.firstOrNull { it.id == selection } ?: screens.first())
+            // High Performance virtual displays carry the Mac's leg order; re-sorting by `main`
+            // would swap legs. Only Standard physical displays put the main screen first.
+            val virtual = (flags and 1) != 0 || screens.any { (it.flags and 0x200) != 0 }
+            val shown = if (selection == null) {
+                if (virtual) screens else screens.sortedByDescending { it.main }
+            } else {
+                listOf(screens.firstOrNull { it.id == selection } ?: screens.first())
+            }
             return DesktopLayout(width, height, shown, selection, flags)
         }
+
+        private const val MAX_FRAMEBUFFER_PIXELS = 1L shl 26
 
         private fun DataInputStream.bounds(): Bounds {
             // Edges are signed; a screen may be above or to the left of the main display.

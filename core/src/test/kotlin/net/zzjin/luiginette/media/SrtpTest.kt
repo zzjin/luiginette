@@ -42,7 +42,7 @@ class SrtpTest {
             assertArrayEquals(clear, receiver.unprotect(sender.protect(clear)))
             sequence = (sequence + 1) and 0xffff
         }
-        val wrapped = rtp(sequence = 0, ssrc = 1, payload = byteArrayOf(42))
+        val wrapped = rtp(sequence = 6, ssrc = 1, payload = byteArrayOf(42))
         assertArrayEquals(referenceRtp(wrapped, 1), sender.protect(wrapped))
     }
 
@@ -130,6 +130,50 @@ class SrtpTest {
         assertArrayEquals(jumpedClear, receiver.unprotectAfterJump(jumped, 4))
         val afterJumpClear = rtp(sequence = 6, ssrc = 7, payload = byteArrayOf(0x55))
         assertArrayEquals(afterJumpClear, receiver.unprotect(referenceRtp(afterJumpClear, 2)))
+    }
+
+    @Test fun inboundEarlyHighSequenceJumpStaysInRocZero() {
+        val receiver = SrtpSession(SrtpSession.Direction.INBOUND, master)
+        val first = rtp(sequence = 100, payload = byteArrayOf(0x01, 0x02))
+        val jumped = rtp(sequence = 40_000, payload = byteArrayOf(0x03, 0x04))
+        assertArrayEquals(first, receiver.unprotect(referenceRtp(first, 0)))
+        assertArrayEquals(jumped, receiver.unprotect(referenceRtp(jumped, 0)))
+    }
+
+    @Test fun outboundProtectRejectsRepeatedSequence() {
+        val sender = SrtpSession(SrtpSession.Direction.OUTBOUND, master)
+        val packet = rtp(sequence = 12, payload = byteArrayOf(0x55))
+        sender.protect(packet)
+        val error = assertThrows(SrtpSession.SrtpException::class.java) { sender.protect(packet) }
+        assertEquals(SrtpSession.Failure.REPLAY, error.failure)
+        val next = rtp(sequence = 13, payload = byteArrayOf(0x66))
+        assertArrayEquals(referenceRtp(next, 0), sender.protect(next))
+    }
+
+    @Test fun replayedRtpAndUnencryptedRtcpFailFastWithoutPollutingState() {
+        val sender = SrtpSession(SrtpSession.Direction.OUTBOUND, master)
+        val receiver = SrtpSession(SrtpSession.Direction.INBOUND, master)
+        val ssrc = 0x11111111
+        val first = sender.protect(rtp(sequence = 20, ssrc = ssrc, payload = byteArrayOf(0x11)))
+        assertArrayEquals(rtp(20, ssrc, byteArrayOf(0x11)), receiver.unprotect(first))
+        val replay = assertThrows(SrtpSession.SrtpException::class.java) { receiver.unprotect(first) }
+        assertEquals(SrtpSession.Failure.REPLAY, replay.failure)
+        val forgedReplay = first.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 1).toByte() }
+        val tampered = assertThrows(SrtpSession.SrtpException::class.java) { receiver.unprotect(forgedReplay) }
+        assertEquals(SrtpSession.Failure.REPLAY, tampered.failure)
+        val second = sender.protect(rtp(sequence = 21, ssrc = ssrc, payload = byteArrayOf(0x22)))
+        assertArrayEquals(rtp(21, ssrc, byteArrayOf(0x22)), receiver.unprotect(second))
+
+        val rtcpSsrc = 0x22222222
+        val rtcpClear = rtcp(ssrc = rtcpSsrc, body = ByteArray(4) { 1.toByte() })
+        val validRtcp = referenceRtcp(rtcpClear, 0)
+        val unencrypted = validRtcp.copyOf().also {
+            val trailerOffset = it.size - 10 - 4
+            it[trailerOffset] = (it[trailerOffset].toInt() and 0x7f).toByte()
+        }
+        val ebit = assertThrows(SrtpSession.SrtpException::class.java) { receiver.unprotectRtcp(unencrypted) }
+        assertEquals(SrtpSession.Failure.INVALID_PACKET, ebit.failure)
+        assertArrayEquals(rtcpClear, receiver.unprotectRtcp(validRtcp))
     }
 
     private fun referenceRtp(packet: ByteArray, roc: Long): ByteArray {

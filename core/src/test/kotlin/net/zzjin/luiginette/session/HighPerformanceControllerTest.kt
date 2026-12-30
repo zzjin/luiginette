@@ -80,6 +80,47 @@ class HighPerformanceControllerTest {
         }
     }
 
+    @Test fun reconfigureReusesSessionIdAndAcceptsDynamicLayoutOrResentPorts() {
+        val sent = mutableListOf<ByteArray>()
+        val config2 = MediaNegotiation.setDisplayConfiguration(1000, 700)
+        val newSizes = listOf(1000 to 700)
+        HighPerformanceController({ sent += it }, MediaVideoCodec.HEVC, hdr = true).use { hp ->
+            hp.start(config)
+            assertEquals(Outcome.WaitingForLayout, hp.mediaReply(ports(5900, 5901)))
+            assertTrue(hp.sendOffer(sizes))
+            val firstId = MediaNegotiation.parseOffer(sent.last()).sessionId
+            assertEquals(Outcome.Started, hp.mediaReply(answer))
+
+            hp.reconfigure(config2, MediaVideoCodec.HEVC)
+            assertEquals(State.WAITING_RECONFIGURE_LAYOUT, hp.state)
+            assertEquals(0x1d, sent.last().first().toInt())
+            // A Mac may re-announce ports during the dynamic display change.
+            assertEquals(Outcome.WaitingForLayout, hp.mediaReply(ports(5910, 5911)))
+            assertEquals(5911, hp.ports?.video)
+            assertTrue(hp.sendOffer(newSizes))
+            val second = MediaNegotiation.parseOffer(sent.last())
+            assertEquals(firstId, second.sessionId)
+            assertEquals(1000, second.video.width)
+            assertEquals(700, second.video.height)
+            assertEquals(Outcome.Started, hp.mediaReply(answer))
+            assertEquals(State.STARTED, hp.state)
+        }
+    }
+
+    @Test fun hdrByLegOverrideSelectsHdrIndependentlyPerLeg() {
+        val sent = mutableListOf<ByteArray>()
+        HighPerformanceController(
+            { sent += it }, MediaVideoCodec.HEVC, hdr = false, legs = 2,
+            hdrByLegOverride = listOf(true, false),
+        ).use { hp ->
+            hp.start(config)
+            hp.mediaReply(ports(5900, 5901, 5902))
+            assertTrue(hp.sendOffer(sizes + (800 to 600)))
+            val offer = MediaNegotiation.parseOffer(sent.last())
+            assertEquals(listOf(true, false), offer.videos.map { it.offersHdr })
+        }
+    }
+
     @Test fun firstPictureCanArriveAsSoonAsTheMacReadsTheOffer() {
         val loopback = InetAddress.getLoopbackAddress()
         val received = CountDownLatch(1)

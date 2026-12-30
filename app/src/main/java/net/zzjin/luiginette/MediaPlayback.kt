@@ -10,14 +10,20 @@ import android.view.PixelCopy
 import android.view.Surface
 import net.zzjin.luiginette.media.DecodeStallDetector
 import net.zzjin.luiginette.media.MediaPicture
+import net.zzjin.luiginette.media.PictureBitDepth
 import net.zzjin.luiginette.media.VideoDecoderResult
 import net.zzjin.luiginette.media.VideoMediaDecoder
 import net.zzjin.luiginette.session.StandardSession
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 
 /** One bounded decoder queue per display. Surface and offer changes invalidate prior callbacks. */
 internal class MediaPlayback(
@@ -117,37 +123,94 @@ internal class MediaPlayback(
         val output = surface ?: return
         val channel = Channel<MediaPicture>(16)
         queue = channel
-        val decodedAny = java.util.concurrent.atomic.AtomicBoolean(false)
+        val decodedAny = AtomicBoolean(false)
+        val streamBitDepth = AtomicReference<Int?>(null)
+        val decoderGeneration = AtomicInteger(0)
+        val failureSignal = Channel<Unit>(Channel.CONFLATED)
+        val pendingDecoderFailure = AtomicBoolean(false)
         val stall = DecodeStallDetector()
         val legHdr = hdr
         fun failure() {
-            val isHdrFailure = legHdr && session.offersHdr(leg) && !decodedAny.get()
+            val isHdrFailure = legHdr && session.offersHdr(leg) && when (val bits = streamBitDepth.get()) {
+                null -> !decodedAny.get()
+                else -> bits > 8
+            }
             scope.launch(Dispatchers.Main) { if (queue === channel) failed(isHdrFailure) }
         }
         worker = scope.launch(Dispatchers.Default) {
             var decoder: VideoMediaDecoder? = null
+            var lastLocalRebuildNanos = 0L
+            suspend fun rebuildLocallyOrFail(): Boolean {
+                if (decodedAny.get()) {
+                    val now = System.nanoTime()
+                    if (lastLocalRebuildNanos == 0L ||
+                        now - lastLocalRebuildNanos > LOCAL_REBUILD_STABLE_NANOS
+                    ) {
+                        // The codec profile works on this device and only hiccupped: rebuild this
+                        // leg's decoder after a short cooldown instead of tearing down the session.
+                        lastLocalRebuildNanos = now
+                        decoderGeneration.incrementAndGet()
+                        decoder?.close()
+                        decoder = null
+                        pendingDecoderFailure.set(false)
+                        delay(LOCAL_REBUILD_COOLDOWN_MS)
+                        if (queue !== channel) return false
+                        session.decoderLost(leg)
+                        return true
+                    }
+                }
+                failure()
+                return false
+            }
             try {
-                for (picture in channel) {
+                while (true) {
                     if (queue !== channel) break
+                    if (pendingDecoderFailure.getAndSet(false)) {
+                        if (!rebuildLocallyOrFail()) break
+                        continue
+                    }
+                    val picture = select<MediaPicture?> {
+                        channel.onReceive { it }
+                        failureSignal.onReceive { null }
+                    }
+                    if (picture == null) {
+                        if (!pendingDecoderFailure.getAndSet(false)) continue
+                        if (!rebuildLocallyOrFail()) break
+                        continue
+                    }
+                    if (queue !== channel) break
+                    PictureBitDepth.of(picture)?.let { streamBitDepth.set(it) }
                     if (decoder == null) {
+                        val generation = decoderGeneration.incrementAndGet()
                         decoder = VideoMediaDecoder(
                             output, picture.codec, legHdr && session.offersHdr(leg),
                             onDecoded = { frame, width, height ->
                                 decodedAny.set(true)
-                                scope.launch(Dispatchers.Main) {
-                                    if (queue === channel) session.decoded(leg, frame, width, height)
+                                if (decoderGeneration.get() == generation) {
+                                    scope.launch(Dispatchers.Main) {
+                                        if (queue === channel) session.decoded(leg, frame, width, height)
+                                    }
                                 }
                             },
                             onFailure = {
                                 stall.noteDelivered()
-                                failure()
+                                if (decoderGeneration.get() == generation) {
+                                    pendingDecoderFailure.set(true)
+                                    failureSignal.trySend(Unit)
+                                }
                             },
                             onDelivered = stall::noteDelivered,
                         )
                     }
-                    when (decoder.submit(picture, INPUT_WAIT_US)) {
+                    val active = decoder ?: continue
+                    when (active.submit(picture, INPUT_WAIT_US)) {
                         is VideoDecoderResult.Submitted -> stall.noteSubmitted()
-                        is VideoDecoderResult.Rejected, is VideoDecoderResult.Closed -> {
+                        is VideoDecoderResult.Rejected -> {
+                            pendingDecoderFailure.set(false)
+                            if (!rebuildLocallyOrFail()) break
+                            continue
+                        }
+                        is VideoDecoderResult.Closed -> {
                             failure()
                             break
                         }
@@ -157,7 +220,8 @@ internal class MediaPlayback(
                     if (stall.isStalled(System.nanoTime())) {
                         // Rebuild this leg's decoder and ask for a keyframe, like Swift's
                         // DecodeStallDetector recovery; the rest of the stream stays up.
-                        decoder.close()
+                        decoderGeneration.incrementAndGet()
+                        decoder?.close()
                         decoder = null
                         session.decoderLost(leg)
                     }
@@ -175,5 +239,11 @@ internal class MediaPlayback(
     private companion object {
         /** Wait briefly on the dedicated decode worker before declaring the codec overrun. */
         const val INPUT_WAIT_US = 15_000L
+
+        /** Minimum quiet time after a local rebuild before another transient failure may rebuild. */
+        const val LOCAL_REBUILD_STABLE_NANOS = 5_000_000_000L
+
+        /** Brief cooldown between tearing down a failed decoder and asking for a keyframe. */
+        const val LOCAL_REBUILD_COOLDOWN_MS = 250L
     }
 }

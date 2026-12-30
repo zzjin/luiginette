@@ -30,7 +30,7 @@ data class MediaControlInfo(
             var packetCount: Int? = null
             var sequence: Int? = null
             if (profile and 0x02 != 0) {
-                require(words.size - offset >= 4) { "Short Apple RTP timestamp extension" }
+                if (words.size - offset < 4) return null
                 timestamp = (words[offset].toLong() and 0xff) or
                     ((words[offset + 1].toLong() and 0xff) shl 8) or
                     ((words[offset + 2].toLong() and 0xff) shl 16) or
@@ -38,7 +38,7 @@ data class MediaControlInfo(
                 offset += 4
             }
             if (profile and 0x01 != 0 && version == 2) {
-                require(words.size - offset >= 4) { "Short Apple RTP frame extension" }
+                if (words.size - offset < 4) return null
                 packetCount = ((words[offset].toInt() and 0xff) shl 8) or (words[offset + 1].toInt() and 0xff)
                 sequence = ((words[offset + 2].toInt() and 0xff) shl 8) or (words[offset + 3].toInt() and 0xff)
             }
@@ -109,10 +109,10 @@ data class RtpPacket(
                 val words = packet.copyOfRange(offset, offset + extensionBytes)
                 mediaControl = try {
                     MediaControlInfo.parse(profile, words)
-                } catch (error: IllegalArgumentException) {
-                    // An extension that advertises the Apple shape but is too short is malformed;
-                    // a different extension profile is simply skipped.
-                    if (profile == 0xbede || profile == 0x1000) null else throw error
+                } catch (_: IllegalArgumentException) {
+                    // Like the Swift reference, a truncated Apple extension degrades to no media
+                    // control instead of discarding the whole RTP packet and its payload.
+                    null
                 }
                 offset += extensionBytes
             }

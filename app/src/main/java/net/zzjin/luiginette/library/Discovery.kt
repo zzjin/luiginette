@@ -24,6 +24,16 @@ import kotlin.coroutines.resume
 
 private const val SERVICE_TYPE = "_rfb._tcp"
 private const val MAX_SERVICES = 32
+private const val MAX_SERVICE_RETRIES = 3
+private const val SERVICE_RETRY_BASE_MS = 250L
+
+/** NSD hostnames may already end in `.local` or in the trailing DNS root dot. */
+internal fun normalizeMdnsHostname(raw: String?): String? {
+    val trimmed = raw?.trim()?.trimEnd('.') ?: return null
+    if (trimmed.isEmpty()) return null
+    if (trimmed.endsWith(".local", ignoreCase = true)) return trimmed
+    return "$trimmed.local"
+}
 
 internal fun Context.hasLocalAccess(): Boolean = Build.VERSION.SDK_INT < 37 ||
     checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
@@ -64,6 +74,9 @@ internal class Discovery(
     private val networks = mutableSetOf<Network>()
     private val services = mutableMapOf<Instance, Service>()
     private val trackers = mutableMapOf<Instance, Tracker>()
+    private val retryHandler = Handler(Looper.getMainLooper())
+    private val pendingRetries = mutableMapOf<Instance, Runnable>()
+    private val retryAttempts = mutableMapOf<Instance, Int>()
     private var combined: Tracker? = null
     private var failure: DiscoveryFailure? = null
     private var closed = false
@@ -77,6 +90,7 @@ internal class Discovery(
         override fun onLost(network: Network) {
             networks.remove(network)
             services.keys.removeAll { it.network == network }
+            pendingRetries.keys.filter { it.network == network }.forEach(::cancelRetry)
             publish()
         }
     }
@@ -117,37 +131,80 @@ internal class Discovery(
         override fun onServiceFound(info: NsdServiceInfo) {
             if (closed || trackers.size >= MAX_SERVICES) return
             val key = info.instance() ?: return
-            if (key in trackers) return
-            val tracker = Tracker(key)
-            trackers[key] = tracker
-            try {
-                nsd?.registerServiceInfoCallback(info, context.mainExecutor, tracker)
-            } catch (error: RuntimeException) {
-                trackers.remove(key)
-                fail(error is SecurityException)
-            }
+            if (key in trackers || key in pendingRetries) return
+            registerService(info, key)
         }
 
         override fun onServiceLost(info: NsdServiceInfo) {
             val key = info.instance() ?: return
+            cancelRetry(key)
             trackers.remove(key)?.let { unregister(it) }
             services.remove(key)
             publish()
         }
     }
 
-    private inner class Tracker(val key: Instance?) : NsdManager.ServiceInfoCallback {
+    private fun registerService(info: NsdServiceInfo, key: Instance) {
+        if (closed || key in trackers) return
+        if (trackers.size >= MAX_SERVICES) {
+            retryAttempts.remove(key)
+            return
+        }
+        val tracker = Tracker(key, info)
+        trackers[key] = tracker
+        try {
+            nsd?.registerServiceInfoCallback(info, context.mainExecutor, tracker)
+        } catch (error: RuntimeException) {
+            trackers.remove(key)
+            if (error is SecurityException) fail(true) else scheduleRetry(info, key)
+        }
+    }
+
+    /** A single failing advertisement must not poison discovery for every other Mac on the link. */
+    private fun scheduleRetry(info: NsdServiceInfo, key: Instance) {
+        if (closed) return
+        val attempt = (retryAttempts[key] ?: 0) + 1
+        if (attempt > MAX_SERVICE_RETRIES) {
+            retryAttempts.remove(key)
+            return
+        }
+        retryAttempts[key] = attempt
+        val runnable = Runnable {
+            pendingRetries.remove(key)
+            if (!closed) registerService(info, key)
+        }
+        pendingRetries.remove(key)?.let { retryHandler.removeCallbacks(it) }
+        pendingRetries[key] = runnable
+        retryHandler.postDelayed(runnable, SERVICE_RETRY_BASE_MS shl (attempt - 1))
+    }
+
+    private fun cancelRetry(key: Instance) {
+        pendingRetries.remove(key)?.let { retryHandler.removeCallbacks(it) }
+        retryAttempts.remove(key)
+    }
+
+    private inner class Tracker(val key: Instance?, private val info: NsdServiceInfo? = null) : NsdManager.ServiceInfoCallback {
         // A delayed update for an earlier advertisement must not resurrect a lost service.
         private fun active() = !closed && (if (key == null) combined === this else trackers[key] === this)
 
         override fun onServiceInfoCallbackRegistrationFailed(code: Int) {
             if (!active()) return
-            if (key == null) combined = null else trackers.remove(key)
-            fail(Build.VERSION.SDK_INT >= 37 && code == NsdManager.FAILURE_PERMISSION_DENIED)
+            if (key == null) {
+                combined = null
+                fail(Build.VERSION.SDK_INT >= 37 && code == NsdManager.FAILURE_PERMISSION_DENIED)
+                return
+            }
+            trackers.remove(key)
+            if (Build.VERSION.SDK_INT >= 37 && code == NsdManager.FAILURE_PERMISSION_DENIED) {
+                cancelRetry(key)
+                fail(true)
+            } else {
+                info?.let { scheduleRetry(it, key) }
+            }
         }
 
         override fun onServiceInfoCallbackUnregistered() {
-            if (active()) fail()
+            // Unregistering one stale service is normal teardown; it must not fail all discovery.
         }
 
         override fun onServiceLost() {
@@ -165,6 +222,7 @@ internal class Discovery(
         override fun onServiceUpdated(info: NsdServiceInfo) {
             if (!active()) return
             val instance = key ?: info.instance() ?: return
+            retryAttempts.remove(instance)
             if (services.size >= MAX_SERVICES && instance !in services) return
             val addresses = info.hostAddresses.asSequence()
                 .filterNot { it.isAnyLocalAddress || it.isLoopbackAddress || it.isMulticastAddress }
@@ -174,7 +232,7 @@ internal class Discovery(
             if (addresses.isEmpty() || info.port !in 1..65535) {
                 services.remove(instance)
             } else {
-                services[instance] = Service(instance, info.hostname?.let { "$it.local" }, addresses, info.port)
+                services[instance] = Service(instance, normalizeMdnsHostname(info.hostname), addresses, info.port)
             }
             publish()
         }
@@ -202,6 +260,9 @@ internal class Discovery(
         combined?.let { unregister(it) }
         trackers.values.forEach { unregister(it) }
         trackers.clear()
+        pendingRetries.values.forEach { retryHandler.removeCallbacks(it) }
+        pendingRetries.clear()
+        retryAttempts.clear()
     }
 }
 

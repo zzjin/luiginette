@@ -6,10 +6,13 @@
 
 package net.zzjin.luiginette.crypto
 
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.Base64
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -156,5 +159,51 @@ class SrpLoginTest {
         assertThrows(IllegalArgumentException::class.java) { SrpLogin("é".repeat(128), charArrayOf()) }
         assertThrows(IllegalArgumentException::class.java) { SrpLogin("dev", "é".repeat(513).toCharArray()) }
         assertThrows(IllegalArgumentException::class.java) { SrpLogin("dev", charArrayOf('\uD800')) }
+    }
+
+    @Test fun proofMismatchIsNotFramingButBrokenFramesAre() {
+        val checker = login()
+        checker.respond(challenge())
+        val tampered = serverProof.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+        val mismatch = assertThrows(IllegalArgumentException::class.java) { checker.verify(verdict(tampered)) }
+        assertFalse(mismatch is SrpFramingException)
+
+        val valid = verdict(serverProof)
+        val broken = listOf(
+            valid.copyOf().apply { this[3] = 0 },
+            valid.copyOf().apply { this[7] = 0 },
+            valid.copyOfRange(0, valid.size - 1),
+            frame(byteArrayOf(1)),
+        )
+        for (message in broken) {
+            val fresh = login()
+            fresh.respond(challenge())
+            assertThrows(SrpFramingException::class.java) { fresh.verify(message) }
+        }
+    }
+
+    @Test fun invalidDiffieHellmanParametersUseTheirOwnException() {
+        val badLength = DataInputStream(
+            ByteArrayInputStream(ByteBuffer.allocate(4).putShort(5.toShort()).putShort(63.toShort()).array()),
+        )
+        assertThrows(InvalidDhParametersException::class.java) {
+            DiffieHellmanLogin.Challenge.parse(badLength)
+        }
+        val prime = ByteArray(64).also { it[0] = 0x7f.toByte(); it[63] = 0x01.toByte() }
+        val server = ByteArray(64).also { it[63] = 0x02.toByte() }
+        val challenges = listOf(
+            DiffieHellmanLogin.Challenge(generator = 2, primeBytes = ByteArray(64), serverPublicBytes = server),
+            DiffieHellmanLogin.Challenge(generator = 1, primeBytes = prime, serverPublicBytes = server),
+            DiffieHellmanLogin.Challenge(generator = 2, primeBytes = prime, serverPublicBytes = ByteArray(64)),
+        )
+        for (challenge in challenges) {
+            assertThrows(InvalidDhParametersException::class.java) {
+                DiffieHellmanLogin.respond(challenge, "dev", "password".toCharArray())
+            }
+        }
+        val valid = DiffieHellmanLogin.Challenge(generator = 2, primeBytes = prime, serverPublicBytes = server)
+        assertThrows(IllegalArgumentException::class.java) {
+            DiffieHellmanLogin.respond(valid, "", "password".toCharArray())
+        }
     }
 }

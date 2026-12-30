@@ -9,7 +9,7 @@
 set -euo pipefail
 
 UPSTREAM_URL="${MARIONETTE_URL:-https://github.com/TuringSoftware/Marionette.git}"
-PINNED_COMMIT="854290c3f68b9f6e46e73fc097eb10842d10f0ac" # v1.0.1-1
+PINNED_COMMIT="46c05fa68e665b038f155c40d884f731fa794669" # v1.0.2-1
 TARGET_REF="${1:-${MARIONETTE_REF:-$PINNED_COMMIT}}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

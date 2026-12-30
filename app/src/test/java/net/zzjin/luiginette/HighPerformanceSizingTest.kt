@@ -18,6 +18,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import net.zzjin.luiginette.display.DesktopFrame
+import net.zzjin.luiginette.interaction.DisplayLimits
+import net.zzjin.luiginette.interaction.DisplayZoom
+import net.zzjin.luiginette.interaction.VirtualDisplaySizer
 import net.zzjin.luiginette.library.Computer
 import net.zzjin.luiginette.library.DisplayKind
 import net.zzjin.luiginette.media.HevcPicture
@@ -46,6 +49,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -216,6 +220,48 @@ class HighPerformanceSizingTest {
                 }
             }
         }
+    }
+
+    @Test fun displayZoomChangesVirtualDisplaySizeAndMoreSpaceFallsBackWhenRetinaIsCutShort() {
+        fun proposal(width: Double, height: Double, deviceScale: Double, zoom: DisplayZoom) =
+            requireNotNull(
+                VirtualDisplaySizer.proposal(
+                    paneWidth = width,
+                    paneHeight = height,
+                    deviceScale = deviceScale,
+                    limits = DisplayLimits.MAC,
+                    prefersRetina = true,
+                    zoom = zoom,
+                )
+            ).request
+
+        // 11-inch iPad landscape: Retina at every zoom, held short by the 4K pixel cap.
+        val larger = proposal(1210.0, 834.0, 2.0, DisplayZoom.LARGER_TEXT)
+        val standard = proposal(1210.0, 834.0, 2.0, DisplayZoom.STANDARD)
+        val moreSpace = proposal(1210.0, 834.0, 2.0, DisplayZoom.MORE_SPACE)
+        assertEquals(Triple(908, 626, 2), Triple(larger.width, larger.height, larger.scale))
+        assertEquals(Triple(1210, 834, 2), Triple(standard.width, standard.height, standard.scale))
+        assertEquals(Triple(1568, 1080, 2), Triple(moreSpace.width, moreSpace.height, moreSpace.scale))
+
+        // 13-inch iPad in More Space: Retina cannot span 90% of the requested width under the
+        // 4K pixel cap, so the sizer falls back to a 1x display with the full space.
+        val wideMoreSpace = proposal(1376.0, 1032.0, 2.0, DisplayZoom.MORE_SPACE)
+        assertEquals(Triple(1834, 1376, 1), Triple(wideMoreSpace.width, wideMoreSpace.height, wideMoreSpace.scale))
+
+        // An upright phone gets a 1x display at every zoom.
+        val phone = listOf(DisplayZoom.LARGER_TEXT, DisplayZoom.STANDARD, DisplayZoom.MORE_SPACE)
+            .map { proposal(402.0, 874.0, 3.0, it) }
+        assertEquals(listOf(604, 804, 994), phone.map { it.width })
+        assertTrue(phone.all { it.scale == 1 })
+    }
+
+    @Test fun pixelSizeCloseEnoughAcceptsExactlyEightPercentAndRejectsOnePixelBeyond() {
+        assertTrue(VirtualDisplaySizer.isPixelSizeCloseEnough(920, 920, 1000, 1000))
+        assertTrue(VirtualDisplaySizer.isPixelSizeCloseEnough(1000, 1000, 920, 920))
+        assertFalse(VirtualDisplaySizer.isPixelSizeCloseEnough(919, 1000, 1000, 1000))
+        assertFalse(VirtualDisplaySizer.isPixelSizeCloseEnough(1000, 1000, 919, 919))
+        assertFalse(VirtualDisplaySizer.isPixelSizeCloseEnough(920, 1000, 1000, 919))
+        assertFalse(VirtualDisplaySizer.isPixelSizeCloseEnough(0, 1000, 1000, 1000))
     }
 }
 

@@ -64,6 +64,42 @@ class MediaReceiverTest {
         assertEquals(listOf(wrapped, afterWrapped), buffer.push(wrapped, nowNanos = 2))
     }
 
+    @Test fun reorderBufferHoldsOutOfOrderStartupPacketsUntilStartupHold() {
+        val buffer = RtpReorderBuffer(capacity = 8, holdMs = 15, startupHoldMs = 8)
+        val first = packet(11)
+        val lower = packet(10)
+
+        assertTrue(buffer.push(first, nowNanos = 0).isEmpty())
+        assertTrue(buffer.push(lower, nowNanos = 1_000_000).isEmpty())
+        assertTrue(buffer.release(nowNanos = 7_999_999).isEmpty())
+        assertEquals(listOf(lower, first), buffer.release(nowNanos = 8_000_000))
+    }
+
+    @Test fun reorderBufferResynchronisesAfterLargeReverseJumpOrSilence() {
+        val buffer = RtpReorderBuffer(capacity = 8, holdMs = 15)
+        val start = packet(5_000)
+        val jumped = packet(100)
+        assertEquals(listOf(start), buffer.push(start, nowNanos = 0))
+        assertEquals(listOf(jumped), buffer.push(jumped, nowNanos = 1_000_000))
+        assertEquals(listOf(packet(101)), buffer.push(packet(101), nowNanos = 1_000_001))
+
+        val silent = RtpReorderBuffer(capacity = 8, holdMs = 15)
+        val first = packet(10)
+        val lateAfterSilence = packet(9)
+        assertEquals(listOf(first), silent.push(first, nowNanos = 0))
+        assertEquals(listOf(lateAfterSilence), silent.push(lateAfterSilence, nowNanos = 1_000_000_000))
+        assertEquals(listOf(packet(10)), silent.push(packet(10), nowNanos = 1_000_000_001))
+    }
+
+    @Test fun reorderBufferFlushesAllHeldPacketsInOrder() {
+        val buffer = RtpReorderBuffer(capacity = 8, holdMs = 15)
+        assertEquals(listOf(packet(10)), buffer.push(packet(10), nowNanos = 0))
+        assertTrue(buffer.push(packet(13), nowNanos = 1).isEmpty())
+        assertTrue(buffer.push(packet(12), nowNanos = 2).isEmpty())
+        assertEquals(listOf(packet(12), packet(13)), buffer.flushAll())
+        assertEquals(listOf(packet(20)), buffer.push(packet(20), nowNanos = 3))
+    }
+
     @Test fun udpReceiverAuthenticatesAndDeliversRtpAndRtcpOnItsLoopbackPort() {
         val master = ByteArray(46) { it.toByte() }
         val sender = SrtpSession(SrtpSession.Direction.OUTBOUND, master)

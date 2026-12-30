@@ -7,8 +7,10 @@ import net.zzjin.luiginette.session.FileSender
 import net.zzjin.luiginette.transfer.UploadPlan.Node
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.time.Instant
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -83,20 +85,54 @@ class UploadPlanTest {
         }
     }
 
-    @Test fun aChangedFileCannotSpillIntoItsSiblingAndSendsOneEnd() {
-        for (text in listOf("", "ab")) {
-            val plan = UploadPlan.scan(root, { _, add ->
-                add(Node("a", "a", 1))
-                add(Node("b", "b", 2))
-            }) { id ->
-                assertEquals("a", id)
-                text.byteInputStream()
-            }
-            val messages = mutableListOf<Int>()
-            val sender = FileSender { messages.add(ByteBuffer.wrap(it).getShort(8).toInt()) }
-            assertThrows(IOException::class.java) { runBlocking { sender.send(plan, {}) } }
-            assertEquals(1, messages.count { it == 104 })
-            assertEquals(104, messages.last())
+    @Test fun nodeMetadataFieldsAreOptionalAndPreserved() {
+        val created = Instant.ofEpochSecond(1_600_000_000L)
+        val modified = Instant.ofEpochSecond(1_700_000_000L)
+        val plain = Node("id", "name", 1L)
+        assertNull(plain.mode)
+        assertNull(plain.modifiedAt)
+        assertNull(plain.createdAt)
+        val rich = Node("id", "name", null, mode = 0x1ed, modifiedAt = modified, createdAt = created)
+        assertEquals(0x1ed as Int?, rich.mode)
+        assertEquals(modified, rich.modifiedAt)
+        assertEquals(created, rich.createdAt)
+    }
+
+    @Test fun aShrunkFileStopsBeforeItsSiblingAndAGrownFileTruncatesAtAnnouncedSize() {
+        val shrunkPlan = UploadPlan.scan(root, { _, add ->
+            add(Node("a", "a", 1))
+            add(Node("b", "b", 2))
+        }) { id ->
+            assertEquals("a", id)
+            "".byteInputStream()
         }
+        val shrunkMessages = mutableListOf<Int>()
+        val shrunkSender = FileSender { shrunkMessages.add(ByteBuffer.wrap(it).getShort(8).toInt()) }
+        assertThrows(IOException::class.java) { runBlocking { shrunkSender.send(shrunkPlan, {}) } }
+        assertEquals(1, shrunkMessages.count { it == 104 })
+        assertEquals(104, shrunkMessages.last())
+
+        val grownPlan = UploadPlan.scan(root, { _, add ->
+            add(Node("a", "a", 1))
+            add(Node("b", "b", 2))
+        }) { id -> if (id == "a") "ab_extra".byteInputStream() else "cd".byteInputStream() }
+        val dataChunks = mutableListOf<String>()
+        lateinit var grownSender: FileSender
+        grownSender = FileSender { bytes ->
+            val stream = ByteBuffer.wrap(bytes)
+            while (stream.hasRemaining()) {
+                assertEquals(0x2200, stream.short.toInt())
+                val body = ByteArray(stream.int).also(stream::get)
+                val header = FileTransferWire.header(body)
+                if (header.command == 102) {
+                    val len = ByteBuffer.wrap(body, 8, 4).int
+                    dataChunks += body.decodeToString(12, 12 + len)
+                } else if (header.command == 104) {
+                    grownSender.receive("000100c80000000100000004526f6f7400".hexToByteArray())
+                }
+            }
+        }
+        assertEquals(Receipt(1, true, "Root"), runBlocking { grownSender.send(grownPlan, {}) })
+        assertEquals(listOf("a", "cd"), dataChunks)
     }
 }

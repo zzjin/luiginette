@@ -45,6 +45,11 @@ class HevcDepacketizer {
         acceptsRefresh = false
     }
 
+    /** Waits for a refresh picture when one is accepted, otherwise for a keyframe. */
+    internal fun requireRefreshOrKeyframe() {
+        waitingForRestart = true
+    }
+
     fun push(packet: RtpPacket): Output {
         var output: Output = Output.None
         var followsGap = false

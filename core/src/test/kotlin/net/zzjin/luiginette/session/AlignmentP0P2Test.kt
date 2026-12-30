@@ -72,7 +72,7 @@ class AlignmentP0P2Test {
             primeBytes = ByteArray(64) { 2 }, // even prime must be rejected
             serverPublicBytes = ByteArray(64) { 3 },
         )
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(net.zzjin.luiginette.crypto.InvalidDhParametersException::class.java) {
             DiffieHellmanLogin.respond(bad, "dev", "secret".toCharArray())
         }
     }
@@ -152,13 +152,13 @@ class AlignmentP0P2Test {
         input.configure(layout, relative = true, allowInput = true)
         input.naturalScrolling = true
 
-        // Two-finger vertical scroll emits began -> changed -> ended with continuous + inverted flags.
+        // Two-finger vertical scroll emits began -> changed -> ended with continuous flag (no inverted bit).
         input.pair(Point(100f, 100f), Point(140f, 100f), time = 0L)
         input.movePair(Point(100f, 120f), Point(140f, 120f))
         input.movePair(Point(100f, 135f), Point(140f, 135f))
         input.end(time = 50L)
         assertEquals(listOf(1, 2, 4), scrolls.map { it[4] })
-        assertTrue(scrolls.all { it[6] == (MacEvents.SCROLL_FLAG_CONTINUOUS or MacEvents.SCROLL_FLAG_DIRECTION_INVERTED) })
+        assertTrue(scrolls.all { it[6] == MacEvents.SCROLL_FLAG_CONTINUOUS })
 
         // Trackpad pinch emits magnify began -> ended.
         input.pair(Point(100f, 100f), Point(150f, 100f), time = 100L)

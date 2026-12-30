@@ -3,7 +3,14 @@
 
 package net.zzjin.luiginette
 
+import android.net.Uri
 import android.os.Looper
+import android.view.Surface
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -29,10 +36,16 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.espresso.Espresso
+import net.zzjin.luiginette.desktop.DesktopActions
+import net.zzjin.luiginette.desktop.TypePasswordDialog
 import net.zzjin.luiginette.library.Computer
 import net.zzjin.luiginette.library.ConnectionMode
 import net.zzjin.luiginette.session.ControlMode
+import net.zzjin.luiginette.session.Finger
 import net.zzjin.luiginette.session.ScriptedMac
+import net.zzjin.luiginette.session.SessionState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -431,6 +444,68 @@ class SessionRedesignTest {
             app.onNodeWithTag("more-back").performClick()
             waitFor("session-details")
             app.onNodeWithText("标准模式").assertIsDisplayed()
+        }
+    }
+
+    @Test fun moreMenuOpensTypePasswordDialogAndSubmits() {
+        withSession(ScriptedMac()) { _, _ ->
+            waitForEnabled("more-menu")
+            app.onNodeWithTag("more-menu").performClick()
+            waitFor("open-type-password")
+            app.onNodeWithTag("open-type-password").performScrollTo().performClick()
+            waitFor("type-password-field")
+            app.onNodeWithTag("type-password-field").performTextInput("secret-value")
+            app.onNodeWithTag("type-password-return").performClick()
+            app.onNodeWithTag("confirm-type-password").performClick()
+            waitUntilGone("type-password-field")
+        }
+    }
+
+    private class PasswordTypingActions : DesktopActions {
+        override val options: StateFlow<SessionState> = MutableStateFlow(SessionState())
+        var typed: Pair<String, Boolean>? = null
+
+        override fun touch(fingers: List<Finger>) = Unit
+        override fun quality(adaptive: Boolean) = Unit
+        override fun selectDisplay(id: Int?) = Unit
+        override fun selectedDocument(uri: Uri) = Unit
+        override fun key(keysym: Int, down: Boolean) = Unit
+        override fun pointer(x: Int, y: Int, mask: Int) = Unit
+        override fun text(text: String) = Unit
+        override fun sendClipboard(text: String) = Unit
+        override fun fetchClipboard() = Unit
+        override fun disconnect() = Unit
+        override fun releaseInput() = Unit
+        override fun attachVideoSurface(surface: Surface, width: Int, height: Int) = Unit
+        override fun detachVideoSurface(surface: Surface) = Unit
+        override fun typePassword(secret: String, sendReturn: Boolean) {
+            typed = secret to sendReturn
+        }
+    }
+
+    @Test fun typePasswordDialogSubmitsSecretAndReturnToActions() {
+        val actions = PasswordTypingActions()
+        app.runOnUiThread {
+            app.activity.setContent {
+                LuiginetteSessionTheme {
+                    var open by remember { mutableStateOf(true) }
+                    if (open) {
+                        TypePasswordDialog(
+                            actions = actions,
+                            immersive = false,
+                            onClose = { open = false },
+                        )
+                    }
+                }
+            }
+        }
+        waitFor("type-password-field")
+        app.onNodeWithTag("type-password-field").performTextInput("hunter2")
+        app.onNodeWithTag("type-password-return").performClick()
+        app.onNodeWithTag("confirm-type-password").performClick()
+        waitUntilGone("type-password-field")
+        app.runOnIdle {
+            assertEquals("hunter2" to true, actions.typed)
         }
     }
 }

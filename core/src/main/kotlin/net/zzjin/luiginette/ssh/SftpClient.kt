@@ -9,6 +9,10 @@ package net.zzjin.luiginette.ssh
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.connectbot.sshlib.SftpAttributes
 import org.connectbot.sshlib.SftpClient as CbSftpClient
 import org.connectbot.sshlib.SftpOpenFlag
@@ -62,6 +66,7 @@ class SftpClient internal constructor(
         var total = 0L
         try {
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val data = delegate.read(handle, total, CHUNK).orThrow()
                 if (data == null || data.isEmpty()) break
                 sink.write(data)
@@ -84,6 +89,7 @@ class SftpClient internal constructor(
         val buffer = ByteArray(CHUNK)
         try {
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val read = source.read(buffer)
                 if (read < 0) break
                 if (read == 0) continue
@@ -98,8 +104,8 @@ class SftpClient internal constructor(
         return total
     }
 
-    suspend fun mkdir(path: String) {
-        delegate.mkdir(path).orThrow()
+    suspend fun mkdir(path: String, permissions: Int = DEFAULT_DIRECTORY_PERMISSIONS) {
+        delegate.mkdir(path, SftpAttributes(permissions = permissions)).orThrow()
     }
 
     suspend fun remove(path: String) {
@@ -119,10 +125,12 @@ class SftpClient internal constructor(
     }
 
     private suspend fun closeHandle(handle: org.connectbot.sshlib.SftpFileHandle) {
-        try {
-            delegate.close(handle)
-        } catch (_: Exception) {
-            // Preserve the original transfer result/error.
+        withContext(NonCancellable) {
+            try {
+                delegate.close(handle)
+            } catch (_: Exception) {
+                // Preserve the original transfer result/error.
+            }
         }
     }
 
@@ -141,5 +149,6 @@ class SftpClient internal constructor(
 
     companion object {
         const val CHUNK = 128 * 1024
+        const val DEFAULT_DIRECTORY_PERMISSIONS = 0x1ed // 0755
     }
 }

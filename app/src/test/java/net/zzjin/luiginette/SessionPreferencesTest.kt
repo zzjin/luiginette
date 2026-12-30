@@ -3,6 +3,7 @@
 
 package net.zzjin.luiginette
 
+import net.zzjin.luiginette.interaction.DisplayZoom
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,5 +40,28 @@ class SessionPreferencesTest {
         val restored = SessionPreferences.load(context)
         assertEquals(FloatingKeyboardPosition(0.2f, 0.35f), restored.keyboardPosition(KeyboardTab.MAC))
         assertEquals(FloatingKeyboardPosition(0.8f, 0.6f), restored.keyboardPosition(KeyboardTab.SHORTCUTS))
+    }
+
+    @Test fun scrollSpeedAndDisplayZoomDefaultAndPersistAcrossSaves() {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("session_preferences", 0).edit().clear().commit()
+        val defaults = SessionPreferences.load(context)
+        assertEquals(1f, defaults.scrollSpeed, 0f)
+        assertEquals(DisplayZoom.STANDARD, defaults.displayZoom)
+
+        SessionPreferences(scrollSpeed = 1.75f, displayZoom = DisplayZoom.LARGER_TEXT).save(context)
+        val larger = SessionPreferences.load(context)
+        assertEquals(1.75f, larger.scrollSpeed, 0f)
+        assertEquals(DisplayZoom.LARGER_TEXT, larger.displayZoom)
+
+        SessionPreferences(scrollSpeed = 0.5f, displayZoom = DisplayZoom.MORE_SPACE).save(context)
+        val moreSpace = SessionPreferences.load(context)
+        assertEquals(0.5f, moreSpace.scrollSpeed, 0f)
+        assertEquals(DisplayZoom.MORE_SPACE, moreSpace.displayZoom)
+
+        SessionPreferences(scrollSpeed = 1f, displayZoom = DisplayZoom.STANDARD).save(context)
+        val standard = SessionPreferences.load(context)
+        assertEquals(1f, standard.scrollSpeed, 0f)
+        assertEquals(DisplayZoom.STANDARD, standard.displayZoom)
     }
 }

@@ -10,11 +10,22 @@ checks.
 ## Pinned Baseline
 
 - **Repository**: `https://github.com/TuringSoftware/Marionette.git`
-- **Tag**: `v1.0.1-1`
-- **Commit**: `854290c3f68b9f6e46e73fc097eb10842d10f0ac`
+- **Tag**: `v1.0.2-1`
+- **Commit**: `46c05fa68e665b038f155c40d884f731fa794669`
 - **Upstream Licenses**:
   - `Apache-2.0`: `Packages/*` (except `SwiftVNCClient`) and `Docs/`
   - `GPL-3.0-or-later`: `App/*`, `Packages/SwiftVNCClient`, and combined distribution
+
+## Changes Since v1.0.1-1
+
+The v1.0.2-1 baseline adds macOS virtual key codes and keyboard-type fields to encrypted `0x10`
+input key blocks, a table of 264 macOS keyboard layouts for typing with the Mac layout's Shift and
+Option keys, and `0x455` input-source tracking. It also accepts clear `ServerCutText`/pasteboard
+frames sent before the rekey, filters High Performance layouts to displays that actually carry a
+stream, nudges the resting pointer after releases and scrolls, and adds multi-address connection,
+UI toolbar, localization and stability changes. Luiginette ports the protocol/input/stability
+parts listed in `docs/implementation-gap-analysis.md`; iOS-only UI and multi-address flows remain
+local design differences documented there.
 
 ## Fetching the Reference Checkout Locally
 

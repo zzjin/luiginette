@@ -12,7 +12,11 @@ internal data class PictureDimensions(
     val height: Int,
     val codedWidth: Int = width,
     val codedHeight: Int = height,
-)
+    val bitDepthLuma: Int = 8,
+    val bitDepthChroma: Int = 8,
+) {
+    val bitsPerComponent: Int get() = maxOf(bitDepthLuma, bitDepthChroma)
+}
 
 /**
  * H.264 SPS display dimensions, cropped as a VideoToolbox/MediaCodec picture would be.
@@ -31,12 +35,17 @@ internal object H264Sps {
         rbsp.ue() ?: return null // seq_parameter_set_id
 
         var chromaFormatIdc = 1
+        var bitDepthLuma = 8
+        var bitDepthChroma = 8
         if (profileIdc in HIGH_PROFILES) {
             chromaFormatIdc = rbsp.ue() ?: return null
             if (chromaFormatIdc !in 0..3) return null
             if (chromaFormatIdc == 3) rbsp.u(1) ?: return null // separate_colour_plane_flag
-            rbsp.ue() ?: return null // bit_depth_luma_minus8
-            rbsp.ue() ?: return null // bit_depth_chroma_minus8
+            val bitDepthLumaMinus8 = rbsp.ue() ?: return null // bit_depth_luma_minus8
+            val bitDepthChromaMinus8 = rbsp.ue() ?: return null // bit_depth_chroma_minus8
+            if (bitDepthLumaMinus8 !in 0..8 || bitDepthChromaMinus8 !in 0..8) return null
+            bitDepthLuma = 8 + bitDepthLumaMinus8
+            bitDepthChroma = 8 + bitDepthChromaMinus8
             rbsp.u(1) ?: return null // qpprime_y_zero_transform_bypass_flag
             val scalingMatrixPresent = rbsp.u(1) ?: return null
             if (scalingMatrixPresent == 1) {
@@ -87,7 +96,7 @@ internal object H264Sps {
         val width = codedWidth - (cropLeft + cropRight) * cropUnitX
         val height = codedHeight - (cropTop + cropBottom) * cropUnitY
         if (width <= 0 || height <= 0) return null
-        return PictureDimensions(width, height, codedWidth, codedHeight)
+        return PictureDimensions(width, height, codedWidth, codedHeight, bitDepthLuma, bitDepthChroma)
     }
 
     /**
@@ -275,8 +284,9 @@ internal object H264Sps {
 }
 
 /**
- * HEVC SPS display dimensions after the conformance window. Only the early fields up to the
- * window are parsed; profile_tier_level is skipped with its bounded sub-layer structure.
+ * HEVC SPS display dimensions after the conformance window, plus the luma/chroma bit depths.
+ * Only the early fields up to `bit_depth_chroma_minus8` are parsed; profile_tier_level is skipped
+ * with its bounded sub-layer structure.
  */
 internal object HevcSps {
     fun dimensions(nal: ByteArray): PictureDimensions? {
@@ -303,12 +313,22 @@ internal object HevcSps {
             top = rbsp.ue() ?: return null
             bottom = rbsp.ue() ?: return null
         }
+        val bitDepthLumaMinus8 = rbsp.ue() ?: return null
+        val bitDepthChromaMinus8 = rbsp.ue() ?: return null
+        if (bitDepthLumaMinus8 !in 0..8 || bitDepthChromaMinus8 !in 0..8) return null
         val subWidthC = if (chromaFormatIdc == 1 || chromaFormatIdc == 2) 2 else 1
         val subHeightC = if (chromaFormatIdc == 1) 2 else 1
         val width = widthInLuma - (left + right) * subWidthC
         val height = heightInLuma - (top + bottom) * subHeightC
         if (width <= 0 || height <= 0) return null
-        return PictureDimensions(width, height, widthInLuma, heightInLuma)
+        return PictureDimensions(
+            width,
+            height,
+            widthInLuma,
+            heightInLuma,
+            bitDepthLuma = 8 + bitDepthLumaMinus8,
+            bitDepthChroma = 8 + bitDepthChromaMinus8,
+        )
     }
 
     private fun skipProfileTierLevel(rbsp: RbspReader, maxSubLayersMinus1: Int): Boolean {
@@ -327,6 +347,18 @@ internal object HevcSps {
             if (levelPresent[i] && rbsp.u(8) == null) return false
         }
         return true
+    }
+}
+
+/** Parses a picture's SPS to report its true component bit depth (8 or 10). */
+internal object PictureBitDepth {
+    fun of(picture: MediaPicture): Int? = when (picture) {
+        is H264Picture -> picture.unit.nalUnits
+            .firstOrNull { it.isNotEmpty() && (it[0].toInt() and 0x1f) == 7 }
+            ?.let { H264Sps.dimensions(it)?.bitsPerComponent }
+        is HevcPicture -> picture.nalUnits
+            .firstOrNull { it.size >= 2 && ((it[0].toInt() ushr 1) and 0x3f) == 33 }
+            ?.let { HevcSps.dimensions(it)?.bitsPerComponent }
     }
 }
 

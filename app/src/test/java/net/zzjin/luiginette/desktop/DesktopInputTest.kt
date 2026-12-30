@@ -7,6 +7,7 @@ import android.app.Activity
 import android.net.Uri
 import android.text.InputType
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.Surface
@@ -15,6 +16,11 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import net.zzjin.luiginette.interaction.Auxiliary
+import net.zzjin.luiginette.interaction.HidKeyCodes
+import net.zzjin.luiginette.interaction.Keyboard
+import net.zzjin.luiginette.interaction.KeyModifiers
+import net.zzjin.luiginette.interaction.KeyEvent as RemoteKeyEvent
+import net.zzjin.luiginette.interaction.Keys
 import net.zzjin.luiginette.interaction.Latch
 import net.zzjin.luiginette.interaction.Layout
 import net.zzjin.luiginette.interaction.Point
@@ -43,10 +49,12 @@ import org.robolectric.annotation.GraphicsMode
 class DesktopInputTest {
     private class RecordingActions : DesktopActions {
         override val options: StateFlow<SessionState> = MutableStateFlow(SessionState())
+        data class Gesture(val kind: Int, val x: Int, val y: Int, val value: Double, val phase: Long)
         val keys = mutableListOf<Pair<Int, Boolean>>()
         val texts = mutableListOf<String>()
         val pointers = mutableListOf<Triple<Int, Int, Int>>()
         val scrolls = mutableListOf<List<Int>>()
+        val gestures = mutableListOf<Gesture>()
         var touches = 0
         var releases = 0
 
@@ -60,6 +68,9 @@ class DesktopInputTest {
         override fun pointer(x: Int, y: Int, mask: Int) { pointers += Triple(x, y, mask) }
         override fun scroll(x: Int, y: Int, deltaX: Int, deltaY: Int, phase: Int, momentumPhase: Int, flags: Int) {
             scrolls += listOf(x, y, deltaX, deltaY, phase, momentumPhase, flags)
+        }
+        override fun gesture(kind: Int, x: Int, y: Int, value: Double, phase: Long, mask: Long) {
+            gestures += Gesture(kind, x, y, value, phase)
         }
         override fun text(text: String) { texts += text }
         override fun sendClipboard(text: String) = Unit
@@ -509,5 +520,300 @@ class DesktopInputTest {
         assertEquals(red, out.getPixel(3, 3))
         assertEquals(green, out.getPixel(1, 1))
         assertEquals(green, out.getPixel(2, 2))
+    }
+
+    @Test fun trackpadPinchZoomsStageByDefaultAndForwardsMagnifyAndRotateWhenEnabled() {
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val thresholds = Thresholds(2f, 8f, 450L, 300L)
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 800, frameHeight = 800)
+        val area = DisplayArea(Point(0f, 0f), layout, left = 0, top = 0)
+        input.configure(
+            layout = layout,
+            thresholds = thresholds,
+            relative = true,
+            enabled = true,
+            main = area,
+            second = null,
+        )
+
+        val pointer = input.pointer!!
+        val start = 1000L
+        // Stage trackpad (touches on the remote picture itself) keeps local pinch-to-zoom.
+        pointer.pair(Point(190f, 200f), Point(210f, 200f), start)
+        pointer.movePair(Point(140f, 200f), Point(260f, 200f), start + 16)
+        pointer.end(start + 32)
+        input.publish()
+        assertEquals(Zoom.Manual, input.zoom)
+        assertTrue(actions.gestures.isEmpty())
+
+        // Reset zoom and enable dedicated trackpad gesture forwarding.
+        input.zoomTo(Zoom.Fit, animate = false)
+        input.forwardsPinchRotate = true
+
+        pointer.pair(Point(190f, 200f), Point(210f, 200f), start + 50)
+        pointer.movePair(Point(140f, 200f), Point(260f, 200f), start + 66)
+        pointer.end(start + 82)
+        input.publish()
+        assertEquals(Zoom.Fit, input.zoom)
+        assertTrue(actions.gestures.any { it.kind == 3 && it.phase == 1L && it.value > 0.0 })
+        assertTrue(actions.gestures.any { it.kind == 3 && it.phase == 4L && it.value == 0.0 })
+
+        actions.gestures.clear()
+        pointer.pair(Point(150f, 200f), Point(250f, 200f), start + 100)
+        pointer.movePair(Point(200f, 150f), Point(200f, 250f), start + 116)
+        pointer.end(start + 132)
+        input.publish()
+        assertEquals(Zoom.Fit, input.zoom)
+        assertTrue(actions.gestures.any { it.kind == 5 && it.phase == 1L && it.value != 0.0 })
+        assertTrue(actions.gestures.any { it.kind == 5 && it.phase == 4L && it.value == 0.0 })
+        assertTrue(actions.pointers.isEmpty())
+        assertTrue(actions.scrolls.isEmpty())
+        assertEquals(0, actions.touches)
+    }
+
+    @Test fun directTouchPinchZoomsLocalViewportWithoutForwardingMagnify() {
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val thresholds = Thresholds(2f, 8f, 450L, 300L)
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 800, frameHeight = 800)
+        val area = DisplayArea(Point(0f, 0f), layout, left = 0, top = 0)
+        input.configure(layout, thresholds, relative = false, enabled = true, main = area, second = null)
+        val pointer = input.pointer!!
+        pointer.pair(Point(190f, 200f), Point(210f, 200f), 1000L)
+        pointer.movePair(Point(140f, 200f), Point(260f, 200f), 1016L)
+        pointer.end(1032L)
+        input.publish()
+        assertTrue(actions.gestures.isEmpty())
+        assertEquals(Zoom.Manual, input.zoom)
+        assertEquals(0, actions.touches)
+    }
+
+    @Test fun externalTouchpadPinchForwardsMagnifyInTrackpadMode() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val inputView = InputView(activity, input)
+        activity.setContentView(inputView, ViewGroup.LayoutParams(400, 400))
+        controller.windowFocusChanged(true)
+        shadowOf(activity.mainLooper).idle()
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 800, frameHeight = 800)
+        inputView.update(
+            layout = layout,
+            relative = true,
+            enabled = true,
+            keyboard = false,
+            native = false,
+            main = DisplayArea(Point(0f, 0f), layout, 0, 0),
+            second = null,
+        )
+        shadowOf(activity.mainLooper).idle()
+
+        fun pinchEvent(action: Int, scaleFactor: Float, time: Long): MotionEvent {
+            val props = arrayOf(MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                x = 200f
+                y = 200f
+                setAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, scaleFactor)
+            })
+            return MotionEvent.obtain(
+                100, time, action, 1, props, coords,
+                0, 0, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_MOUSE, 0, 0,
+                MotionEvent.CLASSIFICATION_PINCH,
+            )!!
+        }
+
+        val down = pinchEvent(MotionEvent.ACTION_DOWN, 1f, 100)
+        val zoomIn = pinchEvent(MotionEvent.ACTION_MOVE, 1.5f, 116)
+        val up = pinchEvent(MotionEvent.ACTION_UP, 1f, 132)
+        try {
+            assertTrue(inputView.dispatchTouchEvent(down))
+            assertTrue(inputView.dispatchTouchEvent(zoomIn))
+            assertTrue(inputView.dispatchTouchEvent(up))
+        } finally {
+            down.recycle()
+            zoomIn.recycle()
+            up.recycle()
+        }
+
+        assertEquals(Zoom.Fit, input.zoom)
+        assertTrue(actions.gestures.any { it.kind == 3 && it.phase == 1L && it.value > 0.0 })
+        assertTrue(actions.gestures.any { it.kind == 3 && it.phase == 4L && it.value == 0.0 })
+        assertTrue(actions.pointers.isEmpty())
+        assertEquals(0, actions.touches)
+    }
+
+    @Test fun remoteEditorHandlesCompoundEmojiBackspaceAndAutoCorrectByGraphemeCluster() {
+        assertEquals(0, countGraphemes(""))
+        assertEquals(3, countGraphemes("abc"))
+        assertEquals(1, countGraphemes("\uD83D\uDC4D\uD83C\uDFFD"))
+        assertEquals(1, countGraphemes("\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66"))
+
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val inputView = InputView(activity, input)
+        activity.setContentView(inputView, ViewGroup.LayoutParams(400, 400))
+        controller.windowFocusChanged(true)
+        shadowOf(activity.mainLooper).idle()
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 1280, frameHeight = 800)
+        inputView.update(
+            layout = layout,
+            relative = false,
+            enabled = true,
+            keyboard = true,
+            native = false,
+            main = DisplayArea(Point(0f, 0f), layout, 0, 0),
+            second = null,
+        )
+        shadowOf(activity.mainLooper).idle()
+        val attrs = EditorInfo()
+        val connection = inputView.onCreateInputConnection(attrs) as? RemoteEditor
+        assertNotNull(connection)
+        connection!!
+        assertEquals(0, attrs.initialSelStart)
+        assertEquals(0, attrs.initialSelEnd)
+
+        // A skin-tone emoji is one grapheme cluster, so Android's partial UTF-16 deletion is one Backspace.
+        assertTrue(connection.commitText("\uD83D\uDC4D\uD83C\uDFFD", 1))
+        actions.keys.clear()
+        assertTrue(connection.deleteSurroundingText(1, 0))
+        assertEquals(1, actions.keys.count { it.first == Keys.Backspace && it.second })
+
+        // A ZWJ family sequence is also one cluster even when only one UTF-16 unit is requested.
+        assertTrue(connection.commitText("\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66", 1))
+        actions.keys.clear()
+        assertTrue(connection.deleteSurroundingText(1, 0))
+        assertEquals(1, actions.keys.count { it.first == Keys.Backspace && it.second })
+
+        // Backspace still reaches the Mac when the local stand-in buffer is empty.
+        actions.keys.clear()
+        assertTrue(connection.deleteSurroundingText(1, 0))
+        assertEquals(1, actions.keys.count { it.first == Keys.Backspace && it.second })
+
+        // Swipe typing / auto-correct: re-composing the already committed word deletes only the differing suffix.
+        assertTrue(connection.commitText("teh", 1))
+        actions.keys.clear()
+        actions.texts.clear()
+        assertTrue(connection.setComposingRegion(0, 3))
+        assertEquals("", input.composingText)
+        assertTrue(connection.commitText("the", 1))
+        assertEquals(2, actions.keys.count { it.first == Keys.Backspace && it.second })
+        assertEquals(listOf("he"), actions.texts)
+        assertEquals("", input.composingText)
+
+        // Active pinyin pre-edit stays local and never sends Backspace to the Mac.
+        actions.keys.clear()
+        actions.texts.clear()
+        assertTrue(connection.setComposingText("ni", 1))
+        assertEquals("ni", input.composingText)
+        assertTrue(connection.deleteSurroundingText(1, 0))
+        assertEquals("n", input.composingText)
+        assertTrue(actions.keys.isEmpty())
+        assertTrue(actions.texts.isEmpty())
+
+        // The sliding context keeps only the most recent 64 grapheme clusters for the IME.
+        assertTrue(connection.commitText("a".repeat(70), 1))
+        assertEquals(64, connection.getTextBeforeCursor(200, 0)?.length ?: -1)
+    }
+
+    @Test fun hardwareShortcutsIgnoreOptionAndCapsLockCharacters() {
+        val events = mutableListOf<RemoteKeyEvent>()
+        val keyboard = Keyboard(send = { _, _ -> }, text = {}, event = { events += it })
+
+        val optionCommandV = KeyEvent(
+            0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, 0,
+            KeyEvent.META_META_ON or KeyEvent.META_ALT_ON,
+        )
+        assertTrue(keyboard.handle(optionCommandV))
+        val v = events.last()
+        assertEquals('v'.code, v.symbol)
+        assertEquals("v", v.charactersIgnoringModifiers)
+        assertEquals("v", v.characters)
+        assertTrue(v.modifiers and KeyModifiers.LeftCommand != 0)
+        assertTrue(v.modifiers and KeyModifiers.LeftOption != 0)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_V, 0, 0)))
+
+        events.clear()
+        val capsCommandC = KeyEvent(
+            0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 0,
+            KeyEvent.META_META_ON or KeyEvent.META_CAPS_LOCK_ON,
+        )
+        assertTrue(keyboard.handle(capsCommandC))
+        val c = events.last()
+        assertEquals('c'.code, c.symbol)
+        assertEquals("c", c.charactersIgnoringModifiers)
+        assertEquals("c", c.characters)
+        assertTrue(c.modifiers and KeyModifiers.CapsLock != 0)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_C, 0, 0)))
+    }
+
+    @Test fun hardwareKeyDownReleasesStaleModifiersAfterFocusLoss() {
+        val events = mutableListOf<RemoteKeyEvent>()
+        val keyboard = Keyboard(send = { _, _ -> }, text = {}, event = { events += it })
+        assertTrue(
+            keyboard.handle(
+                KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, 0, KeyEvent.META_ALT_ON),
+            ),
+        )
+        assertEquals(Keys.Option, events.last().symbol)
+        assertTrue(events.last().down)
+
+        events.clear()
+        assertTrue(
+            keyboard.handle(
+                KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, 0, KeyEvent.META_META_ON),
+            ),
+        )
+        assertTrue(events.any { it.symbol == Keys.Option && !it.down })
+        val v = events.last()
+        assertEquals('v'.code, v.symbol)
+        assertTrue(v.down)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_V, 0, 0)))
+    }
+
+    @Test fun hardwareExtendedFunctionAndJapaneseKeysMapToKeysymAndHid() {
+        val events = mutableListOf<RemoteKeyEvent>()
+        val keyboard = Keyboard(send = { _, _ -> }, text = {}, event = { events += it })
+
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F13, 0, 0)))
+        assertEquals(Keys.F13, events.last().symbol)
+        assertEquals(HidKeyCodes.F13, events.last().key)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F13, 0, 0)))
+
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU, 0, 0)))
+        assertEquals(0xff67, events.last().symbol)
+        assertEquals(HidKeyCodes.APPLICATION, events.last().key)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU, 0, 0)))
+
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_RO, 0, 0)))
+        assertEquals(HidKeyCodes.INTERNATIONAL1, events.last().key)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_RO, 0, 0)))
+
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_YEN, 0, 0)))
+        assertEquals(HidKeyCodes.INTERNATIONAL3, events.last().key)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_YEN, 0, 0)))
+
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_KANA, 0, 0)))
+        assertEquals(HidKeyCodes.LANG1, events.last().key)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_KANA, 0, 0)))
+
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HENKAN, 0, 0)))
+        assertEquals(HidKeyCodes.LANG1, events.last().key)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_HENKAN, 0, 0)))
+
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MUHENKAN, 0, 0)))
+        assertEquals(HidKeyCodes.LANG2, events.last().key)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MUHENKAN, 0, 0)))
+
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ZENKAKU_HANKAKU, 0, 0)))
+        assertEquals(HidKeyCodes.LANG2, events.last().key)
+        assertTrue(keyboard.handle(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ZENKAKU_HANKAKU, 0, 0)))
     }
 }

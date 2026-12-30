@@ -16,7 +16,7 @@ Luiginette 是一款面向 Android 16 及以上设备的 Apple 屏幕共享（Ap
 - **原生 Apple Screen Sharing**：基于 `RFB 003.889` 协议，支持 Mac 本地账户 SRP 认证（服务端未提供时回退 Diffie-Hellman）、服务器证明校验与加密记录层；专注 macOS 原生屏幕共享，不兼容普通 VNC 服务器。
 - **高性能模式与虚拟显示器**：支持 HEVC / H.264 视频、AAC-ELD 低延迟音频与 HDR 协商，采用纯 Kotlin/JCA 实现 SRTP/SRTCP（无需 NDK）；支持单个或两个虚拟显示器（第二屏画中画），可按设备屏幕比例自适应并优先开启 Retina（2×），也可匹配 Mac 物理显示器。
 - **标准模式**：通过加密 TCP 传输桌面画面，支持全质量与 Adaptive 自适应分块画质、多显示器选择、远端光标、观察 / 控制 / 独占控制模式切换，以及遮挡 Mac 屏幕（幕帘模式）。
-- **面向移动端的触控与键盘**：支持桌面触控（服务端支持时自动启用原生多点触控）与触控板模式、双指平滑滚动与缩放、三指切换空间 / Mission Control 手势、中文输入法整句提交、外接键鼠与手写笔自动识别，以及不压缩画面的六行全尺寸悬浮 Mac 键盘和分组键帽式快捷键面板。
+- **面向移动端的触控与键盘**：支持桌面触控（服务端支持时自动启用原生多点触控）与触控板模式、双指平滑滚动与缩放、三指切换空间 / Mission Control 手势、中文输入法整句提交、按 Mac 键盘布局匹配键码与 Shift / Option 的实体键盘输入、外接键鼠与手写笔自动识别，以及不压缩画面的六行全尺寸悬浮 Mac 键盘和分组键帽式快捷键面板。
 - **文件传输与剪贴板**：支持原生单文件 / 文件夹上传、下载与拖放传输（带传输队列与进度管理）；开启共享后支持文本 / HTML 剪贴板自动双向同步。
 - **发现、凭据保护与 SSH / SFTP**：支持通过 DNS-SD 发现局域网中的 Mac 或手动添加地址，密码与私钥可通过 Android Keystore（可选生物识别）加密存储；支持基于 SSH 隧道的标准模式连接与 SFTP 远程文件浏览。
 
@@ -97,4 +97,4 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 许可证与致谢
 
-Luiginette 改编自 [Marionette](https://github.com/TuringSoftware/Marionette/tree/854290c3f68b9f6e46e73fc097eb10842d10f0ac)。`app` 模块及组合安装包采用 [`GPL-3.0-or-later`](LICENSE)，`core` 模块按各文件头标注采用 [`Apache-2.0`](LICENSE-APACHE)。上游版权与第三方组件归属详见 [NOTICE](NOTICE)。
+Luiginette 改编自 [Marionette](https://github.com/TuringSoftware/Marionette/tree/46c05fa68e665b038f155c40d884f731fa794669)。`app` 模块及组合安装包采用 [`GPL-3.0-or-later`](LICENSE)，`core` 模块按各文件头标注采用 [`Apache-2.0`](LICENSE-APACHE)。上游版权与第三方组件归属详见 [NOTICE](NOTICE)。

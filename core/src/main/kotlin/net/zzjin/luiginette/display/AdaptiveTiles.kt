@@ -55,7 +55,8 @@ internal class AdaptiveTiles {
     /**
      * Paints [body] (after its length) onto the full, tightly packed opaque ARGB framebuffer.
      * Tables may precede a resize and return false. A failed picture can have painted some tiles;
-     * discard the decoder and request a whole desktop at Full quality on [IllegalArgumentException].
+     * request a whole desktop at Full quality on [IllegalArgumentException], keeping the decoder's
+     * tables for a later Adaptive switch.
      */
     fun decode(body: ByteArray, region: Bounds, pixels: IntArray): Boolean {
         require(body.size in 1..(96 shl 20)) { "Invalid adaptive payload length" }
@@ -135,7 +136,12 @@ internal class AdaptiveTiles {
                 }
                 5 -> {
                     if (data.bit()) {
-                        if (lastCoded >= 0) coded.copy(lastCoded, index)
+                        if (lastCoded >= 0) {
+                            coded.copy(lastCoded, index)
+                            drawnAt[index] = drawnAt[lastCoded]
+                            copyTile[index] = copyTile[lastCoded]
+                            copyPixel[index] = copyPixel[lastCoded]
+                        }
                     } else {
                         val keepChroma = data.bit()
                         val precision = body.unsigned(if (data.bit()) 2 else 1)

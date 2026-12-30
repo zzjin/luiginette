@@ -81,6 +81,7 @@ import net.zzjin.luiginette.cardColor
 import net.zzjin.luiginette.hairlineColor
 import net.zzjin.luiginette.insetColor
 import net.zzjin.luiginette.overlaySafeInsets
+import net.zzjin.luiginette.interaction.DisplayZoom
 import net.zzjin.luiginette.interaction.Shortcut
 import net.zzjin.luiginette.interaction.ShortcutCatalog
 import net.zzjin.luiginette.session.ControlMode
@@ -319,11 +320,13 @@ private fun RootPage(
                     },
                 )
                 if (options.highPerformance) {
+                    val hdrSupported = actions.canUseHdr()
                     QuickChip(
                         tag = "high-dynamic-range",
                         label = stringResource(R.string.hdr_label),
                         glyph = Glyph.Hdr,
-                        selected = actions.hdrEnabled(),
+                        selected = if (hdrSupported) actions.hdrEnabled() else false,
+                        enabled = hdrSupported,
                     ) { actions.setHdrEnabled(!actions.hdrEnabled()) }
                 } else {
                     QuickChip(
@@ -347,6 +350,30 @@ private fun RootPage(
                         }
                     }
                 }
+                if (!readOnly && enabled) {
+                    FileActionChip(
+                        tag = "paste-clipboard",
+                        label = stringResource(R.string.paste_clipboard_action),
+                        description = stringResource(R.string.paste_clipboard_action),
+                        glyph = Glyph.Paste,
+                    ) {
+                        dismiss()
+                        actions.pasteClipboard()
+                    }
+                    PasswordActionChip(
+                        tag = "open-type-password",
+                        label = stringResource(R.string.type_password_action),
+                    ) { ui.panel = Panel.Password }
+                    if (actions.canTypeLoginPassword) {
+                        PasswordActionChip(
+                            tag = "type-login-password",
+                            label = stringResource(R.string.type_login_password_action),
+                        ) {
+                            dismiss()
+                            actions.typeLoginPassword(sendReturn = false)
+                        }
+                    }
+                }
             }
             if (!options.highPerformance && options.curtain != null && !options.canCurtain) {
                 curtainUnavailableString(options.curtainUnavailable)?.let { reason ->
@@ -357,6 +384,25 @@ private fun RootPage(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+        }
+
+        if (options.highPerformance && actions.isFitToDeviceDisplay()) {
+            val zoom = actions.displayZoom()
+            Section(stringResource(R.string.menu_section_display_zoom), headerGap) {
+                ChoicePills(
+                    options = listOf(
+                        PillOption("display-zoom-larger", stringResource(R.string.display_zoom_larger), zoom == DisplayZoom.LARGER_TEXT) {
+                            actions.setDisplayZoom(DisplayZoom.LARGER_TEXT)
+                        },
+                        PillOption("display-zoom-standard", stringResource(R.string.display_zoom_standard), zoom == DisplayZoom.STANDARD) {
+                            actions.setDisplayZoom(DisplayZoom.STANDARD)
+                        },
+                        PillOption("display-zoom-more", stringResource(R.string.display_zoom_more), zoom == DisplayZoom.MORE_SPACE) {
+                            actions.setDisplayZoom(DisplayZoom.MORE_SPACE)
+                        },
+                    ),
+                )
             }
         }
 
@@ -482,6 +528,34 @@ private fun RootPage(
                     onClick = onOpenFiles,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun PasswordActionChip(tag: String, label: String, onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    Surface(
+        modifier = Modifier.heightIn(min = ControlHeight).testTag(tag).clip(ControlShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        shape = ControlShape,
+        color = cardColor(),
+        contentColor = ink,
+        border = BorderStroke(0.75.dp, hairlineColor()),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                Icons.Default.Lock,
+                contentDescription = null,
+                modifier = Modifier.size(ControlIconSize),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

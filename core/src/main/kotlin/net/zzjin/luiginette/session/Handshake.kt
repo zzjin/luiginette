@@ -6,8 +6,11 @@
 
 package net.zzjin.luiginette.session
 
+import net.zzjin.luiginette.clipboard.MacClipboard
 import net.zzjin.luiginette.crypto.InputCipher
+import net.zzjin.luiginette.crypto.InvalidDhParametersException
 import net.zzjin.luiginette.crypto.RecordLayer
+import net.zzjin.luiginette.crypto.SrpFramingException
 import net.zzjin.luiginette.crypto.SrpLogin
 import net.zzjin.luiginette.crypto.credentials
 import net.zzjin.luiginette.crypto.unwrapRekey
@@ -31,14 +34,24 @@ enum class Failure {
     HIGH_PERFORMANCE_BUSY, HIGH_PERFORMANCE_PORT_IN_USE,
 }
 
-class SessionException(val reason: Failure) : Exception(reason.name)
+class SessionException(val reason: Failure, val detail: String? = null) : Exception(detail ?: reason.name)
 
 data class SelectOffer(val choices: Set<Choice>, val consoleUser: String = "")
 
-internal class ServerInit(val width: Int, val height: Int, val flags: Int, private val bitmap: ByteArray) {
-    val observeOnly get() = flags and 3 != 2
+internal class ServerInit(
+    val width: Int,
+    val height: Int,
+    val flags: Int,
+    private val bitmap: ByteArray,
+    val serverScale: Int = 1,
+) {
+    val observeOnly: Boolean get() = (flags and 1) != 0
     val maxVirtualDisplays get() = flags ushr 5
-    fun accepts(type: Int) = bitmap[type / 8].toInt() and (0x80 ushr (type % 8)) != 0
+    fun accepts(type: Int): Boolean {
+        val index = type / 8
+        return type >= 0 && index < bitmap.size &&
+            (bitmap[index].toInt() and (0x80 ushr (type % 8)) != 0)
+    }
 }
 
 internal class Established(val server: ServerInit, val records: RecordLayer, val input: InputCipher?, val readOnly: Boolean)
@@ -54,9 +67,11 @@ internal object Opening {
         require(format[0].toInt() in listOf(8, 16, 32))
         val size = input.readInt()
         if (size !in 22..4096) throw SessionException(Failure.NO_ENCRYPTION)
+        if (size - 22 < 0) throw SessionException(Failure.NO_ENCRYPTION)
         val header = ByteBuffer.wrap(input.takeBytes(size))
         if (header.short.toInt() != 0) throw SessionException(Failure.NO_ENCRYPTION)
         val flags = header.int
+        if (header.remaining() < 16) throw SessionException(Failure.NO_ENCRYPTION)
         val bitmap = ByteArray(16).also { header.get(it) }
         val server = ServerInit(width, height, flags, bitmap)
         if (!server.accepts(0x12)) throw SessionException(Failure.NO_ENCRYPTION)
@@ -112,32 +127,41 @@ internal object Opening {
     }
 
     /** ViewerInfo, SetMode, pasteboard notifications, and both switches, in the Mac's order. */
-    fun prelude(observe: Boolean): ByteArray = ByteBuffer.allocate(98).apply {
-        put(0x21).put(0).putShort(62).putShort(1).putInt(2)
-        for (part in intArrayOf(6, 1, 0, 26, 6, 2)) putInt(part)
-        put(byteArrayOf(0xb0.toByte(), 0, 12, 3, 0x90.toByte(), 0, 0, 0, 0, 0, 0x40).copyOf(32))
-        put(0x0a).put(0).putShort(if (observe) 0 else 1)
-        put(byteArrayOf(0x15, 0, 0, 1, 0, 0, 0, 0))
-        put(byteArrayOf(0x12, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1))
-        put(byteArrayOf(0x12, 0, 0, 2, 0, 1, 0, 0))
-    }.array()
+    fun prelude(observe: Boolean, watchesPasteboard: Boolean = true): ByteArray =
+        ByteBuffer.allocate(if (watchesPasteboard) 98 else 90).apply {
+            put(0x21).put(0).putShort(62).putShort(1).putInt(2)
+            for (part in intArrayOf(6, 1, 0, 26, 6, 2)) putInt(part)
+            put(byteArrayOf(0xb0.toByte(), 0, 12, 3, 0x90.toByte(), 0, 0, 0, 0, 0, 0x40).copyOf(32))
+            put(0x0a).put(0).putShort(if (observe) 0 else 1)
+            if (watchesPasteboard) put(byteArrayOf(0x15, 0, 0, 1, 0, 0, 0, 0))
+            put(byteArrayOf(0x12, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1))
+            put(byteArrayOf(0x12, 0, 0, 2, 0, 1, 0, 0))
+        }.array()
 
     /** The rekey is the last clear rectangle. Never scan for a marker inside an unknown body. */
     fun rekey(input: DataInput): ByteArray {
-        repeat(256) {
-            when (input.readUnsignedByte()) {
+        for (attempt in 0 until 256) {
+            val type = input.readUnsignedByte()
+            when (type) {
                 0 -> {
                     input.readUnsignedByte()
-                    if (input.readUnsignedShort() != 1) throw SessionException(Failure.NO_ENCRYPTION)
-                    input.takeBytes(8)
-                    if (input.readInt() != 0x44f) throw SessionException(Failure.NO_ENCRYPTION)
-                    return input.takeBytes(36)
+                    when (input.readUnsignedShort()) {
+                        0 -> Unit // An empty update: keep waiting for the rekey rectangle.
+                        1 -> {
+                            input.takeBytes(8)
+                            if (input.readInt() != 0x44f) throw SessionException(Failure.NO_ENCRYPTION)
+                            return input.takeBytes(36)
+                        }
+                        else -> throw SessionException(Failure.NO_ENCRYPTION)
+                    }
                 }
                 2 -> Unit // Bell
                 0x14 -> {
                     input.readUnsignedByte()
                     input.takeBytes(input.readUnsignedShort())
                 }
+                // wayshare can answer the pasteboard request in clear, ahead of its rekey.
+                3, 0x1f -> MacClipboard.receiveContent(type, input, emptySet())
                 0x23 -> {
                     input.readUnsignedByte()
                     input.takeBytes(maxOf(14, input.readUnsignedShort()))
@@ -148,7 +172,7 @@ internal object Opening {
                 }
                 0x51 -> {
                     input.readUnsignedByte()
-                    input.takeBytes(input.readInt().also { require(it in 0..1_048_576) })
+                    input.takeBytes(input.readInt().also { require(it in 0..16_777_216) })
                 }
                 else -> throw SessionException(Failure.NO_ENCRYPTION)
             }
@@ -170,7 +194,13 @@ internal class Handshake(private val input: DataInput, private val output: Outpu
         if (!input.takeBytes(12).contentEquals(Opening.version)) throw SessionException(Failure.NOT_APPLE)
         output.write(Opening.version)
         val count = input.readUnsignedByte()
-        if (count == 0) throw SessionException(Failure.REFUSED)
+        if (count == 0) {
+            val reason = runCatching {
+                val reasonLength = input.readInt()
+                if (reasonLength in 1..4096) String(input.takeBytes(reasonLength), Charsets.UTF_8) else null
+            }.getOrNull()
+            throw SessionException(Failure.REFUSED, reason)
+        }
         val offered = input.takeBytes(count)
         return when {
             36.toByte() in offered -> 36
@@ -182,19 +212,25 @@ internal class Handshake(private val input: DataInput, private val output: Outpu
 
     private fun sasl(): ByteArray {
         val length = input.readInt()
-        if (length == 1) throw SessionException(Failure.AUTHENTICATION)
-        require(length in 4..65536)
+        if (length in 1..7) throw SessionException(Failure.AUTHENTICATION)
+        require(length in 8..65536)
         return ByteBuffer.allocate(length + 4).putInt(length).array().also { input.readFully(it, 4, length) }
     }
 
     suspend fun authenticate(login: Login, securityType: Int = 36): ByteArray {
         if (securityType == net.zzjin.luiginette.crypto.DiffieHellmanLogin.SECURITY_TYPE) {
             output.write(securityType)
-            val challenge = net.zzjin.luiginette.crypto.DiffieHellmanLogin.Challenge.parse(input)
+            val challenge = try {
+                net.zzjin.luiginette.crypto.DiffieHellmanLogin.Challenge.parse(input)
+            } catch (error: InvalidDhParametersException) {
+                throw SessionException(Failure.PROTOCOL, error.message)
+            }
             val response = try {
                 withContext(Dispatchers.Default) {
                     net.zzjin.luiginette.crypto.DiffieHellmanLogin.respond(challenge, login.account, login.password)
                 }
+            } catch (error: InvalidDhParametersException) {
+                throw SessionException(Failure.PROTOCOL, error.message)
             } catch (_: IllegalArgumentException) {
                 throw SessionException(Failure.BAD_CREDENTIAL_LENGTH)
             }
@@ -214,10 +250,17 @@ internal class Handshake(private val input: DataInput, private val output: Outpu
             // screensharingd interprets the first length differently if it reads the type alone.
             output.write(srp.start())
             val challenge = sasl()
-            output.write(withContext(Dispatchers.Default) { srp.respond(challenge) })
+            val response = try {
+                withContext(Dispatchers.Default) { srp.respond(challenge) }
+            } catch (error: IllegalArgumentException) {
+                throw SessionException(Failure.PROTOCOL, error.message)
+            }
+            output.write(response)
             val verdict = sasl()
             val wrap = try {
                 srp.verify(verdict)
+            } catch (error: SrpFramingException) {
+                throw SessionException(Failure.PROTOCOL, error.message)
             } catch (_: IllegalArgumentException) {
                 throw SessionException(Failure.INVALID_PROOF)
             }
@@ -270,9 +313,14 @@ internal class Handshake(private val input: DataInput, private val output: Outpu
         }
     }
 
-    fun encrypt(server: ServerInit, wrap: ByteArray, observe: Boolean): Established {
+    fun encrypt(
+        server: ServerInit,
+        wrap: ByteArray,
+        observe: Boolean,
+        watchesPasteboard: Boolean = true,
+    ): Established {
         val readOnly = observe || server.observeOnly
-        output.write(Opening.prelude(readOnly))
+        output.write(Opening.prelude(readOnly, watchesPasteboard))
         val (key, iv) = unwrapRekey(wrap, Opening.rekey(input))
         try {
             val cipher = if (server.accepts(0x10)) InputCipher(key) else null

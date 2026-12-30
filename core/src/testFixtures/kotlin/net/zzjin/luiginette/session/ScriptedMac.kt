@@ -29,6 +29,7 @@ class ScriptedMac(
     val touch: Boolean = false,
     val highPerformance: Boolean = false,
     val maxVirtualDisplays: Int = 2,
+    val earlyPasteboard: Boolean = false,
 ) {
     private lateinit var input: DataInputStream
     private lateinit var output: OutputStream
@@ -43,6 +44,7 @@ class ScriptedMac(
         val width: Int,
         val height: Int,
         val main: Boolean = false,
+        val flags: Int = if (main) 1 else 0,
     )
 
     /** The caller owns the socket. Stop at a refusal or the last clear rectangle, before setup. */
@@ -62,6 +64,11 @@ class ScriptedMac(
         if (!allowEncryption) return
         if (offerSelect) selectConsole()
         readPrelude()
+        if (earlyPasteboard) {
+            // wayshare may answer the pasteboard request in clear, ahead of the rekey.
+            output.write(byteArrayOf(3, 0, 0, 0, 0, 0, 0, 5) + "early".toByteArray())
+            output.write(byteArrayOf(0x1f, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0))
+        }
 
         val iv = ByteArray(16) { (0x40 + it).toByte() }
         records = RecordLayer(recordKey, iv)
@@ -259,6 +266,11 @@ class ScriptedMac(
         output.write(records.seal(update(0, 1, 1) { write(byteArrayOf(0, 0, -1, -1)) }))
     }
 
+    /** A whole opaque black BGRX frame covering [width] by [height], so the first picture is complete. */
+    fun sendRawFrame(width: Int, height: Int) {
+        output.write(records.seal(update(0, width, height) { write(ByteArray(width * height * 4)) }))
+    }
+
     /** A High Performance port announcement (0x3f2), as the Mac sends before the offer. */
     fun sendMediaPorts(audio: Int, video: Int, secondVideo: Int = 0) {
         val body = packet {
@@ -350,7 +362,7 @@ class ScriptedMac(
                     writeShort(screen.top); writeShort(screen.left)
                     writeShort(screen.top + screen.height); writeShort(screen.left + screen.width)
                 }
-                writeInt(if (screen.main) 1 else 0)
+                writeInt(screen.flags)
                 write(ByteArray(16))
             }
         }
@@ -358,13 +370,53 @@ class ScriptedMac(
 
     private val events = ArrayDeque<ByteArray>()
 
+    /** Token of the most recent 0x20 DragPasteboard message read while skipping input records. */
+    var lastDragToken: Int = 0
+        private set
+
+    /** Sends a DropDestination (0x1e) naming the folder under a viewer's dropped drag. */
+    fun sendDropDestination(token: Int, path: String) {
+        val body = path.toByteArray(Charsets.UTF_8)
+        output.write(records.seal(packet {
+            writeByte(0x1e)
+            write(ByteArray(3))
+            writeInt(token)
+            writeInt(body.size)
+            write(body)
+        }))
+    }
+
+    /** Sends a CursorPosition (0x44c) rectangle with the Mac's wire coordinates. */
+    fun sendCursor(x: Int, y: Int) {
+        output.write(records.seal(packet {
+            writeInt(1) // FramebufferUpdate: type, pad, one rectangle.
+            writeShort(x)
+            writeShort(y)
+            writeShort(0)
+            writeShort(0)
+            writeInt(0x44c)
+        }))
+    }
+
+    /** Writes a sealed record cut short by one byte, so the peer sees a truncated record. */
+    fun sendTruncatedRecord() {
+        val record = records.seal(byteArrayOf(2))
+        output.write(record, 0, record.size - 1)
+        output.flush()
+    }
+
     /** Skip setup records but advance the CBC chain; a text commit groups presses and releases. */
     fun readInput(): ByteArray {
         while (events.isEmpty()) {
             val size = input.readUnsignedShort()
             val record = byteArrayOf((size ushr 8).toByte(), size.toByte()) + input.bytes(size)
             val body = records.open(record)
-            if (body.firstOrNull() != 0x10.toByte()) continue
+            if (body.firstOrNull() != 0x10.toByte()) {
+                if (body.isNotEmpty() && body[0].toInt() == 0x20 && body.size >= 8) {
+                    lastDragToken = java.nio.ByteBuffer.wrap(body, 4, 4).int
+                }
+                continue
+            }
             check(body.size % 18 == 0)
             for (index in body.indices step 18) {
                 check(body[index].toInt() == 0x10 && body[index + 1].toInt() == 0)
@@ -377,8 +429,35 @@ class ScriptedMac(
     fun nextMessage(type: Int): ByteArray {
         while (true) {
             val size = input.readUnsignedShort()
-            val body = records.open(byteArrayOf((size ushr 8).toByte(), size.toByte()) + input.bytes(size))
-            if (body.firstOrNull() == type.toByte()) return body
+            var body = records.open(byteArrayOf((size ushr 8).toByte(), size.toByte()) + input.bytes(size))
+            if (body.firstOrNull() != type.toByte()) continue
+            if (type == 0x22) {
+                var cursor = 0
+                while (cursor < body.size) {
+                    while (body.size - cursor < 6) {
+                        val more = input.readUnsignedShort()
+                        body += records.open(byteArrayOf((more ushr 8).toByte(), more.toByte()) + input.bytes(more))
+                    }
+                    check(body[cursor] == 0x22.toByte())
+                    val total = 6 + java.nio.ByteBuffer.wrap(body, cursor + 2, 4).int
+                    while (body.size < cursor + total) {
+                        val more = input.readUnsignedShort()
+                        body += records.open(byteArrayOf((more ushr 8).toByte(), more.toByte()) + input.bytes(more))
+                    }
+                    cursor += total
+                }
+            } else if (type == 0x1f) {
+                while (body.size < 16) {
+                    val more = input.readUnsignedShort()
+                    body += records.open(byteArrayOf((more ushr 8).toByte(), more.toByte()) + input.bytes(more))
+                }
+                val total = 16 + java.nio.ByteBuffer.wrap(body, 12, 4).int
+                while (body.size < total) {
+                    val more = input.readUnsignedShort()
+                    body += records.open(byteArrayOf((more ushr 8).toByte(), more.toByte()) + input.bytes(more))
+                }
+            }
+            return body
         }
     }
 

@@ -36,13 +36,20 @@ class HighPerformanceController(
     private val onStatistics: (MediaStatistics) -> Unit = {},
     private val bandwidthProfile: Int = 7,
     private val onLegStatistics: (leg: Int, MediaStatistics) -> Unit = { _, _ -> },
+    private val hdrByLegOverride: List<Boolean>? = null,
+    private val socketBinder: ((java.net.DatagramSocket) -> Unit)? = null,
 ) : AutoCloseable {
     init {
         require(legs in 1..2)
         require(bandwidthProfile == 5 || bandwidthProfile == 7)
     }
 
-    enum class State { IDLE, WAITING_PORTS, OFFER_SENT, STARTED, FAILED, CLOSED }
+    enum class State { IDLE, WAITING_PORTS, WAITING_RECONFIGURE_LAYOUT, OFFER_SENT, STARTED, FAILED, CLOSED }
+
+    /** Kept for every offer in this media session, as the reference keeps its call ID. */
+    private val sessionId: java.util.UUID = java.util.UUID.randomUUID()
+    @Volatile private var activeCodec: MediaVideoCodec = codec
+    @Volatile private var activeHdrByLeg: List<Boolean>? = hdrByLegOverride
 
     enum class BindError { PORT_IN_USE, LOCAL_NETWORK_DENIED }
 
@@ -92,7 +99,9 @@ class HighPerformanceController(
         return try {
             when (val reply = MediaReply.parse(body)) {
                 is MediaReply.Ports -> {
-                    if (state != State.WAITING_PORTS) return Outcome.Ignored
+                    if (state != State.WAITING_PORTS && state != State.WAITING_RECONFIGURE_LAYOUT) {
+                        return Outcome.Ignored
+                    }
                     reply.validate(legs)
                     ports = reply
                     Outcome.WaitingForLayout
@@ -121,19 +130,34 @@ class HighPerformanceController(
      */
     @Synchronized fun sendOffer(pixelSizes: List<Pair<Int, Int>>): Boolean {
         val reply = ports ?: return false
-        if (state != State.WAITING_PORTS || pixelSizes.size != legs) return false
-        val hdrByLeg = List(legs) { hdr && reply.hdr[it] }
-        val message = MediaNegotiation.offerPixels(pixelSizes, codec, hdrByLeg, bandwidthProfile)
+        if ((state != State.WAITING_PORTS && state != State.WAITING_RECONFIGURE_LAYOUT) ||
+            pixelSizes.size != legs
+        ) return false
+        if (state == State.WAITING_RECONFIGURE_LAYOUT) closePipelines()
+        val hdrByLeg = List(legs) { index ->
+            (activeHdrByLeg?.getOrNull(index) ?: hdr) && reply.hdr.getOrElse(index) { false }
+        }
+        val message = MediaNegotiation.offerPixels(
+            pixelSizes, activeCodec, hdrByLeg, bandwidthProfile, sessionId = sessionId,
+        )
         try {
             // The first picture can precede the answer. Bind every active receiver before
             // transmitting the keys, and never offer a leg on a fallback ephemeral port.
             if (remoteAddress != null) {
                 val parsed = MediaNegotiation.parseOffer(message)
                 onDimensions(parsed.video.width, parsed.video.height)
-                pipeline = VideoMediaPipeline(remoteAddress, reply, parsed.video, onPicture, onLoss) { stats ->
-                    onLegStatistics(0, stats)
-                    onStatistics(stats)
-                }
+                pipeline = VideoMediaPipeline(
+                    remoteAddress = remoteAddress,
+                    ports = reply,
+                    video = parsed.video,
+                    onPicture = onPicture,
+                    onLoss = onLoss,
+                    onStatistics = { stats ->
+                        onLegStatistics(0, stats)
+                        onStatistics(stats)
+                    },
+                    socketBinder = socketBinder,
+                )
                 if (legs == 2) {
                     val second = parsed.videos[1]
                     onSecondDimensions(second.width, second.height)
@@ -141,13 +165,22 @@ class HighPerformanceController(
                         video = checkNotNull(reply.secondVideo), secondVideo = null, hdr = listOf(reply.hdr[1]),
                     )
                     secondPipeline = VideoMediaPipeline(
-                        remoteAddress, secondPorts, second, onSecondPicture, onLoss,
-                    ) { stats ->
-                        onLegStatistics(1, stats)
-                    }
+                        remoteAddress = remoteAddress,
+                        ports = secondPorts,
+                        video = second,
+                        onPicture = onSecondPicture,
+                        onLoss = onLoss,
+                        onStatistics = { stats -> onLegStatistics(1, stats) },
+                        socketBinder = socketBinder,
+                    )
                 }
                 if (audio) audioPipeline = AudioMediaPipeline(
-                    reply, parsed.audioKeys, onAudio, remoteAddress = remoteAddress, viewerSsrc = parsed.audioSsrc,
+                    ports = reply,
+                    audioKeys = parsed.audioKeys,
+                    onPacket = onAudio,
+                    remoteAddress = remoteAddress,
+                    viewerSsrc = parsed.audioSsrc,
+                    socketBinder = socketBinder,
                 )
                 bindWithRetry {
                     pipeline?.start()
@@ -182,12 +215,33 @@ class HighPerformanceController(
                 block()
                 return
             } catch (error: java.net.BindException) {
-                if (++attempt >= 5) throw error
+                if (++attempt >= 6) throw error
                 pipeline?.close()
                 secondPipeline?.close()
                 audioPipeline?.close()
                 Thread.sleep(20)
             }
+        }
+    }
+
+    /**
+     * Applies a new virtual-display size and/or codec/HDR preference to an already started
+     * session. The next offer reuses [sessionId], so the Mac sees one media session.
+     */
+    @Synchronized fun reconfigure(
+        displayConfiguration: ByteArray,
+        newCodec: MediaVideoCodec = codec,
+        newHdrByLeg: List<Boolean>? = hdrByLegOverride,
+    ) {
+        if (state != State.STARTED) return
+        activeCodec = newCodec
+        activeHdrByLeg = newHdrByLeg
+        state = if (ports != null) State.WAITING_RECONFIGURE_LAYOUT else State.WAITING_PORTS
+        try {
+            send(displayConfiguration)
+        } catch (error: Exception) {
+            fail(error.message ?: "Could not reconfigure virtual displays")
+            throw error
         }
     }
 
@@ -206,13 +260,17 @@ class HighPerformanceController(
         releaseMedia()
     }
 
-    private fun releaseMedia() {
+    private fun closePipelines() {
         pipeline?.close()
         secondPipeline?.close()
         audioPipeline?.close()
         pipeline = null
         secondPipeline = null
         audioPipeline = null
+    }
+
+    private fun releaseMedia() {
+        closePipelines()
         offer = null
         ports = null
     }

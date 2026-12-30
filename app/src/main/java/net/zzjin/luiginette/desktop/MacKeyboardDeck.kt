@@ -75,9 +75,7 @@ private fun DeckRow(row: MacKeyboardLayout.Row, input: DesktopInput, baseHeight:
             }
             val active = latch == Latch.Once || latch == Latch.Locked
             val shiftActive = (input.modifiers[Auxiliary.Shift] ?: Latch.Off) != Latch.Off
-            val label = if (shiftActive && key.label.length == 1 && key.label[0] in 'a'..'z') {
-                key.label.uppercase()
-            } else key.label
+            val label = key.displayLabel(shiftActive)
             val character = (key.action as? MacKeyboardLayout.KeyAction.Symbol)?.keysym in 0x21..0x7E
             val pressId = remember(key.id) { 0x10000 or (key.id.hashCode() and 0xffff) }
             var pressed by remember(key.id) { mutableStateOf(false) }
@@ -124,8 +122,8 @@ private fun DeckRow(row: MacKeyboardLayout.Row, input: DesktopInput, baseHeight:
                                     is MacKeyboardLayout.KeyAction.Modifier -> {
                                         pressed = true
                                         try {
-                                            currentInput.modifier(action.auxiliary)
-                                            waitForUpOrCancellation()
+                                            val up = waitForUpOrCancellation()
+                                            if (up != null) currentInput.modifier(action.auxiliary)
                                         } finally {
                                             pressed = false
                                         }
