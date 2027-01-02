@@ -24,6 +24,7 @@ import net.zzjin.luiginette.interaction.VirtualDisplaySizer
 import net.zzjin.luiginette.library.Computer
 import net.zzjin.luiginette.library.DisplayKind
 import net.zzjin.luiginette.media.HevcPicture
+import net.zzjin.luiginette.media.MediaNegotiation
 import net.zzjin.luiginette.session.Choice
 import net.zzjin.luiginette.session.HighPerformanceController
 import net.zzjin.luiginette.session.Login
@@ -32,11 +33,13 @@ import net.zzjin.luiginette.session.SessionObserver
 import net.zzjin.luiginette.session.Stage
 import net.zzjin.luiginette.session.StandardSession
 import net.zzjin.luiginette.session.Timing
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -61,6 +64,18 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
 
+private fun readFirstMode(configMessage: ByteArray): Triple<Int, Int, Int> {
+    val buf = ByteBuffer.wrap(configMessage)
+    val count = buf.getShort(6).toInt() and 0xffff
+    val pixelW = buf.getInt(12 + 0x9c)
+    val pixelH = buf.getInt(12 + 0x9c + 4)
+    return Triple(count, pixelW, pixelH)
+}
+
+private fun freshPorts(): Pair<Int, Int> = DatagramSocket(0).use { a ->
+    DatagramSocket(0).use { v -> a.localPort to v.localPort }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class HighPerformanceSizingTest {
@@ -80,14 +95,6 @@ class HighPerformanceSizingTest {
             override fun frame(frame: DesktopFrame) {}
             override fun mediaState(state: HighPerformanceController.State) = onMediaState(state)
         }
-
-    private fun readFirstMode(configMessage: ByteArray): Triple<Int, Int, Int> {
-        val buf = ByteBuffer.wrap(configMessage)
-        val count = buf.getShort(6).toInt() and 0xffff
-        val pixelW = buf.getInt(12 + 0x9c)
-        val pixelH = buf.getInt(12 + 0x9c + 4)
-        return Triple(count, pixelW, pixelH)
-    }
 
     @Test fun threeXLandscapeUsesRetinaDevicePixelsAndRespectsEightPercentResizeTolerance() = runBlocking {
         withTimeout(10_000) {
@@ -114,9 +121,7 @@ class HighPerformanceSizingTest {
 
                             val first = readFirstMode(mac.nextMessage(0x1d))
                             firstConfig.complete(first)
-                            val (audioPort, videoPort) = java.net.DatagramSocket(0).use { a ->
-                                java.net.DatagramSocket(0).use { v -> a.localPort to v.localPort }
-                            }
+                            val (audioPort, videoPort) = freshPorts()
                             mac.sendMediaPorts(audio = audioPort, video = videoPort)
                             mac.sendLayout(first.second, first.third)
                             mac.readMediaOffer()
@@ -263,6 +268,97 @@ class HighPerformanceSizingTest {
         assertFalse(VirtualDisplaySizer.isPixelSizeCloseEnough(920, 1000, 1000, 919))
         assertFalse(VirtualDisplaySizer.isPixelSizeCloseEnough(0, 1000, 1000, 1000))
     }
+
+    @Test fun backgroundReassertReconfiguresTheSameMediaSessionOnTheSameConnection() = runBlocking {
+        withTimeout(15_000) {
+            ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+                listener.soTimeout = 5_000
+                val app = RuntimeEnvironment.getApplication()
+                lateinit var hp: HighPerformanceSession
+                val session = StandardSession(
+                    observer { state ->
+                        if (state == HighPerformanceController.State.STARTED) hp.ready()
+                    },
+                    timing = Timing(inputGraceMs = 0, displayChangeHoldMs = 0, silenceMs = 5_000, firstFrameMs = 5_000),
+                )
+                val firstConfig = CompletableDeferred<Triple<Int, Int, Int>>()
+                val secondConfig = CompletableDeferred<Triple<Int, Int, Int>>()
+                val firstSession = CompletableDeferred<UUID>()
+                val secondSession = CompletableDeferred<UUID>()
+                var fallbacks = 0
+                coroutineScope {
+                    hp = HighPerformanceSession(app, this, Computer(audioEnabled = false), session) { fallbacks++ }
+                    val peer = async(Dispatchers.IO) {
+                        listener.accept().use { socket ->
+                            socket.soTimeout = 5_000
+                            val mac = ScriptedMac(highPerformance = true)
+                            mac.handshake(socket)
+                            mac.sendFrame()
+
+                            val first = readFirstMode(mac.nextMessage(0x1d))
+                            firstConfig.complete(first)
+                            val (audioPort, videoPort) = freshPorts()
+                            mac.sendMediaPorts(audio = audioPort, video = videoPort)
+                            mac.sendLayout(first.second, first.third)
+                            firstSession.complete(MediaNegotiation.parseOffer(mac.readMediaOffer()).sessionId)
+                            mac.sendMediaAnswer(videoLegs = 1)
+
+                            // Returning from the background reasserts the displays on the same socket.
+                            val second = readFirstMode(mac.nextMessage(0x1d))
+                            secondConfig.complete(second)
+                            mac.sendMediaPorts(audio = audioPort, video = videoPort)
+                            mac.sendLayout(second.second, second.third)
+                            secondSession.complete(MediaNegotiation.parseOffer(mac.readMediaOffer()).sessionId)
+                            mac.sendMediaAnswer(videoLegs = 1)
+                            while (socket.getInputStream().read() != -1) { /* Drain until disconnect. */ }
+                        }
+                    }
+                    val client = async {
+                        session.run(Socket()) { InetSocketAddress(listener.inetAddress, listener.localPort) }
+                    }
+                    try {
+                        session.state.first { it.stage == Stage.LIVE }
+                        assertTrue(hp.start(874.0, 402.0, deviceScale = 3.0))
+                        assertEquals(Triple(1, 2624, 1208), firstConfig.await())
+                        withTimeout(5_000) { while (!session.mediaAnswered()) delay(20) }
+                        val picture = HevcPicture(
+                            nalUnits = emptyList(),
+                            timestamp = 1L,
+                            ssrc = 1L,
+                            isKeyframe = true,
+                            isRefresh = false,
+                            wantsAcknowledgement = false,
+                        )
+                        session.decoded(0, picture)
+                        withTimeout(5_000) {
+                            session.state.first { it.mediaState == HighPerformanceController.State.STARTED }
+                        }
+
+                        hp.setVisible(false)
+                        Thread.sleep(HighPerformanceSession.RESUME_RESTART_NANOS / 1_000_000 + 20)
+                        hp.setVisible(true)
+
+                        assertEquals(Triple(1, 2624, 1208), secondConfig.await())
+                        assertEquals(firstSession.await(), secondSession.await())
+                        withTimeout(5_000) { while (!session.mediaAnswered()) delay(20) }
+                        session.decoded(0, picture)
+                        withTimeout(5_000) {
+                            session.state.first {
+                                it.stage == Stage.LIVE && it.mediaState == HighPerformanceController.State.STARTED
+                            }
+                        }
+                        assertEquals(0, fallbacks)
+                        hp.close()
+                        session.disconnect()
+                        peer.await()
+                    } finally {
+                        hp.close()
+                        client.cancelAndJoin()
+                    }
+                }
+            }
+        }
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -293,12 +389,8 @@ class ControlStripDisplayModeTest {
                     val mac = ScriptedMac(highPerformance = true)
                     mac.handshake(socket)
                     mac.sendDualPhysicalFrame(secondaryId = 202, mainId = 101)
-                    val config = mac.nextMessage(0x1d)
-                    val pixelW = ByteBuffer.wrap(config, 12 + 0x9c, 4).int
-                    val pixelH = ByteBuffer.wrap(config, 12 + 0x9c + 4, 4).int
-                    val (audioPort, videoPort) = java.net.DatagramSocket(0).use { a ->
-                        java.net.DatagramSocket(0).use { v -> a.localPort to v.localPort }
-                    }
+                    val (_, pixelW, pixelH) = readFirstMode(mac.nextMessage(0x1d))
+                    val (audioPort, videoPort) = freshPorts()
                     mac.sendMediaPorts(audio = audioPort, video = videoPort)
                     mac.sendLayout(pixelW, pixelH)
                     mac.sendRawPixel()

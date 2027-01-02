@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 
 /**
@@ -36,15 +37,6 @@ internal fun overlaySafeInsets(): WindowInsets =
 internal fun bottomOverlaySafeInsets(): WindowInsets =
     overlaySafeInsets().only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
 
-/**
- * Keeps the remote picture out of system bars and display cutouts in windowed mode. Full screen is
- * true edge-to-edge: transient bars and the camera cutout never shrink or letterbox the picture.
- */
-@Composable
-internal fun desktopBarInsets(fullScreen: Boolean): WindowInsets =
-    if (fullScreen) WindowInsets(0, 0, 0, 0)
-    else WindowInsets.systemBars.union(WindowInsets.displayCutout)
-
 /** Top safe insets for the floating session toolbar, without shifting it off the screen center. */
 @Composable
 internal fun sessionTopBarInsets(): WindowInsets =
@@ -58,9 +50,44 @@ internal fun overlayBarInsets(): WindowInsets =
         .union(WindowInsets.systemGestures)
 
 /**
+ * Display-cutout insets that stay constant when system bars hide or show.
+ * Some OEM builds (observed on OnePlus/OxygenOS) report a non-zero display-cutout source to the
+ * system but deliver zero cutout insets through the Compose root view. Fall back to the window
+ * metrics cutout insets so the camera hole is still avoided.
+ */
+@Composable
+internal fun displayCutoutInsets(): WindowInsets {
+    val context = LocalContext.current
+    val metricsCutout = context.getSystemService(android.view.WindowManager::class.java)
+        ?.currentWindowMetrics?.windowInsets
+        ?.getInsets(android.view.WindowInsets.Type.displayCutout())
+    val base = WindowInsets.displayCutout
+    if (metricsCutout == null) return base
+    return base.union(
+        WindowInsets(
+            metricsCutout.left,
+            metricsCutout.top,
+            metricsCutout.right,
+            metricsCutout.bottom,
+        ),
+    )
+}
+
+/**
+ * Insets for freely draggable overlays such as the floating keyboard and session details.
+ * Only the camera cutout and visible system bars are reserved. In full screen the bars are
+ * hidden and contribute zero, leaving uniform 8dp margins; edge gesture strips are not reserved
+ * because Android still reports hidden-bar mandatory gesture sources (for example the full
+ * status bar height at the top), which would make the top/bottom/end margins asymmetric.
+ */
+@Composable
+internal fun floatingOverlayInsets(): WindowInsets =
+    WindowInsets.systemBars.union(displayCutoutInsets())
+
+/**
  * ModalBottomSheet and Dialog own separate windows. In a full-screen session their window must
  * hide the system bars too, otherwise opening the sheet or a session dialog brings Android's
- * status/navigation bars back and shrinks the remote picture underneath them.
+ * status/navigation bars back over the full-screen session.
  */
 @Composable
 internal fun KeepDialogSystemBarsHidden(enabled: Boolean) {

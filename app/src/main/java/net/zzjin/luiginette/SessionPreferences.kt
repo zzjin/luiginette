@@ -12,7 +12,7 @@ import net.zzjin.luiginette.interaction.DisplayZoom
 /** The last keyboard panel tab chosen; restored the next time the panel opens, across sessions. */
 enum class KeyboardTab { SYSTEM, MAC, SHORTCUTS }
 
-/** Normalised top-left position for a floating keyboard inside the area above the control strip. */
+/** Normalised top-left position for a floating overlay (keyboard, details card) inside its safe bounds. */
 data class FloatingKeyboardPosition(val x: Float = 0.5f, val y: Float = 1f) {
     fun clamped() = FloatingKeyboardPosition(x.normalized(), y.normalized())
 
@@ -34,6 +34,8 @@ data class SessionPreferences(
     val keyboardTab: KeyboardTab = KeyboardTab.SYSTEM,
     val macKeyboardPosition: FloatingKeyboardPosition = FloatingKeyboardPosition(),
     val shortcutsPosition: FloatingKeyboardPosition = FloatingKeyboardPosition(),
+    /** Floating session details start in the top-right corner. */
+    val detailsPosition: FloatingKeyboardPosition = FloatingKeyboardPosition(1f, 0f),
 ) {
     fun keyboardPosition(tab: KeyboardTab): FloatingKeyboardPosition = when (tab) {
         KeyboardTab.MAC -> macKeyboardPosition
@@ -55,6 +57,8 @@ data class SessionPreferences(
             .putFloat(KEY_MAC_KB_Y, macKeyboardPosition.y)
             .putFloat(KEY_SHORTCUTS_X, shortcutsPosition.x)
             .putFloat(KEY_SHORTCUTS_Y, shortcutsPosition.y)
+            .putFloat(KEY_DETAILS_X, detailsPosition.x)
+            .putFloat(KEY_DETAILS_Y, detailsPosition.y)
             .commit()
     }
 
@@ -72,6 +76,8 @@ data class SessionPreferences(
         private const val KEY_MAC_KB_Y = "keyboard.mac.y"
         private const val KEY_SHORTCUTS_X = "keyboard.shortcuts.x"
         private const val KEY_SHORTCUTS_Y = "keyboard.shortcuts.y"
+        private const val KEY_DETAILS_X = "details.x"
+        private const val KEY_DETAILS_Y = "details.y"
 
         fun load(context: Context): SessionPreferences {
             val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -95,6 +101,10 @@ data class SessionPreferences(
                 shortcutsPosition = FloatingKeyboardPosition(
                     x = prefs.getFloat(KEY_SHORTCUTS_X, 0.5f),
                     y = prefs.getFloat(KEY_SHORTCUTS_Y, 1f),
+                ).clamped(),
+                detailsPosition = FloatingKeyboardPosition(
+                    x = prefs.getFloat(KEY_DETAILS_X, 1f),
+                    y = prefs.getFloat(KEY_DETAILS_Y, 0f),
                 ).clamped(),
             )
         }

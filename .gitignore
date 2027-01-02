@@ -16,5 +16,6 @@ local.properties
 /Artifacts/
 /artifacts/
 /reference/marionette/
+/learn/
 *.pcap
 *.keylog

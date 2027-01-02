@@ -227,9 +227,26 @@ internal fun ComputerEditor(model: LibraryModel, draft: Draft) {
                 SwitchRow(stringResource(R.string.lib_audio), draft.audioEnabled, "computer-audio") {
                     model.draft = draft.copy(audioEnabled = it)
                 }
-                SwitchRow(stringResource(R.string.lib_clipboard), draft.clipboardEnabled, "computer-clipboard") {
-                    model.draft = draft.copy(clipboardEnabled = it)
-                }
+                HairlineDivider()
+                Text(
+                    stringResource(R.string.lib_clipboard),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ChoicePills(listOf(
+                    PillOption("clipboard-mode-explicit", stringResource(R.string.clipboard_mode_explicit),
+                        draft.clipboardMode == ClipboardMode.EXPLICIT) {
+                        model.draft = draft.copy(clipboardMode = ClipboardMode.EXPLICIT)
+                    },
+                    PillOption("clipboard-mode-automatic", stringResource(R.string.clipboard_mode_automatic),
+                        draft.clipboardMode == ClipboardMode.AUTOMATIC) {
+                        model.draft = draft.copy(clipboardMode = ClipboardMode.AUTOMATIC)
+                    },
+                    PillOption("clipboard-mode-off", stringResource(R.string.clipboard_mode_off),
+                        draft.clipboardMode == ClipboardMode.OFF) {
+                        model.draft = draft.copy(clipboardMode = ClipboardMode.OFF)
+                    },
+                ))
             }
             CardSection(stringResource(R.string.lib_section_tunnel), footer = stringResource(R.string.lib_tunnel_hint)) {
                 SwitchRow(stringResource(R.string.lib_tunnel_enable), draft.tunnelEnabled, "computer-tunnel") {

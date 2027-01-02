@@ -113,6 +113,17 @@ class ComputerStoreTest {
         ComputerStore(context).use { store -> assertTrue(store.records().isEmpty()) }
     }
 
+    @Test fun clipboardModeIsStoredPerComputer() {
+        val saved = SavedComputer(Computer(name = "Studio", host = "192.0.2.10", clipboardMode = ClipboardMode.AUTOMATIC))
+        ComputerStore(context).use { store -> store.save(saved, null) }
+        ComputerStore(context).use { store ->
+            assertEquals(ClipboardMode.AUTOMATIC, store.records().single().computer.clipboardMode)
+            val loaded = store.records().single()
+            store.save(loaded.copy(computer = loaded.computer.copy(clipboardMode = ClipboardMode.OFF)), loaded)
+            assertEquals(ClipboardMode.OFF, store.records().single().computer.clipboardMode)
+        }
+    }
+
     @Test fun provenSrpSurvivesEditsButResetsWhenTheTargetChanges() {
         val base = record()
         val proven = base.copy(computer = base.computer.copy(provenSrp = true))

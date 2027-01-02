@@ -49,6 +49,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** How long the offer waits for the Mac's layout before going out with what is known. */
 private const val OFFER_WAIT_MS = 2_000L
@@ -176,7 +177,11 @@ private sealed interface Outgoing {
     class Message(val bytes: ByteArray) : Outgoing
     class Input(val event: Event, val epoch: Long) : Outgoing
     class File(val data: ByteArray, val sent: CompletableDeferred<Unit>) : Outgoing
-    class ClipboardSend(val content: ClipboardContent, val epoch: Long) : Outgoing
+    class ClipboardSend(
+        val content: ClipboardContent,
+        val epoch: Long,
+        val sent: CompletableDeferred<Unit>? = null,
+    ) : Outgoing
     class ClipboardFetch(val token: Int, val epoch: Long) : Outgoing
     data object Release : Outgoing
     data object Stop : Outgoing
@@ -198,9 +203,15 @@ class StandardSession(
 ) {
     private val display = StandardDisplay(maxPixels)
     private val outgoing = Channel<Outgoing>(256, onUndeliveredElement = {
-        if (it is Outgoing.File) it.sent.completeExceptionally(IOException())
+        when (it) {
+            is Outgoing.File -> it.sent.completeExceptionally(IOException())
+            is Outgoing.ClipboardSend -> it.sent?.completeExceptionally(IOException())
+            else -> Unit
+        }
     })
-    private val controls = Channel<Outgoing>(64)
+    private val controls = Channel<Outgoing>(64, onUndeliveredElement = {
+        if (it is Outgoing.ClipboardSend) it.sent?.completeExceptionally(IOException())
+    })
     private val fileDragMutex = Mutex()
 
     init {
@@ -630,7 +641,17 @@ class StandardSession(
                             }
                         }
                         is Outgoing.ClipboardSend -> {
-                            if (item.epoch == epoch && !stopping) send(MacClipboard.send(item.content))
+                            if (item.epoch == epoch && !stopping) {
+                                try {
+                                    send(MacClipboard.send(item.content))
+                                    item.sent?.complete(Unit)
+                                } catch (error: Exception) {
+                                    item.sent?.completeExceptionally(error)
+                                    throw error
+                                }
+                            } else {
+                                item.sent?.completeExceptionally(IOException())
+                            }
                         }
                         is Outgoing.ClipboardFetch -> {
                             if (item.epoch == epoch && !stopping) handleClipboardFetch(item.token)
@@ -964,8 +985,11 @@ class StandardSession(
     private fun enqueueControl(item: Outgoing) {
         if (stopping) return
         if (controls.trySend(item).isSuccess) return
-        controls.tryReceive()
-        controls.trySend(item)
+        val dropped = controls.tryReceive().getOrNull()
+        if (dropped is Outgoing.ClipboardSend) dropped.sent?.completeExceptionally(IOException())
+        if (controls.trySend(item).isFailure && item is Outgoing.ClipboardSend) {
+            item.sent?.completeExceptionally(IOException())
+        }
     }
 
     private fun isInputHeldLocked(): Boolean =
@@ -1633,6 +1657,7 @@ class StandardSession(
             it.copy(
                 highPerformance = false,
                 mediaState = HighPerformanceController.State.CLOSED,
+                mediaError = null,
                 mediaFailure = null,
                 mediaBindError = null,
                 secondMediaWidth = 0,
@@ -1762,7 +1787,7 @@ class StandardSession(
         } ?: layout.screens.singleOrNull() ?: return
         val contacts = fingers
             .sortedBy { it.id }
-            .map { Finger(it.id, it.x - screen.pixels.left, it.y - screen.pixels.top, it.down) }
+            .map { it.copy(x = it.x - screen.pixels.left, y = it.y - screen.pixels.top) }
         submit(Event.Touch(Digitizer(screen.id, screen.pixels.width, screen.pixels.height), contacts))
         touchActive = contacts.any { it.down }
     }
@@ -1802,6 +1827,27 @@ class StandardSession(
     fun sendClipboard(content: ClipboardContent) {
         if (stopping || !state.value.inputReady || state.value.readOnly) return
         if (MacClipboard.canSend(content)) enqueueControl(Outgoing.ClipboardSend(content, epoch))
+    }
+
+    /**
+     * Sends clipboard content and completes once its message is on the wire, so a following
+     * ⌘V cannot overtake it. Null/false when the clipboard could not be sent.
+     */
+    suspend fun sendClipboardAwait(content: ClipboardContent): Boolean {
+        if (stopping || !state.value.inputReady || state.value.readOnly) return false
+        if (!MacClipboard.canSend(content)) return false
+        val sent = CompletableDeferred<Unit>()
+        enqueueControl(Outgoing.ClipboardSend(content, epoch, sent))
+        return withTimeoutOrNull(2_000) {
+            try {
+                sent.await()
+                true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                false
+            }
+        } ?: false
     }
 
     @Synchronized fun fetchClipboard() {

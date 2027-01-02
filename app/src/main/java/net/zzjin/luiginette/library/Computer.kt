@@ -25,6 +25,9 @@ enum class DisplayKind { REMOTE_DISPLAYS, FIT_TO_DEVICE }
 /** How a saved password is unlocked. Mirrors `SecretProtection` minus iCloud sync. */
 enum class SecretProtection { NONE, KEYSTORE, BIOMETRIC }
 
+/** How this computer shares the clipboard. Mirrors the reference `ClipboardMode`. */
+enum class ClipboardMode { EXPLICIT, AUTOMATIC, OFF }
+
 /**
  * A connection target plus the choices the user saved for it. Plaintext passwords never live
  * here: only Android Keystore ciphertext (`passwordCipher`/`tunnelPasswordCipher`, Base64
@@ -45,7 +48,7 @@ data class Computer(
     val hdrEnabled: Boolean = true,
     val secondaryDisplay: Boolean = false,
     val audioEnabled: Boolean = true,
-    val clipboardEnabled: Boolean = true,
+    val clipboardMode: ClipboardMode = ClipboardMode.EXPLICIT,
     val protection: SecretProtection = SecretProtection.NONE,
     val passwordCipher: String? = null,
     val tunnelEnabled: Boolean = false,
@@ -152,7 +155,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
                 display_kind TEXT NOT NULL DEFAULT 'FIT_TO_DEVICE', prefers_retina INTEGER NOT NULL DEFAULT 1,
                 hdr_enabled INTEGER NOT NULL DEFAULT 1,
                 secondary_display INTEGER NOT NULL DEFAULT 0, audio_enabled INTEGER NOT NULL DEFAULT 1,
-                clipboard_enabled INTEGER NOT NULL DEFAULT 1, protection TEXT NOT NULL DEFAULT 'NONE',
+                clipboard_mode TEXT NOT NULL DEFAULT 'EXPLICIT', protection TEXT NOT NULL DEFAULT 'NONE',
                 password_cipher TEXT, tunnel_enabled INTEGER NOT NULL DEFAULT 0,
                 tunnel_host TEXT NOT NULL DEFAULT '', tunnel_port INTEGER NOT NULL DEFAULT 22,
                 tunnel_username TEXT NOT NULL DEFAULT '', tunnel_password_cipher TEXT, tunnel_key_name TEXT,
@@ -167,7 +170,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
 
     fun records(): List<SavedComputer> {
         val sql = """SELECT id, name, host, port, account, read_only, service, last_connected, mode, quality,
-            display_kind, prefers_retina, hdr_enabled, secondary_display, audio_enabled, clipboard_enabled, protection,
+            display_kind, prefers_retina, hdr_enabled, secondary_display, audio_enabled, clipboard_mode, protection,
             password_cipher, tunnel_enabled, tunnel_host, tunnel_port, tunnel_username, tunnel_password_cipher,
             tunnel_key_name, last_mode, thumbnail, proven_srp FROM computers ORDER BY rowid"""
         return readableDatabase.rawQuery(sql, null).use { cursor ->
@@ -183,7 +186,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
                         hdrEnabled = cursor.getInt(12) != 0,
                         secondaryDisplay = cursor.getInt(13) != 0,
                         audioEnabled = cursor.getInt(14) != 0,
-                        clipboardEnabled = cursor.getInt(15) != 0,
+                        clipboardMode = cursor.enumAt(15, ClipboardMode.EXPLICIT),
                         protection = cursor.enumAt(16, SecretProtection.NONE),
                         passwordCipher = cursor.getString(17),
                         tunnelEnabled = cursor.getInt(18) != 0,
@@ -225,7 +228,7 @@ internal class ComputerStore(context: Context) : SQLiteOpenHelper(context, "libr
             put("hdr_enabled", computer.hdrEnabled)
             put("secondary_display", computer.secondaryDisplay)
             put("audio_enabled", computer.audioEnabled)
-            put("clipboard_enabled", computer.clipboardEnabled)
+            put("clipboard_mode", computer.clipboardMode.name)
             put("protection", computer.protection.name)
             put("password_cipher", computer.passwordCipher)
             put("tunnel_enabled", computer.tunnelEnabled)

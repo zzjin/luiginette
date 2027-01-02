@@ -6,7 +6,6 @@
 
 package net.zzjin.luiginette.transfer
 
-import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +26,6 @@ class TransferQueue {
         val direction: Direction,
         val state: State = State.WAITING,
         val progress: Double = 0.0,
-        val localFile: File? = null,
         val error: String? = null,
     ) {
         val isActive: Boolean get() = state == State.WAITING || state == State.RUNNING
@@ -36,8 +34,8 @@ class TransferQueue {
     private val mutableItems = MutableStateFlow<List<Item>>(emptyList())
     val items: StateFlow<List<Item>> = mutableItems.asStateFlow()
 
-    fun enqueue(name: String, direction: Direction, localFile: File? = null): Item {
-        val item = Item(name = name, direction = direction, localFile = localFile)
+    fun enqueue(name: String, direction: Direction): Item {
+        val item = Item(name = name, direction = direction)
         mutableItems.update { it + item }
         return item
     }
@@ -47,8 +45,8 @@ class TransferQueue {
     fun progress(id: String, fraction: Double) =
         updateItem(id) { if (it.isActive) it.copy(state = State.RUNNING, progress = fraction.coerceIn(0.0, 1.0)) else it }
 
-    fun complete(id: String, localFile: File? = null) =
-        updateItem(id) { it.copy(state = State.COMPLETED, progress = 1.0, localFile = localFile ?: it.localFile) }
+    fun complete(id: String) =
+        updateItem(id) { it.copy(state = State.COMPLETED, progress = 1.0) }
 
     fun fail(id: String, error: String? = null) =
         updateItem(id) { if (it.state == State.CANCELLED) it else it.copy(state = State.FAILED, error = error) }

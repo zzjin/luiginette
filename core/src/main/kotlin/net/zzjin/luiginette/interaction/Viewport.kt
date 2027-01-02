@@ -103,7 +103,10 @@ class Viewport private constructor(val layout: Layout, val zoom: Zoom, factor: F
     fun settled(): Viewport =
         if (zoom == Zoom.Manual && abs(scale - layout.fit) <= layout.fit * 0.03f) withZoom(Zoom.Fit) else this
 
-    fun pan(delta: Point) = Viewport(layout, zoom, scale, Pixel(0f, 0f), origin + delta)
+    fun pan(delta: Point): Viewport {
+        val next = Viewport(layout, zoom, scale, Pixel(0f, 0f), origin + delta)
+        return if (next.origin == origin) this else next
+    }
 
     fun pinch(factor: Float, from: Point, to: Point): Viewport {
         if (!factor.isFinite() || factor <= 0) return this
@@ -122,4 +125,8 @@ class Viewport private constructor(val layout: Layout, val zoom: Zoom, factor: F
         }
         return pan(Point(offset(p.x, layout.width), offset(p.y, layout.availableHeight)))
     }
+
+    /** True when two viewports render the same layout with the same transform. */
+    fun sameTransform(other: Viewport): Boolean =
+        layout == other.layout && zoom == other.zoom && scale == other.scale && origin == other.origin
 }

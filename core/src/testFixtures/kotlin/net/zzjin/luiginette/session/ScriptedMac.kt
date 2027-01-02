@@ -419,7 +419,7 @@ class ScriptedMac(
             }
             check(body.size % 18 == 0)
             for (index in body.indices step 18) {
-                check(body[index].toInt() == 0x10 && body[index + 1].toInt() == 0)
+                check(body[index].toInt() == 0x10 && body[index + 1].toInt() in listOf(0, 3))
                 events.addLast(aes(recordKey, Cipher.DECRYPT_MODE).doFinal(body, index + 2, 16))
             }
         }

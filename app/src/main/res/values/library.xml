@@ -90,7 +90,10 @@
     <string name="lib_second_display">第二块虚拟显示器</string>
     <string name="lib_section_audio_clipboard">音频与剪贴板</string>
     <string name="lib_audio">播放声音</string>
-    <string name="lib_clipboard">共享剪贴板</string>
+    <string name="lib_clipboard">剪贴板同步</string>
+    <string name="clipboard_mode_explicit">粘贴时同步</string>
+    <string name="clipboard_mode_automatic">自动同步</string>
+    <string name="clipboard_mode_off">关闭</string>
     <string name="lib_section_tunnel">SSH 隧道</string>
     <string name="lib_tunnel_hint">屏幕共享将经加密的 SSH 连接传输；高性能模式与声音不可用。</string>
     <string name="lib_tunnel_host">SSH 服务器（留空则同地址）</string>

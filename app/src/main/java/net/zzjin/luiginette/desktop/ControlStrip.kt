@@ -26,11 +26,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -47,8 +50,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -58,13 +63,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -99,9 +111,13 @@ import net.zzjin.luiginette.sessionTopBarInsets
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.sqrt
 
 private val StripOuterPadding = 8.dp
 private val StripToolSize = 48.dp
+private val StripBarPadding = 5.dp
 private val FloatingKeyboardStripGap = 8.dp
 private const val KeyScrollGuardMs = 110L
 
@@ -151,7 +167,20 @@ internal fun ControlStrip(
     val layoutDirection = LocalLayoutDirection.current
     // The IME is already removed from the column via imePadding, so only bars/cutouts/gesture
     // insets belong here; reading raw ime insets on the end edge would shift the strip left.
-    val safeInsets = overlayBarInsets()
+    val barInsets = overlayBarInsets()
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val barBottomPx = barInsets.getBottom(density)
+    // Some system gesture bars grow a few pixels while the IME is visible. The column already
+    // lifts this strip above the IME, so keep the pre-IME bottom baseline instead of re-adding
+    // the changed bar inset (which would make the strip jump when the IME opens or closes).
+    var barBottomBaseline by remember { mutableIntStateOf(barBottomPx) }
+    SideEffect { if (imeBottomPx == 0) barBottomBaseline = barBottomPx }
+    val safeInsets = WindowInsets(
+        left = barInsets.getLeft(density, layoutDirection),
+        top = barInsets.getTop(density),
+        right = barInsets.getRight(density, layoutDirection),
+        bottom = if (imeBottomPx > 0) barBottomBaseline else barBottomPx,
+    )
     val endInset = if (layoutDirection == LayoutDirection.Ltr) {
         safeInsets.getRight(density, layoutDirection)
     } else {
@@ -170,47 +199,68 @@ internal fun ControlStrip(
     ) {
         val vertical = controlStripVertical(maxWidth, maxHeight)
         val length = if (vertical) maxHeight else maxWidth
-        val slots = ((length - 72.dp) / 48.dp).toInt() - if (ui.fullScreen) 2 else 0
-        val compact = slots < 5
         val native = !readOnly && nativeTouchActive(ui.relative, canTouch)
-        val hasLeadingTools = !readOnly && slots >= 3
-        val queue = actions.transferQueue?.items?.collectAsState()?.value.orEmpty()
-        val hasActiveTransfer = actions.downloadProgress != null || queue.any { it.isActive }
+        val maxBarLength = (length - FloatingKeyboardStripGap - StripToolSize).coerceAtLeast(0.dp)
+        val buttonsScroll = rememberScrollState()
+        LaunchedEffect(buttonsScroll.maxValue, vertical) {
+            // Keep the essential trailing actions visible; scroll back for the leading tools.
+            if (buttonsScroll.maxValue > 0) buttonsScroll.scrollTo(buttonsScroll.maxValue)
+        }
+        val hasActiveTransfer = rememberTransferStatus(actions).hasActive
         val bar: @Composable () -> Unit = {
             Surface(shape = CircleShape, color = Chrome, contentColor = Color.White, border = Rim,
                 shadowElevation = 6.dp,
-                modifier = Modifier.testTag("control-strip")) {
+                modifier = Modifier.testTag("control-strip").then(
+                    if (vertical) Modifier.heightIn(max = maxBarLength) else Modifier.widthIn(max = maxBarLength),
+                )) {
                 val buttons: @Composable () -> Unit = {
-                    if (!readOnly && slots >= 4) {
-                        val mode = when {
+                    if (!readOnly) {
+                        val touchMode = when {
                             ui.relative -> stringResource(R.string.desk_relative)
                             native -> stringResource(R.string.desk_touch) + " · " + stringResource(R.string.native_touch)
                             else -> stringResource(R.string.desk_touch) + " · " + stringResource(R.string.simulated_touch)
+                        }
+                        val mode = when {
+                            input.hardwareMouse -> touchMode + " · " + stringResource(R.string.desk_hardware_mouse_connected)
+                            input.hardwarePointer -> touchMode + " · " + stringResource(R.string.desk_hardware_touchpad_connected)
+                            else -> touchMode
                         }
                         Tool("toggle-input-mode", R.string.desk_input_mode, enabled, mode, {
                             ui.touchChosen = true
                             ui.relative = !ui.relative
                         }) {
-                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                                Glyph(if (ui.relative) Glyph.Trackpad else Glyph.Touch, enabled)
-                                if (native) {
-                                    Box(
-                                        Modifier.align(Alignment.BottomEnd).size(7.dp)
-                                            .testTag("native-touch-dot").clip(CircleShape)
-                                            .background(NativeTouchDot)
-                                            .border(1.5.dp, Chrome, CircleShape),
-                                    )
-                                }
+                            Box(
+                                Modifier.size(24.dp)
+                                    .then(if (native) Modifier.testTag("native-touch-ripple") else Modifier),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Glyph(
+                                    inputModeGlyph(
+                                        relative = ui.relative,
+                                        native = native,
+                                        hardwarePointer = input.hardwarePointer,
+                                        hardwareMouse = input.hardwareMouse,
+                                    ),
+                                    enabled,
+                                )
                             }
                         }
                     }
-                    if (!readOnly && slots >= 3) {
-                        val tabLabel = stringResource(keyboardTabLabel(ui.keyboardTab))
+                    if (!readOnly) {
+                        val tabLabel = stringResource(
+                            if (input.hardwareKeyboard) R.string.desk_local_ime
+                            else keyboardTabLabel(ui.keyboardTab),
+                        )
                         val keyboardState = if (input.hardwareKeyboard) {
                             tabLabel + " · " + stringResource(R.string.desk_hardware_keyboard_connected)
                         } else tabLabel
                         Tool("input-panel", R.string.desk_keyboard, enabled, keyboardState, onClick = {
-                            if (ui.keyboard) {
+                            if (input.hardwareKeyboard) {
+                                // With a physical keyboard the button only toggles the local IME;
+                                // physical keys go straight to the Mac and touch modes stay untouched.
+                                ui.keyboard = !ui.keyboard
+                                ui.panel = Panel.None
+                            } else if (ui.keyboard) {
                                 val next = KeyboardTab.entries[(ui.keyboardTab.ordinal + 1) % KeyboardTab.entries.size]
                                 ui.keyboardTab = next
                                 actions.setKeyboardTab(next)
@@ -219,30 +269,35 @@ internal fun ControlStrip(
                                 ui.panel = Panel.None
                             }
                         }) {
-                            when (ui.keyboardTab) {
-                                KeyboardTab.SYSTEM -> Glyph(
-                                    if (input.hardwareKeyboard) Glyph.HardwareKeyboard else Glyph.Keyboard,
-                                    enabled,
-                                )
-                                KeyboardTab.MAC -> Glyph(Glyph.Command, enabled)
-                                KeyboardTab.SHORTCUTS -> Glyph(Glyph.Shortcuts, enabled)
+                            when {
+                                input.hardwareKeyboard -> Glyph(Glyph.ExternalKeyboard, enabled)
+                                ui.keyboardTab == KeyboardTab.SYSTEM -> Glyph(Glyph.Keyboard, enabled)
+                                ui.keyboardTab == KeyboardTab.MAC -> Glyph(Glyph.Command, enabled)
+                                else -> Glyph(Glyph.Shortcuts, enabled)
                             }
                         }
-                        AnimatedVisibility(
-                            visible = ui.keyboard && ui.keyboardTab == KeyboardTab.SYSTEM,
-                            enter = if (vertical) sessionVerticalEnter() else sessionHorizontalEnter(),
-                            exit = if (vertical) sessionVerticalExit() else sessionHorizontalExit(),
-                        ) {
-                            KeyboardCollapseBadge(vertical) { ui.keyboard = false }
+                    }
+                    if (!readOnly) {
+                        val unsent = actions.clipboardUnsent
+                        val state = if (unsent) stringResource(R.string.desk_clipboard_new) else null
+                        Tool("paste-text", R.string.desk_paste, enabled, state, onClick = {
+                            input.reset()
+                            actions.pasteClipboard()
+                        }) {
+                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                Glyph(Glyph.Paste, enabled)
+                                if (unsent) {
+                                    Box(
+                                        Modifier.align(Alignment.TopEnd).size(7.dp)
+                                            .testTag("paste-clipboard-dot").clip(CircleShape)
+                                            .background(ClipboardNewsDot)
+                                            .border(1.5.dp, Chrome, CircleShape),
+                                    )
+                                }
+                            }
                         }
                     }
-                    if (!readOnly && !compact) {
-                        Tool("paste-text", R.string.desk_type_clipboard, enabled, onClick = {
-                            input.reset()
-                            context.paste(actions, true)
-                        }) { Glyph(Glyph.Paste, enabled) }
-                    }
-                    if (hasLeadingTools) StripDivider(vertical)
+                    if (!readOnly) StripDivider(vertical)
                     val zoomed = input.zoom != Zoom.Fit
                     val nativeFitHint = stringResource(R.string.desk_fit_native_touch_hint)
                     when {
@@ -307,8 +362,17 @@ internal fun ControlStrip(
                         }
                     }
                 }
-                if (vertical) Column(Modifier.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }
-                else Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
+                if (vertical) {
+                    Column(
+                        Modifier.padding(vertical = StripBarPadding).verticalScroll(buttonsScroll),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) { buttons() }
+                } else {
+                    Row(
+                        Modifier.padding(horizontal = StripBarPadding).horizontalScroll(buttonsScroll),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) { buttons() }
+                }
             }
         }
         val strip: @Composable () -> Unit = {
@@ -346,8 +410,8 @@ internal fun ControlStrip(
                 onDispose { onChromeBounds(null) }
             }
             val chromeModifier = Modifier.onGloballyPositioned { onChromeBounds(it.boundsInRoot()) }
-            if (vertical) Column(chromeModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
-            else Row(chromeModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) { strip() }
+            if (vertical) Column(chromeModifier, verticalArrangement = Arrangement.spacedBy(FloatingKeyboardStripGap)) { strip() }
+            else Row(chromeModifier, horizontalArrangement = Arrangement.spacedBy(FloatingKeyboardStripGap)) { strip() }
         }
     }
 }
@@ -384,11 +448,11 @@ internal fun SessionToolbar(
                 shadowElevation = 6.dp,
             ) {
                 Row(Modifier.padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Tool("close-session", R.string.desk_disconnect, onClick = onClose) {
-                        Glyph(Glyph.Close, true, color = MaterialTheme.colorScheme.error)
-                    }
                     Tool("enter-full-screen", R.string.desk_enter_full, onClick = onEnterFullScreen) {
                         Glyph(Glyph.EnterFullScreen, true)
+                    }
+                    Tool("close-session", R.string.desk_disconnect, onClick = onClose) {
+                        Glyph(Glyph.Close, true, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -412,34 +476,6 @@ private fun Tool(tag: String, label: Int, enabled: Boolean = true, state: String
             disabledContentColor = Color.White.copy(alpha = 0.48f),
         ),
     ) { icon() }
-}
-
-/** Small downward caret tucked against the system keyboard tool so the pair reads as one control. */
-@Composable
-private fun KeyboardCollapseBadge(vertical: Boolean, onClick: () -> Unit) {
-    val title = stringResource(R.string.desk_hide_keyboard)
-    val placement = if (vertical) {
-        Modifier.offset(y = (-10).dp).size(width = StripToolSize, height = 20.dp)
-    } else {
-        Modifier.offset(x = (-10).dp).size(width = 20.dp, height = StripToolSize)
-    }
-    Box(
-        placement
-            .testTag("keyboard-collapse-badge")
-            .semantics {
-                contentDescription = title
-                role = Role.Button
-            }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            if (vertical) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.Default.KeyboardArrowDown,
-            null,
-            tint = Color.White,
-            modifier = Modifier.size(16.dp),
-        )
-    }
 }
 
 @Composable
@@ -594,9 +630,115 @@ private fun Cap(
 }
 
 internal enum class Glyph {
-    Close, Touch, Trackpad, Keyboard, HardwareKeyboard, Command, Shortcuts, Paste,
+    Close, Touch, NativeTouch, ExternalTouch, ExternalNativeTouch,
+    Trackpad, ExternalTrackpad, ExternalMouse,
+    Keyboard, ExternalKeyboard, Command, Shortcuts, Paste,
     Files, SendFile, SendFolder, Fit,
-    EnterFullScreen, ExitFullScreen, VolumeUp, VolumeOff, Hdr, Adaptive, Curtain,
+    EnterFullScreen, ExitFullScreen, VolumeUp, VolumeOff, Hdr, Adaptive, Curtain, Overlay,
+}
+
+internal fun inputModeGlyph(
+    relative: Boolean,
+    native: Boolean,
+    hardwarePointer: Boolean,
+    hardwareMouse: Boolean,
+): Glyph = when {
+    relative && hardwareMouse -> Glyph.ExternalMouse
+    relative && hardwarePointer -> Glyph.ExternalTrackpad
+    relative -> Glyph.Trackpad
+    (hardwarePointer || hardwareMouse) && native -> Glyph.ExternalNativeTouch
+    hardwarePointer || hardwareMouse -> Glyph.ExternalTouch
+    native -> Glyph.NativeTouch
+    else -> Glyph.Touch
+}
+
+/**
+ * Masks [base] with a circular negative-space "air ring" of [cutoutRadius] around [plugCenter] and
+ * draws an upright (12 o'clock keyway) 6-pin Mini-DIN (PS/2) insulator core of [coreRadius].
+ */
+private fun DrawScope.drawPs2AirSocket(
+    plugCenter: Offset,
+    coreRadius: Float,
+    cutoutRadius: Float,
+    plugInk: Color,
+    base: DrawScope.() -> Unit,
+) {
+    val cutout = Path().apply {
+        addOval(
+            Rect(
+                plugCenter.x - cutoutRadius,
+                plugCenter.y - cutoutRadius,
+                plugCenter.x + cutoutRadius,
+                plugCenter.y + cutoutRadius,
+            ),
+        )
+    }
+    clipPath(cutout, clipOp = ClipOp.Difference) {
+        base()
+    }
+    val cx = plugCenter.x
+    val cy = plugCenter.y
+    val r = coreRadius
+    val notchHalf = 0.27f
+    val notchDepth = 0.63f
+    val stepY = 0.20f
+    val bottomScale = 0.80f
+    val rBottom = bottomScale * r
+    val notchRad = asin(notchHalf)
+    val notchDeg = Math.toDegrees(notchRad.toDouble()).toFloat()
+    val stepOuterRad = asin(stepY)
+    val stepOuterDeg = Math.toDegrees(stepOuterRad.toDouble()).toFloat()
+    val xStepInner = sqrt(bottomScale * bottomScale - stepY * stepY) * r
+    val stepInnerDeg = Math.toDegrees(asin((stepY / bottomScale).toDouble())).toFloat()
+    val lobeSweep = 90f - notchDeg + stepOuterDeg
+    val outerOval = Rect(cx - r, cy - r, cx + r, cy + r)
+    val bottomOval = Rect(cx - rBottom, cy - rBottom, cx + rBottom, cy + rBottom)
+
+    val core = Path().apply {
+        fillType = PathFillType.EvenOdd
+        // 12 o'clock shield keyway notch
+        val topRimY = cy - r * cos(notchRad)
+        moveTo(cx - notchHalf * r, topRimY)
+        lineTo(cx - notchHalf * r, cy - notchDepth * r)
+        lineTo(cx + notchHalf * r, cy - notchDepth * r)
+        lineTo(cx + notchHalf * r, topRimY)
+        // Right wide lobe -> inward horizontal step -> narrower bottom skirt -> left wide lobe
+        arcTo(outerOval, -90f + notchDeg, lobeSweep, forceMoveTo = false)
+        lineTo(cx + xStepInner, cy + stepY * r)
+        arcTo(bottomOval, stepInnerDeg, 180f - 2f * stepInnerDeg, forceMoveTo = false)
+        lineTo(cx - r * cos(stepOuterRad), cy + stepY * r)
+        arcTo(outerOval, 180f - stepOuterDeg, lobeSweep, forceMoveTo = false)
+        close()
+
+        // Vertical polarizing rectangular key slot beneath the 12 o'clock notch
+        val slotW = 0.31f * r
+        val slotH = 0.41f * r
+        val slotX = cx - slotW / 2f
+        val slotY = cy - 0.13f * r - slotH / 2f
+        addRoundRect(
+            RoundRect(
+                Rect(slotX, slotY, slotX + slotW, slotY + slotH),
+                CornerRadius(0.035f * r),
+            ),
+        )
+
+        // Six symmetric Mini-DIN pin holes (upper, middle and lower left/right pairs)
+        val pinR = 0.156f * r
+        val pins = arrayOf(
+            -0.50f to -0.32f,
+            0.50f to -0.32f,
+            -0.52f to 0.12f,
+            0.52f to 0.12f,
+            -0.22f to 0.46f,
+            0.22f to 0.46f,
+        )
+        for ((px, py) in pins) {
+            val hx = cx + px * r
+            val hy = cy + py * r
+            addOval(Rect(hx - pinR, hy - pinR, hx + pinR, hy + pinR))
+        }
+    }
+    drawPath(core, plugInk)
 }
 
 /** Device-independent 24 unit strokes for the desktop commands absent from material-icons-core. */
@@ -619,23 +761,22 @@ internal fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White, i
                     for (x in 5..19 step 3) for (y in 9..12 step 3) drawCircle(ink, 0.95f, Offset(x.toFloat(), y.toFloat()))
                     line(8, 16, 16, 16)
                 }
-                Glyph.HardwareKeyboard -> {
-                    // Keyboard with a Bluetooth mark above its right corner.
-                    outline(1f, 10.5f, 22f, 11f)
-                    for (x in 5..19 step 3) for (y in 13..16 step 3) drawCircle(ink, 0.85f, Offset(x.toFloat(), y.toFloat()))
-                    drawLine(ink, Offset(8f, 18.5f), Offset(16f, 18.5f), 1.75f, StrokeCap.Round)
-                    fun bt(x: Float, y: Float) = Offset(11.5f + (x - 5f) * 0.46f, 0.2f + (y - 2f) * 0.46f)
-                    fun Path.btLine(x: Float, y: Float) {
-                        val point = bt(x, y)
-                        lineTo(point.x, point.y)
+                Glyph.ExternalKeyboard -> {
+                    val plugInk = ExternalKeyboardPlug.copy(alpha = if (enabled) 1f else 0.45f)
+                    drawPs2AirSocket(
+                        plugCenter = Offset(17.60f, 8.55f),
+                        coreRadius = 5.50f,
+                        cutoutRadius = 6.80f,
+                        plugInk = plugInk,
+                    ) {
+                        outline(1.15f, 5.8f, 20.6f, 13.4f)
+                        for (x in listOf(4.40f, 7.05f, 9.70f)) {
+                            for (y in listOf(9.9f, 12.9f)) {
+                                drawCircle(ink, 0.90f, Offset(x, y))
+                            }
+                        }
+                        drawLine(ink, Offset(5.70f, 16.0f), Offset(14.90f, 16.0f), 1.75f, StrokeCap.Round)
                     }
-                    drawPath(Path().apply {
-                        moveTo(bt(17.71f, 7.71f).x, bt(17.71f, 7.71f).y)
-                        btLine(12f, 2f); btLine(11f, 2f); btLine(11f, 9.59f); btLine(6.41f, 5f)
-                        btLine(5f, 6.41f); btLine(10.59f, 12f); btLine(5f, 17.59f); btLine(6.41f, 19f)
-                        btLine(11f, 14.41f); btLine(11f, 22f); btLine(12f, 22f); btLine(17.71f, 16.29f)
-                        btLine(13.41f, 12f); close()
-                    }, ink)
                 }
                 Glyph.Paste -> {
                     outline(5f, 4f, 14f, 17f)
@@ -686,13 +827,93 @@ internal fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White, i
                         moveTo(8f, 7f); lineTo(9f, 17f); lineTo(12f, 14f); lineTo(17f, 13f); close()
                     }, ink)
                 }
-                Glyph.Touch -> {
-                    drawArc(ink, 150f, 240f, false, Offset(3f, 2f), Size(12f, 12f), style = stroke)
-                    drawPath(Path().apply {
-                        moveTo(7f, 15f); lineTo(7f, 8f); cubicTo(7f, 5f, 11f, 5f, 11f, 8f)
-                        lineTo(11f, 12f); lineTo(17f, 12f); quadraticTo(21f, 12f, 20f, 16f)
-                        lineTo(18f, 22f); lineTo(9f, 22f); lineTo(3f, 16f); quadraticTo(2f, 12f, 7f, 15f)
-                    }, ink, style = stroke)
+                Glyph.ExternalTrackpad -> {
+                    val plugInk = ExternalMousePlug.copy(alpha = if (enabled) 1f else 0.45f)
+                    drawPs2AirSocket(
+                        plugCenter = Offset(17.60f, 8.55f),
+                        coreRadius = 5.50f,
+                        cutoutRadius = 6.80f,
+                        plugInk = plugInk,
+                    ) {
+                        outline(1.15f, 5.4f, 20.4f, 14.0f)
+                        drawPath(Path().apply {
+                            moveTo(6.1f, 8.8f); lineTo(7.0f, 16.9f)
+                            lineTo(9.6f, 14.5f); lineTo(13.8f, 13.7f); close()
+                        }, ink)
+                    }
+                }
+                Glyph.ExternalMouse -> {
+                    val plugInk = ExternalMousePlug.copy(alpha = if (enabled) 1f else 0.45f)
+                    drawPs2AirSocket(
+                        plugCenter = Offset(18.00f, 8.15f),
+                        coreRadius = 5.25f,
+                        cutoutRadius = 6.45f,
+                        plugInk = plugInk,
+                    ) {
+                        // Sleek two-button PC99 mouse silhouette; 10u width keeps both buttons whole.
+                        drawRoundRect(ink, Offset(1.5f, 5.2f), Size(10.0f, 15.4f), CornerRadius(5.0f), style = stroke)
+                        drawLine(ink, Offset(1.8f, 11.4f), Offset(11.2f, 11.4f), 1.65f, StrokeCap.Round)
+                        drawLine(ink, Offset(6.5f, 5.5f), Offset(6.5f, 11.4f), 1.65f, StrokeCap.Round)
+                    }
+                }
+                Glyph.Touch, Glyph.NativeTouch -> {
+                    val isNative = glyph == Glyph.NativeTouch
+                    val rippleInk = NativeTouchRipple.copy(alpha = if (enabled) 1f else 0.45f)
+                    if (isNative) {
+                        withTransform({
+                            translate(left = 1.2f, top = 2.0f)
+                            scale(0.90f, 0.90f, Offset.Zero)
+                        }) {
+                            val handStroke = Stroke(1.75f / 0.90f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            val outerStroke = Stroke(1.65f / 0.90f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            drawArc(ink, 150f, 240f, false, Offset(3.7f, 2.7f), Size(10.6f, 10.6f), style = handStroke)
+                            drawArc(rippleInk, 156f, 228f, false, Offset(1.0f, 0.0f), Size(16.0f, 16.0f), style = outerStroke)
+                            drawPath(Path().apply {
+                                moveTo(7f, 15f); lineTo(7f, 8f); cubicTo(7f, 5f, 11f, 5f, 11f, 8f)
+                                lineTo(11f, 13.5f); lineTo(17.2f, 13.5f)
+                                quadraticTo(20.6f, 13.5f, 19.8f, 17f)
+                                lineTo(18f, 21.8f); lineTo(8.8f, 21.8f)
+                                lineTo(3f, 16.2f); quadraticTo(2f, 12.2f, 7f, 15f)
+                            }, ink, style = handStroke)
+                        }
+                    } else {
+                        drawArc(ink, 150f, 240f, false, Offset(3f, 2f), Size(12f, 12f), style = stroke)
+                        drawPath(Path().apply {
+                            moveTo(7f, 15f); lineTo(7f, 8f); cubicTo(7f, 5f, 11f, 5f, 11f, 8f)
+                            lineTo(11f, 12f); lineTo(17f, 12f); quadraticTo(21f, 12f, 20f, 16f)
+                            lineTo(18f, 22f); lineTo(9f, 22f); lineTo(3f, 16f); quadraticTo(2f, 12f, 7f, 15f)
+                        }, ink, style = stroke)
+                    }
+                }
+                Glyph.ExternalTouch, Glyph.ExternalNativeTouch -> {
+                    val isNative = glyph == Glyph.ExternalNativeTouch
+                    val plugInk = ExternalMousePlug.copy(alpha = if (enabled) 1f else 0.45f)
+                    val rippleInk = NativeTouchRipple.copy(alpha = if (enabled) 1f else 0.45f)
+                    drawPs2AirSocket(
+                        plugCenter = Offset(17.85f, 8.05f),
+                        coreRadius = 5.35f,
+                        cutoutRadius = 6.55f,
+                        plugInk = plugInk,
+                    ) {
+                        withTransform({
+                            translate(left = 0.5f, top = 2.85f)
+                            scale(0.86f, 0.86f, Offset.Zero)
+                        }) {
+                            val handStroke = Stroke(1.75f / 0.86f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            drawArc(ink, 145f, 200f, false, Offset(3.7f, 2.7f), Size(10.6f, 10.6f), style = handStroke)
+                            if (isNative) {
+                                val outerStroke = Stroke(1.60f / 0.86f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                drawArc(rippleInk, 156f, 166f, false, Offset(1.1f, 0.1f), Size(15.8f, 15.8f), style = outerStroke)
+                            }
+                            drawPath(Path().apply {
+                                moveTo(7f, 15f); lineTo(7f, 8f); cubicTo(7f, 5f, 11f, 5f, 11f, 8f)
+                                lineTo(11f, 13.5f); lineTo(17.2f, 13.5f)
+                                quadraticTo(20.6f, 13.5f, 19.8f, 17f)
+                                lineTo(18f, 21.8f); lineTo(8.8f, 21.8f)
+                                lineTo(3f, 16.2f); quadraticTo(2f, 12.2f, 7f, 15f)
+                            }, ink, style = handStroke)
+                        }
+                    }
                 }
                 Glyph.Command -> {
                     outline(1f, 5f, 22f, 14f)
@@ -762,6 +983,11 @@ internal fun Glyph(glyph: Glyph, enabled: Boolean, color: Color = Color.White, i
                     drawRoundRect(ink, Offset(9.3f, 8.5f), Size(5.4f, 4.6f), CornerRadius(1.2f), style = stroke)
                     drawArc(ink, 180f, 180f, false, Offset(10.3f, 6.3f), Size(3.4f, 4.4f), style = stroke)
                 }
+                Glyph.Overlay -> {
+                    // Picture-in-picture / floating card anchored to the upper-right corner.
+                    outline(2f, 4f, 20f, 16f)
+                    drawRoundRect(ink, Offset(11.5f, 6.5f), Size(7f, 5.2f), CornerRadius(1.2f))
+                }
             }
         }
     }
@@ -773,4 +999,8 @@ internal fun keyboardTabLabel(tab: KeyboardTab): Int = when (tab) {
     KeyboardTab.SHORTCUTS -> R.string.input_panel_shortcuts
 }
 
-private val NativeTouchDot = Color(0xFF34C759)
+/** Ice-blue outer fingertip ripple indicating server-native multi-touch (0x26). */
+internal val NativeTouchRipple = Color(0xFF38BDF8)
+private val ClipboardNewsDot = Color(0xFFFF453A)
+private val ExternalKeyboardPlug = Color(0xFFB388FF)
+private val ExternalMousePlug = Color(0xFF4EE39B)

@@ -118,7 +118,7 @@ class PointerInput(
 
     fun configure(layout: Layout, relative: Boolean, allowInput: Boolean, prepared: Viewport? = null) {
         if (layout == view.layout && trackpad == relative && writable == allowInput &&
-            (prepared == null || prepared == view)) return
+            (prepared == null || prepared.sameTransform(view))) return
         cancel()
         val keyboardAppeared = layout.availableHeight < view.layout.availableHeight
         val changedFrame = layout.frameWidth != view.layout.frameWidth || layout.frameHeight != view.layout.frameHeight

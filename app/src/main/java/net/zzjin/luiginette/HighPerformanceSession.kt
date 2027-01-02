@@ -64,7 +64,11 @@ internal class HighPerformanceSession(
             field = value
             current?.let { reconfigure(pending ?: it) }
         }
-    /** Whether the last stop happened because two lossy windows left no profile left to step down to. */
+    /**
+     * Whether the next reconnect should stay in Standard: the last failure was a lossy path with
+     * no profile left to step down to, or every codec/profile choice failed on this device.
+     * A silent path stall or a background return reconnects in the configured mode instead.
+     */
     var failedDueToLoss: Boolean = false
         private set
 
@@ -213,27 +217,41 @@ internal class HighPerformanceSession(
                 List(legLimit) { fitted }
             }
         }
-        if (isRestart) session.stopHighPerformance(restoreStandard = false)
         pending = null
         current = pane
         activeLegs = explicit.size
-        val primary = MediaNegotiation.fitRequest(explicit.first(), profile)
+        // Fit first so a same-connection reconfigure sends the same modes a fresh start would.
+        val fitted = explicit.map { request ->
+            MediaNegotiation.fitRequest(
+                request.copy(hdr = request.hdr && codec == MediaVideoCodec.HEVC),
+                profile,
+            )
+        }
+        val primary = fitted.first()
         appliedRequest = primary
         val effectiveHdr = wantsHdr && !useOpening
         displays.forEach { it.begin(effectiveHdr) }
-        val started = session.startHighPerformance(
-            windowWidth = primary.width,
-            windowHeight = primary.height,
-            scale = primary.scale,
-            codec = codec,
-            hdr = effectiveHdr,
-            legs = explicit.size,
-            audio = computer.audioEnabled,
-            bandwidthProfile = profile,
-            dynamic = !useOpening,
-            explicitRequests = explicit,
-            opening = useOpening,
-        )
+        // A restart on a live connection keeps the media session id, like Swift's renewed offer:
+        // starting a second media session on the same connection while the first is still held is
+        // what a Mac reports as HeldByAnotherViewer.
+        val reconfigured = isRestart &&
+            session.reconfigureHighPerformance(fitted, codec, dynamic = !useOpening)
+        val started = reconfigured || run {
+            if (isRestart) session.stopHighPerformance(restoreStandard = false)
+            session.startHighPerformance(
+                windowWidth = primary.width,
+                windowHeight = primary.height,
+                scale = primary.scale,
+                codec = codec,
+                hdr = effectiveHdr,
+                legs = explicit.size,
+                audio = computer.audioEnabled,
+                bandwidthProfile = profile,
+                dynamic = !useOpening,
+                explicitRequests = fitted,
+                opening = useOpening,
+            )
+        }
         if (!started) {
             close()
             return false
@@ -283,6 +301,7 @@ internal class HighPerformanceSession(
                             if (stepDown()) {
                                 if (!offer(pane, useOpening = false)) fallback()
                             } else {
+                                failedDueToLoss = true
                                 stop()
                             }
                             return@launch
@@ -316,22 +335,26 @@ internal class HighPerformanceSession(
                 } else {
                     val activeStats = legStats.filterNotNull()
                     if (activeStats.isEmpty()) continue
+                    var lossyStall = false
                     val stalled = activeStats.any { stats ->
                         val lastHeard = maxOf(stats.lastAuthenticPacketNanos ?: watchStarted, watchStarted)
                         val waiting = stats.waitingForRestartSinceNanos
                         val silent = now - lastHeard >= MEDIA_SILENCE_NANOS
                         val unrepaired = waiting != null &&
                             now - maxOf(waiting, watchStarted) >= MEDIA_REPAIR_NANOS
+                        if (unrepaired && !silent) lossyStall = true
                         silent || unrepaired
                     }
                     if (stalled) {
                         // Swift checkMediaHealth: the first stall restarts the stream on the same
-                        // connection; another within the memory window ends this attempt.
+                        // connection; another within the memory window ends this attempt. A silent
+                        // path is retried in the same mode; a lossy one demotes on reconnect.
                         if (lastStallRestartNanos == 0L || now - lastStallRestartNanos >= STALL_MEMORY_NANOS) {
                             lastStallRestartNanos = now
                             session.markStreamRestartedForStall()
                             if (!offer(pane, useOpening = false)) fallback()
                         } else {
+                            if (lossyStall) failedDueToLoss = true
                             stop()
                         }
                         return@launch
@@ -408,7 +431,13 @@ internal class HighPerformanceSession(
             codecFailure && codec == MediaVideoCodec.HEVC -> codec = MediaVideoCodec.H264
             profile == 7 -> profile = 5
             codec == MediaVideoCodec.HEVC -> codec = MediaVideoCodec.H264
-            else -> { stop(); return }
+            else -> {
+                // Every codec/profile combination failed on this device: keep the next attempt
+                // in Standard rather than reconnecting into the same failure.
+                failedDueToLoss = true
+                stop()
+                return
+            }
         }
         if (!offer(pending ?: pane, useOpening = false)) fallback()
     }
