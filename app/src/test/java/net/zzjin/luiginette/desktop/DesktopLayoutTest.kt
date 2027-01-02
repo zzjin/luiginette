@@ -171,4 +171,62 @@ class DesktopLayoutTest {
         val rtl = controlStripClearancePx(WindowInsets(left = 48), density, LayoutDirection.Rtl)
         assertEquals(landscape, rtl, 0.01f)
     }
+
+    @Test fun floatingOverlayBoundsDoNotDoubleCountInsetsAndReleaseHiddenStrip() {
+        val density = Density(2.625f)
+        val margin = 8 * 2.625f
+        // Full-screen landscape: floating overlays only avoid the left cutout; the control strip
+        // still reports the right gesture strip (78px) for its own clearance.
+        val overlayInsets = WindowInsets(left = 105)
+        val stripInsets = WindowInsets(right = 78)
+        val expanded = floatingOverlayBounds(
+            screenWidth = 2520f, screenHeight = 1680f, insets = overlayInsets,
+            density = density, direction = LayoutDirection.Ltr, verticalStrip = true,
+            stripExpanded = true, stripVisible = true, imeBottomPx = 0f, marginPx = margin,
+            stripInsets = stripInsets,
+        )
+        // Clearance already includes the end inset: max(0, 78) + 64dp * 2.625.
+        val clearance = 78f + 64f * 2.625f
+        assertEquals(2520f - clearance, expanded.right, 0.01f)
+        assertEquals(105f + margin, expanded.left, 0.01f)
+        // Full-screen top/bottom are symmetric 8dp margins.
+        assertEquals(margin, expanded.top, 0.01f)
+        assertEquals(1680f - margin, expanded.bottom, 0.01f)
+
+        // Collapsed/hidden landscape strip releases the right edge: only the 8dp margin remains.
+        val collapsed = floatingOverlayBounds(
+            screenWidth = 2520f, screenHeight = 1680f, insets = overlayInsets,
+            density = density, direction = LayoutDirection.Ltr, verticalStrip = true,
+            stripExpanded = false, stripVisible = true, imeBottomPx = 0f, marginPx = margin,
+            stripInsets = stripInsets,
+        )
+        assertEquals(2520f - margin, collapsed.right, 0.01f)
+        val hidden = floatingOverlayBounds(
+            screenWidth = 2520f, screenHeight = 1680f, insets = overlayInsets,
+            density = density, direction = LayoutDirection.Ltr, verticalStrip = true,
+            stripExpanded = false, stripVisible = false, imeBottomPx = 0f, marginPx = margin,
+            stripInsets = stripInsets,
+        )
+        assertEquals(2520f - margin, hidden.right, 0.01f)
+
+        // Portrait: the horizontal strip keeps clearing the bottom while its handle is visible,
+        // and releases the bottom once hidden.
+        val portraitOverlayInsets = WindowInsets(top = 105)
+        val portraitStripInsets = WindowInsets(bottom = 18)
+        val portraitVisible = floatingOverlayBounds(
+            screenWidth = 1680f, screenHeight = 2520f, insets = portraitOverlayInsets,
+            density = density, direction = LayoutDirection.Ltr, verticalStrip = false,
+            stripExpanded = false, stripVisible = true, imeBottomPx = 0f, marginPx = margin,
+            stripInsets = portraitStripInsets,
+        )
+        assertEquals(2520f - (18f + 64f * 2.625f), portraitVisible.bottom, 0.01f)
+        val portraitHidden = floatingOverlayBounds(
+            screenWidth = 1680f, screenHeight = 2520f, insets = portraitOverlayInsets,
+            density = density, direction = LayoutDirection.Ltr, verticalStrip = false,
+            stripExpanded = false, stripVisible = false, imeBottomPx = 0f, marginPx = margin,
+            stripInsets = portraitStripInsets,
+        )
+        assertEquals(2520f - margin, portraitHidden.bottom, 0.01f)
+        assertEquals(105f + margin, portraitHidden.top, 0.01f)
+    }
 }

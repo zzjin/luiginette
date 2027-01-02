@@ -476,9 +476,12 @@ class SessionTest {
             assertTrue(session.state.value.mediaFailure is net.zzjin.luiginette.media.MediaFailure.HeldByAnotherViewer)
             // The app's fallback path: drop media, then reveal the buffered Standard frame.
             session.stopHighPerformance()
+            assertTrue(session.state.value.mediaError == null)
+            assertTrue(session.state.value.mediaFailure == null)
             session.showStandard()
             assertEquals(Stage.LIVE, session.state.value.stage)
             assertFalse(session.state.value.highPerformance)
+            assertTrue(session.state.value.mediaError == null)
             session.disconnect()
             assertEquals(null, end.await())
         }

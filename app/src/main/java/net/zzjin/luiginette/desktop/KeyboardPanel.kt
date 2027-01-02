@@ -46,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -54,8 +55,129 @@ import net.zzjin.luiginette.CardShape
 import net.zzjin.luiginette.FloatingKeyboardPosition
 import net.zzjin.luiginette.KeyboardTab
 import net.zzjin.luiginette.R
+import net.zzjin.luiginette.floatingOverlayInsets
 import net.zzjin.luiginette.overlayBarInsets
 import kotlin.math.roundToInt
+
+internal data class FloatingBounds(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+/**
+ * Available drag bounds for a floating overlay inside the safe area. The cutout, visible system
+ * bars and system gesture strips are always avoided. The control strip is reserved only while it
+ * is actually shown: an expanded strip keeps its full footprint (already includes the end/bottom
+ * inset, so callers must not subtract that inset twice), while a collapsed landscape strip
+ * releases the end edge so overlays can still be dragged across the screen.
+ */
+internal fun floatingOverlayBounds(
+    screenWidth: Float,
+    screenHeight: Float,
+    insets: WindowInsets,
+    density: Density,
+    direction: LayoutDirection,
+    verticalStrip: Boolean,
+    stripExpanded: Boolean,
+    stripVisible: Boolean,
+    imeBottomPx: Float,
+    marginPx: Float,
+    stripInsets: WindowInsets = insets,
+): FloatingBounds {
+    val leftInset = insets.getLeft(density, direction)
+    val rightInset = insets.getRight(density, direction)
+    val topInset = insets.getTop(density)
+    val bottomInset = insets.getBottom(density)
+    val clearance = controlStripClearancePx(stripInsets, density, direction)
+    // In landscape the collapsed handle is a small corner button rather than a full side bar;
+    // in portrait the horizontal bottom strip keeps hiding the IME row while its handle is shown.
+    val reserveStrip = if (verticalStrip) stripExpanded && stripVisible else stripVisible
+    val left = if (verticalStrip && direction == LayoutDirection.Rtl && reserveStrip) {
+        clearance
+    } else leftInset + marginPx
+    val right = if (verticalStrip && direction == LayoutDirection.Ltr && reserveStrip) {
+        screenWidth - clearance
+    } else screenWidth - rightInset - marginPx
+    val top = topInset + marginPx
+    val bottom = if (!verticalStrip && reserveStrip) {
+        screenHeight - clearance - imeBottomPx
+    } else {
+        screenHeight - maxOf(bottomInset.toFloat(), imeBottomPx) - marginPx
+    }
+    val safeLeft = left.coerceAtLeast(0f)
+    val safeTop = top.coerceAtLeast(0f)
+    return FloatingBounds(
+        safeLeft,
+        safeTop,
+        right.coerceAtLeast(safeLeft),
+        bottom.coerceAtLeast(safeTop),
+    )
+}
+
+/** Position and drag callbacks shared by the draggable floating overlays. */
+internal data class FloatingPlacement(
+    val widthPx: Float,
+    val x: Float,
+    val y: Float,
+    val ready: Boolean,
+    val onSizeChanged: (IntSize) -> Unit,
+    val onDragStart: () -> Unit,
+    val onDrag: (Offset) -> Unit,
+    val onDragEnd: () -> Unit,
+    val onDragCancel: () -> Unit,
+)
+
+/**
+ * Normalised placement inside [bounds]. Dragging moves the overlay within the bounds and saves
+ * the settled position as a normalised top-left coordinate.
+ */
+@Composable
+internal fun rememberFloatingPlacement(
+    bounds: FloatingBounds,
+    widthLimitPx: Float,
+    position: FloatingKeyboardPosition,
+    onPositionChange: (FloatingKeyboardPosition) -> Unit,
+    key: Any? = Unit,
+): FloatingPlacement {
+    val boundsWidth = (bounds.right - bounds.left).coerceAtLeast(0f)
+    val boundsHeight = (bounds.bottom - bounds.top).coerceAtLeast(0f)
+    var normalized by remember(key) { mutableStateOf(position.clamped()) }
+    var drag by remember(key) { mutableStateOf(Offset.Zero) }
+    var size by remember(key) { mutableStateOf(IntSize.Zero) }
+    val rangeX = (boundsWidth - size.width).coerceAtLeast(0f)
+    val rangeY = (boundsHeight - size.height).coerceAtLeast(0f)
+    val x = (bounds.left + normalized.x * rangeX + drag.x)
+        .coerceIn(bounds.left, bounds.left + rangeX)
+    val y = (bounds.top + normalized.y * rangeY + drag.y)
+        .coerceIn(bounds.top, bounds.top + rangeY)
+    return FloatingPlacement(
+        widthPx = minOf(boundsWidth, widthLimitPx),
+        x = x,
+        y = y,
+        ready = size != IntSize.Zero,
+        onSizeChanged = { size = it },
+        onDragStart = { drag = Offset.Zero },
+        onDrag = { delta -> drag += delta },
+        onDragEnd = {
+            if (size != IntSize.Zero) {
+                val currentRangeX = (boundsWidth - size.width).coerceAtLeast(0f)
+                val currentRangeY = (boundsHeight - size.height).coerceAtLeast(0f)
+                val currentX = (bounds.left + normalized.x * currentRangeX + drag.x)
+                    .coerceIn(bounds.left, bounds.left + currentRangeX)
+                val currentY = (bounds.top + normalized.y * currentRangeY + drag.y)
+                    .coerceIn(bounds.top, bounds.top + currentRangeY)
+                val nextX = if (currentRangeX > 0f) {
+                    ((currentX - bounds.left) / currentRangeX).coerceIn(0f, 1f)
+                } else normalized.x
+                val nextY = if (currentRangeY > 0f) {
+                    ((currentY - bounds.top) / currentRangeY).coerceIn(0f, 1f)
+                } else normalized.y
+                val next = FloatingKeyboardPosition(nextX, nextY).clamped()
+                normalized = next
+                drag = Offset.Zero
+                onPositionChange(next)
+            }
+        },
+        onDragCancel = { drag = Offset.Zero },
+    )
+}
 
 /**
  * Floating keyboard surfaces for the Mac keyboard and shortcut catalog. They sit above the
@@ -74,71 +196,43 @@ internal fun FloatingKeyboardOverlay(
     heightLimit: Dp,
     position: FloatingKeyboardPosition,
     onPositionChange: (FloatingKeyboardPosition) -> Unit,
+    stripExpanded: Boolean,
+    stripVisible: Boolean,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier) {
         val density = LocalDensity.current
         val direction = LocalLayoutDirection.current
-        val insets = overlayBarInsets()
+        val insets = floatingOverlayInsets()
         val marginPx = with(density) { 8.dp.toPx() }
-        // Keep the panel clear of the expanded control strip (along the bottom or the end edge);
-        // when the IME is still animating out it also lifts the strip inside the imePadding column.
-        val stripClearancePx = controlStripClearancePx(insets, density, direction)
-        val imeBottomPx = WindowInsets.ime.getBottom(density)
+        val imeBottomPx = WindowInsets.ime.getBottom(density).toFloat()
         val verticalStrip = controlStripVertical(maxWidth, maxHeight)
         val screenWidth = with(density) { maxWidth.toPx() }
         val screenHeight = with(density) { maxHeight.toPx() }
-        val boundsLeft = (insets.getLeft(density, direction) + marginPx +
-            if (verticalStrip && direction == LayoutDirection.Rtl) stripClearancePx else 0f).coerceAtLeast(0f)
-        val boundsTop = insets.getTop(density) + marginPx
-        val boundsRight = (screenWidth - insets.getRight(density, direction) - marginPx -
-            if (verticalStrip && direction == LayoutDirection.Ltr) stripClearancePx else 0f)
-            .coerceAtLeast(boundsLeft)
-        val boundsBottom = (if (verticalStrip) {
-            screenHeight - maxOf(insets.getBottom(density), imeBottomPx) - marginPx
-        } else {
-            screenHeight - stripClearancePx - imeBottomPx
-        }).coerceAtLeast(boundsTop)
-        val boundsWidth = (boundsRight - boundsLeft).coerceAtLeast(0f)
-        val boundsHeight = (boundsBottom - boundsTop).coerceAtLeast(0f)
-        val panelWidthPx = minOf(boundsWidth, with(density) { 720.dp.toPx() })
-        val panelMaxHeightPx = minOf(with(density) { heightLimit.toPx() }, boundsHeight).coerceAtLeast(1f)
-
-        var normalized by remember(tab) { mutableStateOf(position.clamped()) }
-        var drag by remember(tab) { mutableStateOf(Offset.Zero) }
-        var panelSize by remember(tab) { mutableStateOf(IntSize.Zero) }
-
-        val rangeX = (boundsWidth - panelSize.width).coerceAtLeast(0f)
-        val rangeY = (boundsHeight - panelSize.height).coerceAtLeast(0f)
-        val baseX = boundsLeft + normalized.x * rangeX
-        val baseY = boundsTop + normalized.y * rangeY
-        val placedX = (baseX + drag.x).coerceIn(boundsLeft, boundsLeft + rangeX)
-        val placedY = (baseY + drag.y).coerceIn(boundsTop, boundsTop + rangeY)
-        val ready = panelSize != IntSize.Zero
-
-        val startDrag: () -> Unit = { drag = Offset.Zero }
-        val dragBy: (Offset) -> Unit = { delta -> drag += delta }
-        val endDrag: () -> Unit = {
-            if (panelSize != IntSize.Zero) {
-                val currentRangeX = (boundsWidth - panelSize.width).coerceAtLeast(0f)
-                val currentRangeY = (boundsHeight - panelSize.height).coerceAtLeast(0f)
-                val currentX = (boundsLeft + normalized.x * currentRangeX + drag.x)
-                    .coerceIn(boundsLeft, boundsLeft + currentRangeX)
-                val currentY = (boundsTop + normalized.y * currentRangeY + drag.y)
-                    .coerceIn(boundsTop, boundsTop + currentRangeY)
-                val x = if (currentRangeX > 0f) {
-                    ((currentX - boundsLeft) / currentRangeX).coerceIn(0f, 1f)
-                } else normalized.x
-                val y = if (currentRangeY > 0f) {
-                    ((currentY - boundsTop) / currentRangeY).coerceIn(0f, 1f)
-                } else normalized.y
-                val next = FloatingKeyboardPosition(x, y).clamped()
-                normalized = next
-                drag = Offset.Zero
-                onPositionChange(next)
-            }
-        }
-        val cancelDrag: () -> Unit = { drag = Offset.Zero }
+        val bounds = floatingOverlayBounds(
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            insets = insets,
+            density = density,
+            direction = direction,
+            verticalStrip = verticalStrip,
+            stripExpanded = stripExpanded,
+            stripVisible = stripVisible,
+            imeBottomPx = imeBottomPx,
+            marginPx = marginPx,
+            stripInsets = overlayBarInsets(),
+        )
+        val placement = rememberFloatingPlacement(
+            bounds = bounds,
+            widthLimitPx = with(density) { 720.dp.toPx() },
+            position = position,
+            onPositionChange = onPositionChange,
+            key = tab,
+        )
+        val panelMaxHeightPx = minOf(
+            with(density) { heightLimit.toPx() },
+            (bounds.bottom - bounds.top).coerceAtLeast(0f),
+        ).coerceAtLeast(1f)
 
         FloatingKeyboardPanel(
             tab = tab,
@@ -146,15 +240,15 @@ internal fun FloatingKeyboardOverlay(
             actions = actions,
             onClose = onClose,
             maxHeight = with(density) { panelMaxHeightPx.toDp() },
-            onDragStart = startDrag,
-            onDrag = dragBy,
-            onDragEnd = endDrag,
-            onDragCancel = cancelDrag,
+            onDragStart = placement.onDragStart,
+            onDrag = placement.onDrag,
+            onDragEnd = placement.onDragEnd,
+            onDragCancel = placement.onDragCancel,
             modifier = Modifier
-                .width(with(density) { panelWidthPx.toDp() })
-                .offset { IntOffset(placedX.roundToInt(), placedY.roundToInt()) }
-                .alpha(if (ready) 1f else 0f)
-                .onSizeChanged { panelSize = it },
+                .width(with(density) { placement.widthPx.toDp() })
+                .offset { IntOffset(placement.x.roundToInt(), placement.y.roundToInt()) }
+                .alpha(if (placement.ready) 1f else 0f)
+                .onSizeChanged(placement.onSizeChanged),
         )
     }
 }

@@ -83,6 +83,20 @@ class InputTest {
         assertEquals(resized.origin, fresh.view.origin)
     }
 
+    @Test fun repeatConfigureWithAnEquivalentPreparedViewportKeepsAnActiveTrackpadSwipe() {
+        pointer.configure(layout, true, true)
+        pointer.begin(Point(100f, 200f), 0)
+        pointer.move(Point(110f, 200f), 10)
+        val moved = events.size
+        assertTrue(moved > 0)
+        // A recomposition passes a freshly constructed but geometrically identical viewport.
+        val prepared = pointer.view.resized(layout)
+        pointer.configure(layout, true, true, prepared)
+        pointer.move(Point(130f, 200f), 20)
+        pointer.end(30)
+        assertTrue(events.size > moved)
+    }
+
     @Test fun pinchingOutwardAtFitStaysFitWithoutAManualFlash() {
         pointer.pair(Point(100f, 200f), Point(300f, 200f), 0)
         pointer.movePair(Point(150f, 200f), Point(250f, 200f))

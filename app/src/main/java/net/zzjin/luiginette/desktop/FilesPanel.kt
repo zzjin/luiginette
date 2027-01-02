@@ -3,8 +3,6 @@
 
 package net.zzjin.luiginette.desktop
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,8 +20,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,13 +38,11 @@ import androidx.compose.ui.unit.dp
 import net.zzjin.luiginette.AppTextField
 import net.zzjin.luiginette.CardSection
 import net.zzjin.luiginette.CompactQuietCapsule
-import net.zzjin.luiginette.DestructiveIconButton
 import net.zzjin.luiginette.QuietCapsule
 import net.zzjin.luiginette.R
 import net.zzjin.luiginette.TonalCapsule
 import net.zzjin.luiginette.ssh.SftpEntry
 import net.zzjin.luiginette.transfer.TransferQueue
-import java.io.File
 
 @Composable
 internal fun FilesContent(
@@ -58,27 +52,10 @@ internal fun FilesContent(
     modifier: Modifier = Modifier,
 ) {
     var path by remember { mutableStateOf("") }
-    var saving by remember { mutableStateOf<File?>(null) }
     val context = LocalContext.current
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
-        val file = saving
-        if (uri != null && file != null) {
-            Thread {
-                try {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        file.inputStream().use { it.copyTo(out) }
-                    }
-                } catch (_: Exception) {
-                    // The save simply did not happen; the download stays in the list.
-                }
-            }.start()
-        }
-        saving = null
-    }
-    LaunchedEffect(Unit) { actions.refreshDownloads() }
-    val download = actions.downloadProgress
-    val queue = actions.transferQueue?.items?.collectAsState()?.value.orEmpty()
-    val save: (File) -> Unit = { file -> saving = file; saveLauncher.launch(file.name) }
+    val transfers = rememberTransferStatus(actions)
+    val download = transfers.download
+    val queue = transfers.queue
     BoxWithConstraints(modifier) {
         val wide = maxWidth >= 620.dp
         val local: @Composable () -> Unit = {
@@ -139,32 +116,12 @@ internal fun FilesContent(
                     }
                 }
                 CardSection(stringResource(R.string.downloaded_files)) {
-                    if (actions.completedDownloads.isEmpty()) {
-                        Text(stringResource(R.string.no_downloads), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    for (file in actions.completedDownloads) {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("download-" + file.name)
-                                .clip(MaterialTheme.shapes.small).clickable { save(file) }.padding(start = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    android.text.format.Formatter.formatFileSize(context, file.length()),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            DestructiveIconButton(
-                                onClick = { actions.deleteDownload(file) },
-                                modifier = Modifier.testTag("delete-download-" + file.name),
-                                contentDescription = stringResource(R.string.download_delete),
-                            )
-                        }
-                    }
+                    Text(
+                        stringResource(R.string.downloads_location_hint),
+                        Modifier.testTag("downloads-location-hint"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

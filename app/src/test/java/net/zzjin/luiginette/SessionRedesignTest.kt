@@ -3,9 +3,16 @@
 
 package net.zzjin.luiginette
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.hardware.input.InputManager
 import android.net.Uri
 import android.os.Looper
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,10 +41,15 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.swipe
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.espresso.Espresso
 import net.zzjin.luiginette.desktop.DesktopActions
 import net.zzjin.luiginette.desktop.TypePasswordDialog
+import net.zzjin.luiginette.library.ClipboardMode
 import net.zzjin.luiginette.library.Computer
 import net.zzjin.luiginette.library.ConnectionMode
 import net.zzjin.luiginette.session.ControlMode
@@ -69,6 +81,12 @@ class SessionRedesignTest {
 
     @After fun clearPreferences() {
         app.activity.getSharedPreferences("session_preferences", 0).edit().clear().commit()
+    }
+
+    private companion object {
+        const val HARDWARE_KEYBOARD_ID = 9001
+        const val HARDWARE_TOUCHPAD_ID = 9002
+        const val HARDWARE_MOUSE_ID = 9003
     }
 
     private fun waitFor(tag: String) {
@@ -118,6 +136,24 @@ class SessionRedesignTest {
         app.waitForIdle()
         Espresso.pressBack()
         waitUntilGone("session-details")
+    }
+
+    /** Adds a non-virtual alphabetic keyboard before the session's InputView attaches. */
+    private fun addHardwareKeyboard() {
+        val manager = app.activity.getSystemService(InputManager::class.java)
+        shadowOf(manager).addInputDevice(
+            testInputDevice(
+                HARDWARE_KEYBOARD_ID,
+                "Test external keyboard",
+                InputDevice.SOURCE_KEYBOARD,
+                InputDevice.KEYBOARD_TYPE_ALPHABETIC,
+            ),
+        )
+    }
+
+    private fun removeHardwareKeyboard() {
+        val manager = app.activity.getSystemService(InputManager::class.java)
+        shadowOf(manager).removeInputDevice(HARDWARE_KEYBOARD_ID)
     }
 
     /** Sessions start with the control strip collapsed; reveal its handle if faded, then open it. */
@@ -185,12 +221,13 @@ class SessionRedesignTest {
             app.onNodeWithTag("input-panel").performClick()
             waitFor("keyboard-panel")
             waitFor("system-keyboard-panel")
-            waitFor("keyboard-collapse-badge")
+            // The one-row accessory bar has its own hide button; no strip badge is drawn.
+            app.onAllNodes(hasTestTag("keyboard-collapse-badge")).assertCountEquals(0)
 
-            // A second press while open cycles to the Mac keyboard and hides the system badge.
+            // A second press while open cycles to the Mac keyboard and hides the system bar.
             app.onNodeWithTag("input-panel").performClick()
             waitFor("mac-keyboard-deck")
-            waitUntilGone("keyboard-collapse-badge")
+            waitUntilGone("system-keyboard-panel")
             app.onNodeWithTag("input-panel")
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Mac 键盘"))
             app.runOnIdle {
@@ -224,20 +261,106 @@ class SessionRedesignTest {
         }
     }
 
-    @Test fun systemKeyboardCollapseBadgeClosesThePanel() {
+    @Test fun systemKeyboardHideButtonClosesThePanel() {
         withSession(ScriptedMac()) { _, _ ->
             waitForEnabled("input-panel")
             app.onNodeWithTag("input-panel").performClick()
             waitFor("keyboard-panel")
-            waitFor("keyboard-collapse-badge")
-            app.onNodeWithTag("keyboard-collapse-badge").performClick()
+            waitFor("system-keyboard-panel")
+            app.onAllNodes(hasTestTag("keyboard-collapse-badge")).assertCountEquals(0)
+            app.onNodeWithTag("hide-keyboard").performClick()
             waitUntilGone("keyboard-panel")
-            waitUntilGone("keyboard-collapse-badge")
+            waitUntilGone("system-keyboard-panel")
 
             // Closing only collapses the panel; the next press reopens the stored system mode.
             app.onNodeWithTag("input-panel").performClick()
             waitFor("keyboard-panel")
-            waitFor("keyboard-collapse-badge")
+            waitFor("system-keyboard-panel")
+        }
+    }
+
+    @Test fun hardwareKeyboardButtonOnlyTogglesLocalIme() {
+        app.activity.getSharedPreferences("session_preferences", 0).edit()
+            .putString("keyboard.tab", KeyboardTab.MAC.name).commit()
+        addHardwareKeyboard()
+        try {
+            withSession(ScriptedMac()) { _, _ ->
+                waitForEnabled("input-panel")
+                app.onNodeWithTag("input-panel").assert(
+                    SemanticsMatcher.expectValue(
+                        SemanticsProperties.StateDescription,
+                        "本地输入法 · 外接键盘已连接",
+                    ),
+                )
+                app.onNodeWithTag("input-panel").performClick()
+                // Physical keyboard present: the stored Mac touch panel never opens and no
+                // other touch keyboard surface is offered.
+                waitUntilGone("mac-keyboard-deck")
+                app.onAllNodes(hasTestTag("keyboard-panel")).assertCountEquals(0)
+                app.onAllNodes(hasTestTag("system-keyboard-panel")).assertCountEquals(0)
+
+                // A second press closes the local IME instead of cycling touch modes.
+                app.onNodeWithTag("input-panel").performClick()
+                app.onAllNodes(hasTestTag("keyboard-panel")).assertCountEquals(0)
+                app.runOnIdle {
+                    assertEquals(KeyboardTab.MAC, SessionPreferences.load(app.activity).keyboardTab)
+                }
+            }
+        } finally {
+            removeHardwareKeyboard()
+        }
+    }
+
+    @Test fun hardwareKeyboardImeDoesNotResizeOrMoveControls() {
+        addHardwareKeyboard()
+        try {
+            withSession(ScriptedMac()) { _, _ ->
+                waitForEnabled("input-panel")
+                val content = app.activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+                fun dispatch(insets: WindowInsetsCompat) {
+                    ViewCompat.dispatchApplyWindowInsets(content, insets)
+                    app.waitForIdle()
+                }
+                dispatch(
+                    WindowInsetsCompat.Builder()
+                        .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 0, 0, 24))
+                        .setInsets(WindowInsetsCompat.Type.systemGestures(), Insets.of(0, 0, 0, 24))
+                        .build(),
+                )
+                val beforeDisplay = app.onNodeWithTag("remote-display").fetchSemanticsNode().boundsInRoot
+                val beforeStrip = app.onNodeWithTag("control-strip").fetchSemanticsNode().boundsInRoot
+                val beforeControls = app.onNodeWithTag("collapse-controls").fetchSemanticsNode().boundsInRoot
+
+                app.onNodeWithTag("input-panel").performClick()
+                app.waitForIdle()
+                // Hardware keyboards often leave a compact IME window. Let the IME overlay; while
+                // it is visible the picture and both control-strip rows must stay anchored.
+                dispatch(
+                    WindowInsetsCompat.Builder()
+                        .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 0, 0, 30))
+                        .setInsets(WindowInsetsCompat.Type.systemGestures(), Insets.of(0, 0, 0, 30))
+                        .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 120))
+                        .setVisible(WindowInsetsCompat.Type.ime(), true)
+                        .build(),
+                )
+                val withImeDisplay = app.onNodeWithTag("remote-display").fetchSemanticsNode().boundsInRoot
+                val withImeStrip = app.onNodeWithTag("control-strip").fetchSemanticsNode().boundsInRoot
+                val withImeControls = app.onNodeWithTag("collapse-controls").fetchSemanticsNode().boundsInRoot
+                assertEquals(
+                    "before display=$beforeDisplay; ime display=$withImeDisplay",
+                    beforeDisplay, withImeDisplay,
+                )
+                assertEquals(
+                    "before strip=$beforeStrip; ime strip=$withImeStrip",
+                    beforeStrip, withImeStrip,
+                )
+                assertEquals(
+                    "before controls=$beforeControls; ime controls=$withImeControls",
+                    beforeControls, withImeControls,
+                )
+            }
+        } finally {
+            removeHardwareKeyboard()
         }
     }
 
@@ -302,6 +425,8 @@ class SessionRedesignTest {
             attempt.transferQueue.start(item.id)
             attempt.transferQueue.progress(item.id, 0.42)
             waitForUnmerged("more-transfer-dot")
+            waitFor("transfer-indicator")
+            app.onNodeWithTag("transfer-indicator").assertIsDisplayed()
 
             app.onNodeWithTag("more-menu").performClick()
             waitFor("open-files")
@@ -336,17 +461,18 @@ class SessionRedesignTest {
     @Test fun desktopTouchAutomaticallyUsesNativeTouchWhenTheServerSupportsIt() {
         withSession(ScriptedMac(touch = true)) { _, _ ->
             waitForEnabled("toggle-input-mode")
-            waitForUnmerged("native-touch-dot")
+            waitForUnmerged("native-touch-ripple")
+            app.onAllNodes(hasTestTag("native-touch-dot"), useUnmergedTree = true).assertCountEquals(0)
             app.onNodeWithTag("toggle-input-mode")
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "桌面触控 · 原生多点触控"))
 
             app.onNodeWithTag("toggle-input-mode").performClick()
-            waitUntilGoneUnmerged("native-touch-dot")
+            waitUntilGoneUnmerged("native-touch-ripple")
             app.onNodeWithTag("toggle-input-mode")
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "触控板"))
 
             app.onNodeWithTag("toggle-input-mode").performClick()
-            waitForUnmerged("native-touch-dot")
+            waitForUnmerged("native-touch-ripple")
             app.onNodeWithTag("toggle-input-mode")
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "桌面触控 · 原生多点触控"))
 
@@ -359,7 +485,7 @@ class SessionRedesignTest {
 
             // Switching to Trackpad mode restores local pinch-to-zoom and Fit state.
             app.onNodeWithTag("toggle-input-mode").performClick()
-            waitUntilGoneUnmerged("native-touch-dot")
+            waitUntilGoneUnmerged("native-touch-ripple")
             app.onNodeWithTag("scale-to-fit").assertIsDisplayed().assertIsNotEnabled()
             app.onNodeWithTag("remote-display").performTouchInput {
                 pinch(
@@ -384,6 +510,7 @@ class SessionRedesignTest {
             waitForEnabled("toggle-input-mode")
             app.onNodeWithTag("toggle-input-mode")
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "桌面触控 · 模拟触控"))
+            app.onAllNodes(hasTestTag("native-touch-ripple"), useUnmergedTree = true).assertCountEquals(0)
             app.onAllNodes(hasTestTag("native-touch-dot"), useUnmergedTree = true).assertCountEquals(0)
         }
     }
@@ -447,6 +574,145 @@ class SessionRedesignTest {
         }
     }
 
+    @Test fun detailsFloatAsADraggableCardThatSurvivesHiddenChrome() {
+        withSession(ScriptedMac()) { _, _ ->
+            waitForEnabled("more-menu")
+            // Enter full screen first so the top-right floating card cannot cover the toolbar.
+            app.onNodeWithTag("enter-full-screen").performClick()
+            waitFor("exit-full-screen")
+            app.onNodeWithTag("more-menu").performClick()
+            waitFor("session-details")
+            app.onNodeWithTag("session-details").performClick()
+            waitFor("float-details")
+            app.onNodeWithTag("float-details").performClick()
+            waitFor("floating-details")
+            waitUntilGone("float-details")
+            app.onNodeWithTag("floating-details").assertIsDisplayed()
+
+            // The card stays visible after the session toolbar and control strip disappear.
+            app.onNodeWithTag("collapse-controls").performClick()
+            waitUntilGone("control-strip")
+            app.onNodeWithTag("floating-details").assertIsDisplayed()
+
+            // Dragging moves the card and persists the normalised position.
+            val before = app.onNodeWithTag("floating-details").fetchSemanticsNode().boundsInRoot
+            app.onNodeWithTag("floating-details-drag").performTouchInput {
+                val start = center
+                swipe(start, start + Offset(-160f, 120f), durationMillis = 200)
+            }
+            app.waitForIdle()
+            val after = app.onNodeWithTag("floating-details").fetchSemanticsNode().boundsInRoot
+            assertTrue("expected card to move left: $before -> $after", after.left < before.left - 20f)
+            app.runOnIdle {
+                assertTrue(
+                    SessionPreferences.load(app.activity).detailsPosition !=
+                        net.zzjin.luiginette.FloatingKeyboardPosition(1f, 0f),
+                )
+            }
+
+            // The minus button dismisses the floating card.
+            app.onNodeWithTag("floating-details-close").performClick()
+            waitUntilGone("floating-details")
+        }
+    }
+
+    @Test fun explicitClipboardShowsDotOnLocalCopyUntilPaste() {
+        withSession(ScriptedMac()) { _, attempt ->
+            waitFor("paste-text")
+            waitForEnabled("paste-text")
+            app.runOnIdle {
+                attempt.checkExplicitClipboard()
+                val manager = app.activity.getSystemService(ClipboardManager::class.java)
+                manager.setPrimaryClip(ClipData.newPlainText("dev", "from the phone"))
+                attempt.checkExplicitClipboard()
+            }
+            waitForUnmerged("paste-clipboard-dot")
+            app.onNodeWithTag("paste-text").performScrollTo().performClick()
+            waitUntilGoneUnmerged("paste-clipboard-dot")
+        }
+    }
+
+    @Test fun pasteSendsOneClipboardThenCommandVAndKeepsTheClipboard() {
+        val received = CompletableFuture<List<ByteArray>>()
+        withSession(ScriptedMac(), server = { mac, _ ->
+            val clipboard = mac.nextMessage(0x1f)
+            val keys = List(4) { mac.readInput() }
+            received.complete(listOf(clipboard) + keys)
+        }) { _, attempt ->
+            waitFor("paste-text")
+            waitForEnabled("paste-text")
+            app.runOnIdle {
+                attempt.checkExplicitClipboard()
+                val manager = app.activity.getSystemService(ClipboardManager::class.java)
+                manager.setPrimaryClip(ClipData.newPlainText("dev", "from the phone"))
+                attempt.checkExplicitClipboard()
+            }
+            waitForUnmerged("paste-clipboard-dot")
+            app.onNodeWithTag("paste-text").performScrollTo().performClick()
+            app.waitUntil(10_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                received.isDone
+            }
+            waitUntilGoneUnmerged("paste-clipboard-dot")
+            val events = received.get(1, TimeUnit.SECONDS)
+            assertEquals(0x1f, events[0][0].toInt())
+            val fields = events.drop(1).map { event ->
+                val buffer = java.nio.ByteBuffer.wrap(event)
+                Triple(buffer.get(1).toInt(), buffer.getInt(2), buffer.getShort(14).toInt())
+            }
+            assertEquals(
+                listOf(
+                    Triple(1, 0xffeb, 0x37),
+                    Triple(1, 0x76, 0x09),
+                    Triple(0, 0x76, 0x09),
+                    Triple(0, 0xffeb, 0x37),
+                ),
+                fields,
+            )
+            app.runOnIdle {
+                val manager = app.activity.getSystemService(ClipboardManager::class.java)
+                assertEquals("from the phone", manager.primaryClip?.getItemAt(0)?.text?.toString())
+            }
+        }
+    }
+
+    @Test fun pasteWithEmptyClipboardShowsTheNoTextToast() {
+        withSession(ScriptedMac()) { _, _ ->
+            waitFor("paste-text")
+            waitForEnabled("paste-text")
+            app.runOnIdle {
+                app.activity.getSystemService(ClipboardManager::class.java).clearPrimaryClip()
+            }
+            app.onNodeWithTag("paste-text").performScrollTo().performClick()
+            app.waitForIdle()
+            app.runOnIdle {
+                assertEquals(
+                    app.activity.getString(R.string.desk_no_text),
+                    ShadowToast.getTextOfLatestToast(),
+                )
+            }
+        }
+    }
+
+    @Test fun automaticClipboardDoesNotShowPasteDot() {
+        withSession(ScriptedMac(), computer = Computer(clipboardMode = ClipboardMode.AUTOMATIC)) { _, attempt ->
+            waitFor("paste-text")
+            waitForEnabled("paste-text")
+            app.runOnIdle {
+                attempt.checkExplicitClipboard()
+                val manager = app.activity.getSystemService(ClipboardManager::class.java)
+                manager.setPrimaryClip(ClipData.newPlainText("dev", "from the phone"))
+                attempt.checkExplicitClipboard()
+            }
+            app.waitForIdle()
+            assertEquals(
+                0,
+                app.onAllNodes(hasTestTag("paste-clipboard-dot"), useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+        }
+    }
+
     @Test fun moreMenuOpensTypePasswordDialogAndSubmits() {
         withSession(ScriptedMac()) { _, _ ->
             waitForEnabled("more-menu")
@@ -480,6 +746,110 @@ class SessionRedesignTest {
         override fun detachVideoSurface(surface: Surface) = Unit
         override fun typePassword(secret: String, sendReturn: Boolean) {
             typed = secret to sendReturn
+        }
+    }
+
+    @Test fun hardwareMouseTakesPrecedenceOverExternalTouchpadInControlStrip() {
+        val manager = app.activity.getSystemService(InputManager::class.java)
+        fun addPointerDevice(id: Int, name: String, sources: Int) {
+            shadowOf(manager).addInputDevice(testInputDevice(id, name, sources))
+        }
+        fun removePointerDevice(id: Int) {
+            if (manager.getInputDevice(id) != null) shadowOf(manager).removeInputDevice(id)
+        }
+
+        // 1. Touchpad only: control strip reports external touchpad across both touch modes.
+        addPointerDevice(
+            HARDWARE_TOUCHPAD_ID,
+            "Test external touchpad",
+            InputDevice.SOURCE_MOUSE or InputDevice.SOURCE_TOUCHPAD,
+        )
+        try {
+            withSession(ScriptedMac(touch = true)) { _, _ ->
+                waitForEnabled("toggle-input-mode")
+                waitForUnmerged("native-touch-ripple")
+                app.onAllNodes(hasTestTag("native-touch-dot"), useUnmergedTree = true).assertCountEquals(0)
+                app.onNodeWithTag("toggle-input-mode").assert(
+                    SemanticsMatcher.expectValue(
+                        SemanticsProperties.StateDescription,
+                        "桌面触控 · 原生多点触控 · 外接触控板已连接",
+                    ),
+                )
+
+                app.onNodeWithTag("toggle-input-mode").performClick()
+                waitUntilGoneUnmerged("native-touch-ripple")
+                app.onNodeWithTag("toggle-input-mode").assert(
+                    SemanticsMatcher.expectValue(
+                        SemanticsProperties.StateDescription,
+                        "触控板 · 外接触控板已连接",
+                    ),
+                )
+            }
+
+            // 2. Both external touchpad and external mouse attached: dormant mouse stays touchpad
+            // until the mouse delivers a real pointer event, then mouse takes precedence.
+            addPointerDevice(HARDWARE_MOUSE_ID, "Test external mouse", InputDevice.SOURCE_MOUSE)
+            withSession(ScriptedMac(touch = true)) { _, _ ->
+                waitForEnabled("toggle-input-mode")
+                waitForUnmerged("native-touch-ripple")
+                app.onAllNodes(hasTestTag("native-touch-dot"), useUnmergedTree = true).assertCountEquals(0)
+                app.onNodeWithTag("toggle-input-mode").assert(
+                    SemanticsMatcher.expectValue(
+                        SemanticsProperties.StateDescription,
+                        "桌面触控 · 原生多点触控 · 外接触控板已连接",
+                    ),
+                )
+
+                fun findInputView(view: View): net.zzjin.luiginette.desktop.InputView? {
+                    if (view is net.zzjin.luiginette.desktop.InputView) return view
+                    if (view is ViewGroup) {
+                        for (i in 0 until view.childCount) {
+                            findInputView(view.getChildAt(i))?.let { return it }
+                        }
+                    }
+                    return null
+                }
+
+                app.runOnUiThread {
+                    val inputView = findInputView(app.activity.window.decorView)!!
+                    val props = arrayOf(MotionEvent.PointerProperties().apply {
+                        id = 0
+                        toolType = MotionEvent.TOOL_TYPE_MOUSE
+                    })
+                    val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                        x = 100f
+                        y = 100f
+                    })
+                    val hover = MotionEvent.obtain(
+                        100L, 100L, MotionEvent.ACTION_HOVER_MOVE, 1, props, coords,
+                        0, 0, 1f, 1f, HARDWARE_MOUSE_ID, 0, InputDevice.SOURCE_MOUSE, 0,
+                    )!!
+                    try {
+                        inputView.dispatchGenericMotionEvent(hover)
+                    } finally {
+                        hover.recycle()
+                    }
+                }
+                app.waitForIdle()
+                app.onNodeWithTag("toggle-input-mode").assert(
+                    SemanticsMatcher.expectValue(
+                        SemanticsProperties.StateDescription,
+                        "桌面触控 · 原生多点触控 · 外接鼠标已连接",
+                    ),
+                )
+
+                app.onNodeWithTag("toggle-input-mode").performClick()
+                waitUntilGoneUnmerged("native-touch-ripple")
+                app.onNodeWithTag("toggle-input-mode").assert(
+                    SemanticsMatcher.expectValue(
+                        SemanticsProperties.StateDescription,
+                        "触控板 · 外接鼠标已连接",
+                    ),
+                )
+            }
+        } finally {
+            removePointerDevice(HARDWARE_MOUSE_ID)
+            removePointerDevice(HARDWARE_TOUCHPAD_ID)
         }
     }
 

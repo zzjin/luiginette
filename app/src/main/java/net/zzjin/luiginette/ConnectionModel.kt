@@ -4,9 +4,10 @@
 package net.zzjin.luiginette
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import net.zzjin.luiginette.clipboard.ClipboardContent
-import android.content.ClipboardManager
 import android.widget.Toast
 import android.net.Uri
 import android.view.Surface
@@ -23,11 +24,16 @@ import net.zzjin.luiginette.desktop.DesktopActions
 import net.zzjin.luiginette.desktop.DesktopImage
 import net.zzjin.luiginette.display.DesktopFrame
 import net.zzjin.luiginette.library.Computer
+import net.zzjin.luiginette.library.ClipboardMode
 import net.zzjin.luiginette.library.ConnectionMode
 import net.zzjin.luiginette.library.DisplayKind
 import net.zzjin.luiginette.library.QualityMode
 import net.zzjin.luiginette.library.SecretProtection
 import net.zzjin.luiginette.library.SecretStore
+import net.zzjin.luiginette.interaction.HidKeyCodes
+import net.zzjin.luiginette.interaction.KeyEvent
+import net.zzjin.luiginette.interaction.KeyModifiers
+import net.zzjin.luiginette.interaction.Keys
 import net.zzjin.luiginette.library.markConnected
 import net.zzjin.luiginette.library.markProvenSrp
 import net.zzjin.luiginette.library.saveThumbnail
@@ -132,6 +138,30 @@ private inline fun ignoreError(action: () -> Unit) {
 /** What was last shown on screen, so leaving the session knows which renderer holds the last frame. */
 private enum class ShownMode { NONE, STANDARD, HIGH_PERFORMANCE }
 
+/**
+ * A reconnect can reach the Mac while its previous connection has not finished releasing the
+ * High Performance stream yet. Retry on the new connection before settling for Standard.
+ */
+private val HIGH_PERFORMANCE_BUSY_RETRY_DELAYS_MS = longArrayOf(1_000, 2_000, 4_000)
+
+/** Local clipboard identity without reading its text; Android has no change counter. */
+private data class ClipboardStamp(
+    val timestamp: Long,
+    val label: String?,
+    val mimeTypes: List<String>,
+    val items: Int,
+)
+
+private fun clipboardStamp(clip: ClipData?): ClipboardStamp? {
+    val description = clip?.description ?: return null
+    return ClipboardStamp(
+        timestamp = description.timestamp,
+        label = description.label?.toString(),
+        mimeTypes = (0 until description.mimeTypeCount).map { description.getMimeType(it) },
+        items = clip.itemCount,
+    )
+}
+
 /** Retained across configuration changes. No session data goes through SavedStateHandle. */
 internal class ConnectionModel(private val app: Application) : AndroidViewModel(app) {
     private val timing = Timing()
@@ -225,6 +255,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             // A DNS-SD grant must be re-resolved via the library, never retried against a stale IP.
             if (transient && computer.network == null && (wasLive || retries > 0) && retries < 4) {
                 attempt.reconnecting = true
+                val nextStandardOnly = standardOnly || attempt.hpFailedDueToLoss
                 retry = viewModelScope.launch {
                     foreground.first { it }
                     val baseMs = 1000L shl retries
@@ -233,10 +264,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                     foreground.first { it }
                     if (active === attempt) {
                         attempt.image.clear()
-                        start(
-                            computer, retries + 1,
-                            standardOnly || attempt.hpFailedDueToLoss,
-                        )
+                        start(computer, retries + 1, nextStandardOnly)
                     }
                 }
             } else {
@@ -322,6 +350,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         current.session.setVisible(value)
         current.onVisibilityChanged(value)
         if (value && current.effectiveClipboard()) current.session.fetchClipboard()
+        if (value) current.checkExplicitClipboard()
     }
 
     fun focus(value: Boolean) {
@@ -329,7 +358,10 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         if (!value) {
             active?.releaseInput()
         } else {
-            active?.takeIf { it.effectiveClipboard() }?.session?.fetchClipboard()
+            active?.let { current ->
+                if (current.effectiveClipboard()) current.session.fetchClipboard()
+                current.checkExplicitClipboard()
+            }
         }
     }
 
@@ -400,20 +432,33 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             watchesPasteboard = effectiveClipboard(),
             socketBinder = computer.network?.let { net -> { sock -> net.bindSocket(sock) } },
         )
-        override var preferences: SessionPreferences = SessionPreferences.load(app)
+        override var preferences by mutableStateOf(SessionPreferences.load(app))
             private set
 
-        /** Effective clipboard sharing: the computer's single 共享剪贴板 switch. */
-        fun effectiveClipboard(): Boolean = computer.clipboardEnabled
+        /** Effective clipboard sharing: the computer's own clipboard mode. */
+        fun effectiveClipboard(): Boolean = computer.clipboardMode != ClipboardMode.OFF
 
         /** Sound is played only when the saved choice allows it (High Performance only). */
         var mutedState by mutableStateOf(preferences.audioMutedByDefault)
 
+        private var clipboardUnsentState by mutableStateOf(false)
+        override val clipboardUnsent: Boolean get() = clipboardUnsentState
+        private var pasteMessageState by mutableStateOf<Int?>(null)
+        override val pasteMessage: Int? get() = pasteMessageState
+        override fun clearPasteMessage() { pasteMessageState = null }
+        private var clipboardBaselinePending = true
+        private var acknowledgedClipboard: ClipboardStamp? = null
         private var lastAutoSentClipboard: ClipboardContent? = null
+        /** What this client last sent to the Mac; echoed back unchanged, it is not remote news. */
+        private var lastSentClipboard: ClipboardContent? = null
+        /** The last contents the Mac delivered, unchanged announcements are not written again. */
+        private var lastRemoteClipboard: ClipboardContent? = null
         private var clipboardFetchedThisSession = false
         private val pane = MutableStateFlow<HighPerformanceSession.Pane?>(null)
         private var startupJob: Job? = null
         private var stateWatch: Job? = null
+        private var hpRetry: Job? = null
+        private var hpRetries = 0
         private var pendingHpFailure: Failure? = null
         @Volatile private var shownMode = ShownMode.NONE
         @Volatile private var shownWidth = 0
@@ -497,6 +542,45 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             image.clear()
         }
 
+        private fun readPrimaryClip(): ClipData? = try {
+            app.getSystemService(ClipboardManager::class.java)?.primaryClip
+        } catch (_: SecurityException) {
+            null
+        }
+
+        private fun acknowledgeClipboard(clip: ClipData?) {
+            acknowledgedClipboard = clipboardStamp(clip)
+            clipboardBaselinePending = false
+            clipboardUnsentState = false
+        }
+
+        /** Explicit mode flags a local copy for the paste dot instead of sending it. */
+        fun checkExplicitClipboard() {
+            if (computer.clipboardMode != ClipboardMode.EXPLICIT) return
+            val state = session.state.value
+            if (state.stage != Stage.LIVE || !state.inputReady ||
+                !foreground.value || !focused
+            ) return
+            val clip = readPrimaryClip()
+            val stamp = clipboardStamp(clip)
+            if (clipboardBaselinePending) {
+                // What was on the clipboard when the session opened is not news.
+                acknowledgedClipboard = stamp
+                clipboardBaselinePending = false
+                return
+            }
+            if (clip != null && AndroidClipboard.isOwnWrite(clip)) {
+                // What this client wrote from the Mac is not a local change.
+                acknowledgedClipboard = stamp
+                clipboardUnsentState = false
+                return
+            }
+            if (stamp != acknowledgedClipboard) {
+                acknowledgedClipboard = stamp
+                clipboardUnsentState = stamp != null
+            }
+        }
+
         init {
             viewModelScope.launch {
                 while (true) {
@@ -504,20 +588,23 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                     if (active !== this@Attempt) break
                     if (!effectiveClipboard()) continue
                     if (session.state.value.stage != Stage.LIVE || !foreground.value || !focused) continue
-                    val text = try {
-                        val manager = app.getSystemService(ClipboardManager::class.java)
-                        val clip = manager?.primaryClip
-                        if (clip != null && AndroidClipboard.isOwnWrite(clip)) {
-                            null
-                        } else {
-                            AndroidClipboard.read(clip, allowSensitive = false)
+                    when (computer.clipboardMode) {
+                        ClipboardMode.EXPLICIT -> checkExplicitClipboard()
+                        ClipboardMode.AUTOMATIC -> {
+                            val clip = readPrimaryClip()
+                            val text = if (clip != null && AndroidClipboard.isOwnWrite(clip)) {
+                                null
+                            } else {
+                                AndroidClipboard.read(clip, allowSensitive = false)
+                            }
+                            if (text != null && text != lastAutoSentClipboard &&
+                                net.zzjin.luiginette.clipboard.MacClipboard.canSend(text)
+                            ) {
+                                lastAutoSentClipboard = text
+                                session.sendClipboard(text)
+                            }
                         }
-                    } catch (_: SecurityException) {
-                        null
-                    }
-                    if (text != null && text != lastAutoSentClipboard && net.zzjin.luiginette.clipboard.MacClipboard.canSend(text)) {
-                        lastAutoSentClipboard = text
-                        session.sendClipboard(text)
+                        ClipboardMode.OFF -> Unit
                     }
                 }
             }
@@ -576,6 +663,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                                 null
                             }
                             if (effectiveClipboard() && foreground.value && focused) session.fetchClipboard()
+                            checkExplicitClipboard()
                         }
                     }
                     if (!recorded && state.stage == Stage.LIVE && active === this@Attempt) {
@@ -592,13 +680,36 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override val options: kotlinx.coroutines.flow.StateFlow<net.zzjin.luiginette.session.SessionState>
             get() = session.state
         override fun quality(adaptive: Boolean) = session.quality(adaptive)
-        private val hp = HighPerformanceSession(app, viewModelScope, computer, session) {
+        private val hp: HighPerformanceSession = HighPerformanceSession(app, viewModelScope, computer, session) {
             if (active !== this@Attempt || reconnecting) return@HighPerformanceSession
             // Initial negotiation happens on the connecting screen. Automatic mode reveals the
             // already-buffered Standard stream in place; explicit High Performance reports a failure.
             if (session.state.value.stage != Stage.LIVE) {
                 if (explicitHighPerformance) {
                     failConnection(pendingHpFailure ?: Failure.HIGH_PERFORMANCE_UNAVAILABLE)
+                } else if (pendingHpFailure == Failure.HIGH_PERFORMANCE_BUSY &&
+                    hpRetries < HIGH_PERFORMANCE_BUSY_RETRY_DELAYS_MS.size
+                ) {
+                    // The Mac may still be releasing the stream of the connection this attempt
+                    // just replaced, so retry here before falling back for the rest of the session.
+                    val delayMs = HIGH_PERFORMANCE_BUSY_RETRY_DELAYS_MS[hpRetries++]
+                    hpRetry?.cancel()
+                    hpRetry = viewModelScope.launch {
+                        delay(delayMs)
+                        if (active !== this@Attempt || reconnecting) return@launch
+                        if (session.state.value.stage == Stage.LIVE) return@launch
+                        val size = pane.value
+                        if (size == null) {
+                            session.showStandard()
+                            return@launch
+                        }
+                        pendingHpFailure = null
+                        val started = hp.start(
+                            size.width, size.height, size.deviceScale,
+                            matchRemoteDisplays = computer.displayKind == DisplayKind.REMOTE_DISPLAYS,
+                        )
+                        if (!started) session.showStandard()
+                    }
                 } else {
                     session.showStandard()
                 }
@@ -612,13 +723,14 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             val previous = running
             transfer.stop()
             captureThumbnail()
+            val standardOnlyReconnect = hp.failedDueToLoss
             session.disconnect()
             retry = viewModelScope.launch {
                 if (withTimeoutOrNull(timing.closeMs) { previous?.join() } == null) previous?.cancel()
                 foreground.first { it }
                 if (active === this@Attempt) {
                     image.clear()
-                    start(computer, 0, standardOnly = true)
+                    start(computer, 0, standardOnly = standardOnlyReconnect)
                 }
             }
         }.also { it.displayZoom = preferences.displayZoom }
@@ -709,6 +821,8 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             startupJob = null
             stateWatch?.cancel()
             stateWatch = null
+            hpRetry?.cancel()
+            hpRetry = null
             hp.close()
             audioOutput?.close()
             audioOutput = null
@@ -762,6 +876,12 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                 KeyboardTab.SHORTCUTS -> preferences.copy(shortcutsPosition = clamped)
                 KeyboardTab.SYSTEM -> return
             }
+            if (updated == preferences) return
+            preferences = updated
+            updated.save(app)
+        }
+        override fun setFloatingDetailsPosition(position: FloatingKeyboardPosition) {
+            val updated = preferences.copy(detailsPosition = position.clamped())
             if (updated == preferences) return
             preferences = updated
             updated.save(app)
@@ -1447,7 +1567,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             )
             try {
                 if (!staging.exists() && !staging.mkdirs()) throw IOException("Cannot create staging folder")
-                val saved = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     val client = sftp()
                     val total = try {
                         client.stat(work.remotePath).size
@@ -1466,13 +1586,9 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                         }
                     }
                     coroutineContext.ensureActive()
-                    val destination = uniqueDownloadFile(file.name)
-                    // Staging and downloads are both in the app cache. Never expose a partial copy.
-                    java.nio.file.Files.move(file.toPath(), destination.toPath())
-                    destination
+                    DownloadStore.save(app, file)
                 }
-                active?.refreshDownloads()
-                transferQueue.complete(id, saved)
+                transferQueue.complete(id)
                 Toast.makeText(app, R.string.download_success, Toast.LENGTH_SHORT).show()
             } catch (cancelled: CancellationException) {
                 transferQueue.cancel(id)
@@ -1547,12 +1663,19 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
 
         override fun clipboardContent(content: ClipboardContent?) {
             if (!effectiveClipboard() || content == null) return
-            lastAutoSentClipboard = content
+            val repeat = content == lastRemoteClipboard
+            lastRemoteClipboard = content
+            // A repeated or echoed announcement must not replace newer local contents.
+            if (repeat || content == lastSentClipboard) return
             viewModelScope.launch {
                 if (active !== this@Attempt || !foreground.value || !focused || failure != null) return@launch
                 try {
                     val manager = app.getSystemService(ClipboardManager::class.java) ?: return@launch
-                    manager.setPrimaryClip(AndroidClipboard.write(content))
+                    val clip = AndroidClipboard.write(content)
+                    manager.setPrimaryClip(clip)
+                    acknowledgeClipboard(clip)
+                    lastAutoSentClipboard = content
+                    lastSentClipboard = null
                 } catch (_: SecurityException) {
                     // Clipboard access can be denied while the app is not in the foreground.
                 }
@@ -1578,7 +1701,6 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
         override var remoteDragFiles by mutableStateOf<List<String>?>(null)
         override var remoteDragPreview by mutableStateOf<ByteArray?>(null)
         override var dragPendingNames by mutableStateOf<List<String>?>(null)
-        override var completedDownloads by mutableStateOf<List<java.io.File>>(emptyList())
         override var downloadProgress by mutableStateOf<Double?>(null)
         override val transferQueue get() = fileQueue
         private val transferJobs get() = fileJobs
@@ -1653,16 +1775,8 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                                         transferQueue.progress(id, fraction)
                                     }
                                 }
-                                val saved = withContext(Dispatchers.IO) {
-                                    val destination = uniqueDownloadFile(top.name)
-                                    if (!top.renameTo(destination)) {
-                                        top.copyRecursively(destination, overwrite = true)
-                                        top.deleteRecursively()
-                                    }
-                                    completedDownloads = downloadsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
-                                    destination
-                                }
-                                transferQueue.complete(id, saved)
+                                DownloadStore.save(app, top)
+                                transferQueue.complete(id)
                                 Toast.makeText(app, R.string.download_success, Toast.LENGTH_SHORT).show()
                             } catch (cancelled: CancellationException) {
                                 transferQueue.cancel(id)
@@ -1677,10 +1791,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                                 nativeStaging.remove(staging)
                                 nativeDownloads.remove(id)
                                 transferJobs.remove(id)
-                                if (currentDownloadItemId == id) {
-                                    currentDownloadItemId = null
-                                    downloadJob = null
-                                }
+                                clearCurrentDownload(id)
                             }
                         }
                         transferJobs[id] = job
@@ -1689,13 +1800,16 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
                     }
                 } finally {
                     if (nativeDownloadRunner === coroutineContext[Job]) nativeDownloadRunner = null
-                    if (nativeDownloads.isEmpty()) {
-                        currentDownloadItemId = null
-                        downloadJob = null
-                        downloadProgress = null
-                    }
+                    if (nativeDownloads.isEmpty()) clearCurrentDownload()
                 }
             }
+        }
+
+        private fun clearCurrentDownload(id: String? = null) {
+            if (id != null && currentDownloadItemId != id) return
+            currentDownloadItemId = null
+            downloadJob = null
+            downloadProgress = null
         }
 
         /** Cancels the running and queued Mac downloads and removes their staging trees. */
@@ -1709,9 +1823,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             nativeDownloads.clear()
             currentDownloadItemId?.let { transferQueue.cancel(it) }
             downloadJob?.cancel()
-            downloadJob = null
-            currentDownloadItemId = null
-            downloadProgress = null
+            clearCurrentDownload()
             val staging = nativeStaging.toList()
             nativeStaging.clear()
             if (staging.isNotEmpty()) {
@@ -1732,11 +1844,7 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             } else if (nativePath == null) {
                 discardSftpWork(id)
             }
-            if (currentDownloadItemId == id) {
-                currentDownloadItemId = null
-                downloadJob = null
-                downloadProgress = null
-            }
+            clearCurrentDownload(id)
         }
 
         /** Stops queued and running SFTP work, removing each staged copy; native transfers are untouched. */
@@ -1758,37 +1866,6 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
 
         override fun clearCompletedTransfers() {
             transferQueue.clearCompleted()
-        }
-
-        override fun deleteDownload(file: java.io.File) {
-            viewModelScope.launch(Dispatchers.IO) {
-                val root = downloadsDir.canonicalFile
-                val target = file.canonicalFile
-                if (target.parentFile == root) {
-                    target.deleteRecursively()
-                    completedDownloads = downloadsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
-                }
-            }
-        }
-
-        private fun uniqueDownloadFile(name: String): java.io.File {
-            val safe = name.substringAfterLast('/').ifBlank { "download" }
-            var candidate = java.io.File(downloadsDir, safe)
-            var counter = 1
-            while (candidate.exists()) {
-                val dot = safe.lastIndexOf('.')
-                val stem = if (dot > 0) safe.substring(0, dot) else safe
-                val ext = if (dot > 0) safe.substring(dot) else ""
-                candidate = java.io.File(downloadsDir, "$stem ($counter)$ext")
-                counter += 1
-            }
-            return candidate
-        }
-
-        override fun refreshDownloads() {
-            viewModelScope.launch(Dispatchers.IO) {
-                completedDownloads = downloadsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
-            }
         }
 
         override fun beginDragMode(names: List<String>) {
@@ -1817,55 +1894,69 @@ internal class ConnectionModel(private val app: Application) : AndroidViewModel(
             }
         }
 
-        val downloadsDir: java.io.File = java.io.File(app.cacheDir, "mac-downloads").apply { mkdirs() }
-
         override fun sendClipboard(text: String) = sendClipboard(ClipboardContent(text))
         override fun sendClipboard(text: ClipboardContent) {
             if (!effectiveClipboard()) return
             lastAutoSentClipboard = text
+            lastSentClipboard = text
             session.sendClipboard(text)
         }
         override fun fetchClipboard() {
             if (effectiveClipboard()) session.fetchClipboard()
         }
+
+        /** A physical ⌘V, like Swift's Shortcut: the modifier carries its key code. */
+        private fun sendPasteChord() {
+            val command = Keys.Command
+            val hid = HidKeyCodes.V
+            val letter = 'v'.code
+            val modifiers = KeyModifiers.LeftCommand
+            session.keyEvent(KeyEvent(command, down = true, key = HidKeyCodes.LEFT_COMMAND))
+            session.keyEvent(
+                KeyEvent(
+                    letter, down = true, key = hid, characters = "v",
+                    charactersIgnoringModifiers = "v", modifiers = modifiers,
+                ),
+            )
+            session.keyEvent(
+                KeyEvent(
+                    letter, down = false, key = hid, characters = "v",
+                    charactersIgnoringModifiers = "v", modifiers = modifiers,
+                ),
+            )
+            session.keyEvent(KeyEvent(command, down = false, key = HidKeyCodes.LEFT_COMMAND))
+        }
+
         override fun pasteClipboard() {
             viewModelScope.launch {
                 if (active !== this@Attempt) return@launch
-                val content = try {
-                    val manager = app.getSystemService(ClipboardManager::class.java)
-                    AndroidClipboard.read(manager?.primaryClip, allowSensitive = true)
-                } catch (_: SecurityException) {
-                    null
-                }
+                val clip = readPrimaryClip()
+                val content = AndroidClipboard.read(clip, allowSensitive = true)
                 if (content == null || (content.text.isEmpty() && content.html.isNullOrEmpty())) {
-                    Toast.makeText(app, R.string.desk_no_text, Toast.LENGTH_SHORT).show()
+                    pasteMessageState = R.string.desk_no_text
                     return@launch
                 }
-                if (net.zzjin.luiginette.clipboard.MacClipboard.canSend(content)) {
+                if (effectiveClipboard() &&
+                    net.zzjin.luiginette.clipboard.MacClipboard.canSend(content)
+                ) {
+                    // Like Swift's sendPasted: acknowledge the dot and press ⌘V only after
+                    // the pasteboard message is on the wire. The clipboard itself stays.
+                    if (!session.sendClipboardAwait(content)) return@launch
                     lastAutoSentClipboard = content
-                    session.sendClipboard(content)
-                    delay(60)
-                    if (active !== this@Attempt) return@launch
-                    val command = net.zzjin.luiginette.interaction.Keys.Command
-                    val letter = 'v'.code
-                    val modifiers = net.zzjin.luiginette.interaction.KeyModifiers.LeftCommand
-                    val hid = net.zzjin.luiginette.interaction.HidKeyCodes.V
-                    session.keyEvent(net.zzjin.luiginette.interaction.KeyEvent(command, down = true))
-                    session.keyEvent(
-                        net.zzjin.luiginette.interaction.KeyEvent(
-                            letter, down = true, key = hid, characters = "v",
-                            charactersIgnoringModifiers = "v", modifiers = modifiers,
-                        ),
-                    )
-                    session.keyEvent(
-                        net.zzjin.luiginette.interaction.KeyEvent(
-                            letter, down = false, key = hid, characters = "v",
-                            charactersIgnoringModifiers = "v", modifiers = modifiers,
-                        ),
-                    )
-                    session.keyEvent(net.zzjin.luiginette.interaction.KeyEvent(command, down = false))
+                    lastSentClipboard = content
+                    acknowledgeClipboard(clip)
+                    sendPasteChord()
                 } else if (content.text.isNotEmpty() && content.text.length <= 4096) {
                     session.text(content.text)
+                    acknowledgeClipboard(clip)
+                } else {
+                    val error = when {
+                        effectiveClipboard() && !net.zzjin.luiginette.clipboard.MacClipboard.canSend(content) ->
+                            R.string.desk_clipboard_size
+                        content.text.length > 4096 -> R.string.desk_too_long
+                        else -> R.string.desk_no_text
+                    }
+                    pasteMessageState = error
                 }
             }
         }

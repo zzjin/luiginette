@@ -4,9 +4,11 @@
 package net.zzjin.luiginette.desktop
 
 import android.app.Activity
+import android.hardware.input.InputManager
 import android.net.Uri
 import android.text.InputType
 import android.view.InputDevice
+import androidx.compose.ui.graphics.Color
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
@@ -15,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
+import net.zzjin.luiginette.testInputDevice
 import net.zzjin.luiginette.interaction.Auxiliary
 import net.zzjin.luiginette.interaction.HidKeyCodes
 import net.zzjin.luiginette.interaction.Keyboard
@@ -55,10 +58,14 @@ class DesktopInputTest {
         val pointers = mutableListOf<Triple<Int, Int, Int>>()
         val scrolls = mutableListOf<List<Int>>()
         val gestures = mutableListOf<Gesture>()
+        val touchReports = mutableListOf<List<Finger>>()
         var touches = 0
         var releases = 0
 
-        override fun touch(fingers: List<Finger>) { touches++ }
+        override fun touch(fingers: List<Finger>) {
+            touches++
+            touchReports += fingers
+        }
         override fun quality(adaptive: Boolean) = Unit
         override fun attachVideoSurface(surface: Surface, width: Int, height: Int) = Unit
         override fun detachVideoSurface(surface: Surface) = Unit
@@ -77,6 +84,79 @@ class DesktopInputTest {
         override fun fetchClipboard() = Unit
         override fun disconnect() = Unit
         override fun releaseInput() { releases++ }
+    }
+
+    private fun newInputView(
+        actions: RecordingActions,
+        relative: Boolean,
+        native: Boolean,
+        layout: Layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 800, frameHeight = 800),
+    ): InputView {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val inputView = InputView(activity, input)
+        activity.setContentView(inputView, ViewGroup.LayoutParams(400, 400))
+        controller.windowFocusChanged(true)
+        shadowOf(activity.mainLooper).idle()
+        inputView.update(
+            layout = layout,
+            relative = relative,
+            enabled = true,
+            keyboard = false,
+            native = native,
+            main = DisplayArea(Point(0f, 0f), layout, 0, 0),
+            second = null,
+        )
+        shadowOf(activity.mainLooper).idle()
+        return inputView
+    }
+
+    private fun touchEvent(
+        action: Int,
+        actionIndex: Int = 0,
+        time: Long,
+        pointers: List<Triple<Int, Float, Float>>,
+        toolType: Int = MotionEvent.TOOL_TYPE_FINGER,
+        sources: Int = InputDevice.SOURCE_TOUCHSCREEN,
+    ): MotionEvent {
+        val props = pointers.map { (id, _, _) ->
+            MotionEvent.PointerProperties().apply {
+                this.id = id
+                this.toolType = toolType
+            }
+        }.toTypedArray()
+        val coords = pointers.map { (_, x, y) ->
+            MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+            }
+        }.toTypedArray()
+        return MotionEvent.obtain(
+            100, time, action or (actionIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            pointers.size, props, coords, 0, 0, 1f, 1f, 0, 0, sources, 0,
+        )!!
+    }
+
+    private fun twoFingerEvent(
+        action: Int,
+        actionIndex: Int,
+        time: Long,
+        firstX: Float,
+        firstY: Float,
+        secondX: Float,
+        secondY: Float,
+    ): MotionEvent = touchEvent(
+        action, actionIndex, time,
+        listOf(Triple(0, firstX, firstY), Triple(1, secondX, secondY)),
+    )
+
+    private fun InputView.dispatchAll(vararg events: MotionEvent) {
+        try {
+            for (event in events) assertTrue(dispatchTouchEvent(event))
+        } finally {
+            for (event in events) event.recycle()
+        }
     }
 
     @Test fun imePaneResizeInHighPerformancePreservesModifiersZoomAndInFlightInput() {
@@ -118,6 +198,31 @@ class DesktopInputTest {
         assertEquals(0, actions.releases)
         assertEquals(Latch.Once, input.modifiers[Auxiliary.Command])
         assertEquals(Zoom.Actual, input.zoom)
+    }
+
+    @Test fun repeatConfigureDuringATrackpadSwipeDoesNotCancelTheActiveGesture() {
+        val actions = RecordingActions()
+        val input = DesktopInput(actions, MutableStateFlow(null))
+        val thresholds = Thresholds(2f, 8f, 450L, 300L)
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 800, frameHeight = 800)
+        val area = DisplayArea(Point(0f, 0f), layout, left = 0, top = 0)
+        fun configure() = input.configure(layout, thresholds, relative = true, enabled = true, main = area, second = null)
+
+        configure()
+        val pointer = input.pointer!!
+        pointer.begin(Point(100f, 200f), 0)
+        pointer.move(Point(110f, 200f), 10)
+        input.publish()
+        val moved = actions.pointers.size
+        assertTrue(moved > 0)
+
+        // A recomposition (for example from one-second session statistics) reconfigured the same layout.
+        configure()
+        input.publish()
+        pointer.move(Point(130f, 200f), 20)
+        pointer.end(30)
+        input.publish()
+        assertTrue(actions.pointers.size > moved)
     }
 
     @Test fun renderSnapshotMatchesTheConfiguredAreaAndKeepsZoomOnResize() {
@@ -233,11 +338,226 @@ class DesktopInputTest {
         assertTrue(isStylusDevice(InputDevice.SOURCE_STYLUS))
         assertTrue(isStylusDevice(InputDevice.SOURCE_BLUETOOTH_STYLUS))
         assertFalse(isStylusDevice(InputDevice.SOURCE_MOUSE))
-        assertTrue(isHardwarePointerDevice(InputDevice.SOURCE_MOUSE, false))
-        assertTrue(isHardwarePointerDevice(InputDevice.SOURCE_TOUCHPAD, false))
-        assertTrue(isHardwarePointerDevice(InputDevice.SOURCE_MOUSE or InputDevice.SOURCE_TOUCHPAD, false))
-        assertFalse(isHardwarePointerDevice(InputDevice.SOURCE_MOUSE, true))
-        assertFalse(isHardwarePointerDevice(InputDevice.SOURCE_TOUCHSCREEN, false))
+        assertFalse(isDedicatedStylusDevice(InputDevice.SOURCE_TOUCHSCREEN or InputDevice.SOURCE_STYLUS, external = false))
+        assertTrue(isDedicatedStylusDevice(InputDevice.SOURCE_STYLUS, external = false))
+        assertTrue(isDedicatedStylusDevice(InputDevice.SOURCE_TOUCHSCREEN or InputDevice.SOURCE_STYLUS, external = true))
+        assertTrue(isDedicatedStylusDevice(InputDevice.SOURCE_BLUETOOTH_STYLUS, external = false))
+
+        // Android 14+ TouchpadInputMapper reports SOURCE_MOUSE | SOURCE_TOUCHPAD; only devices
+        // without SOURCE_TOUCHPAD count as true mice.
+        assertTrue(isHardwareMouseDevice(InputDevice.SOURCE_MOUSE, false))
+        assertTrue(isHardwareMouseDevice(InputDevice.SOURCE_MOUSE_RELATIVE, false))
+        assertFalse(isHardwareMouseDevice(InputDevice.SOURCE_TOUCHPAD, false))
+        assertFalse(isHardwareMouseDevice(InputDevice.SOURCE_MOUSE or InputDevice.SOURCE_TOUCHPAD, false))
+        assertFalse(isHardwareMouseDevice(InputDevice.SOURCE_MOUSE, true))
+        assertTrue(isHardwareTouchpadDevice(InputDevice.SOURCE_TOUCHPAD, false))
+        assertTrue(isHardwareTouchpadDevice(InputDevice.SOURCE_MOUSE or InputDevice.SOURCE_TOUCHPAD, false))
+        assertFalse(isHardwareTouchpadDevice(InputDevice.SOURCE_MOUSE, false))
+        assertFalse(isHardwareTouchpadDevice(InputDevice.SOURCE_TOUCHPAD, true))
+    }
+
+    @Test fun inputModeGlyphAndDeviceRefreshPrioritizeMouseOverTouchpad() {
+        assertEquals(Color(0xFF38BDF8), NativeTouchRipple)
+        assertEquals(Glyph.Touch, inputModeGlyph(relative = false, native = false, hardwarePointer = false, hardwareMouse = false))
+        assertEquals(Glyph.NativeTouch, inputModeGlyph(relative = false, native = true, hardwarePointer = false, hardwareMouse = false))
+        assertEquals(Glyph.Trackpad, inputModeGlyph(relative = true, native = false, hardwarePointer = false, hardwareMouse = false))
+        assertEquals(Glyph.ExternalTouch, inputModeGlyph(relative = false, native = false, hardwarePointer = true, hardwareMouse = false))
+        assertEquals(Glyph.ExternalTouch, inputModeGlyph(relative = false, native = false, hardwarePointer = true, hardwareMouse = true))
+        assertEquals(Glyph.ExternalNativeTouch, inputModeGlyph(relative = false, native = true, hardwarePointer = true, hardwareMouse = false))
+        assertEquals(Glyph.ExternalNativeTouch, inputModeGlyph(relative = false, native = true, hardwarePointer = true, hardwareMouse = true))
+        assertEquals(Glyph.ExternalTrackpad, inputModeGlyph(relative = true, native = false, hardwarePointer = true, hardwareMouse = false))
+        assertEquals(Glyph.ExternalMouse, inputModeGlyph(relative = true, native = false, hardwarePointer = true, hardwareMouse = true))
+
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val manager = activity.getSystemService(InputManager::class.java)
+        val input = DesktopInput(RecordingActions(), MutableStateFlow(null))
+        val inputView = InputView(activity, input)
+        activity.setContentView(inputView, ViewGroup.LayoutParams(400, 400))
+        shadowOf(activity.mainLooper).idle()
+
+        val touchpadId = 9101
+        val mouseId = 9102
+        val dormantBleMouseId = 9103
+        fun removeIfPresent(id: Int) {
+            if (manager.getInputDevice(id) != null) shadowOf(manager).removeInputDevice(id)
+        }
+        fun sendMouseHover(deviceId: Int) {
+            val props = arrayOf(MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_MOUSE
+            })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                x = 100f
+                y = 100f
+            })
+            val event = MotionEvent.obtain(
+                100L, 100L, MotionEvent.ACTION_HOVER_MOVE, 1, props, coords,
+                0, 0, 1f, 1f, deviceId, 0, InputDevice.SOURCE_MOUSE, 0,
+            )!!
+            try {
+                inputView.dispatchGenericMotionEvent(event)
+            } finally {
+                event.recycle()
+            }
+        }
+        try {
+            assertFalse(input.hardwarePointer)
+            assertFalse(input.hardwareMouse)
+
+            // Dormant SOURCE_MOUSE devices (such as a paired BLE stylus HID node) stay ignored
+            // until they actually send a mouse pointer event.
+            shadowOf(manager).addInputDevice(
+                testInputDevice(
+                    dormantBleMouseId,
+                    "Dormant BLE accessory",
+                    InputDevice.SOURCE_KEYBOARD or InputDevice.SOURCE_MOUSE,
+                ),
+            )
+            inputView.onInputDeviceAdded(dormantBleMouseId)
+            assertFalse(input.hardwarePointer)
+            assertFalse(input.hardwareMouse)
+
+            // ShadowInputManager mutates the device table without firing InputDeviceListener callbacks.
+            shadowOf(manager).addInputDevice(
+                testInputDevice(
+                    touchpadId,
+                    "Test dock touchpad",
+                    InputDevice.SOURCE_MOUSE or InputDevice.SOURCE_TOUCHPAD,
+                ),
+            )
+            inputView.onInputDeviceAdded(touchpadId)
+            assertTrue(input.hardwarePointer)
+            assertFalse(input.hardwareMouse)
+
+            // Connecting a mouse alongside the touchpad promotes hardwareMouse once the mouse moves.
+            shadowOf(manager).addInputDevice(testInputDevice(mouseId, "Test external mouse", InputDevice.SOURCE_MOUSE))
+            inputView.onInputDeviceAdded(mouseId)
+            assertTrue(input.hardwarePointer)
+            assertFalse(input.hardwareMouse)
+
+            sendMouseHover(mouseId)
+            assertTrue(input.hardwarePointer)
+            assertTrue(input.hardwareMouse)
+
+            // Unplugging the mouse while the touchpad stays docked reverts cleanly to touchpad.
+            shadowOf(manager).removeInputDevice(mouseId)
+            inputView.onInputDeviceRemoved(mouseId)
+            assertTrue(input.hardwarePointer)
+            assertFalse(input.hardwareMouse)
+
+            shadowOf(manager).removeInputDevice(touchpadId)
+            inputView.onInputDeviceRemoved(touchpadId)
+            assertFalse(input.hardwarePointer)
+            assertFalse(input.hardwareMouse)
+        } finally {
+            removeIfPresent(dormantBleMouseId)
+            removeIfPresent(mouseId)
+            removeIfPresent(touchpadId)
+        }
+    }
+
+    @Test fun touchModeTwoFingerDragScrollsTheRemoteDesktopWithoutNativeTouch() {
+        val actions = RecordingActions()
+        val inputView = newInputView(actions, relative = false, native = false)
+
+        val down = twoFingerEvent(MotionEvent.ACTION_DOWN, 0, 100, 150f, 200f, 250f, 200f)
+        val pointerDown = twoFingerEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 110, 150f, 200f, 250f, 200f)
+        val move1 = twoFingerEvent(MotionEvent.ACTION_MOVE, 0, 126, 150f, 220f, 250f, 220f)
+        val move2 = twoFingerEvent(MotionEvent.ACTION_MOVE, 0, 142, 150f, 250f, 250f, 250f)
+        val pointerUp = twoFingerEvent(MotionEvent.ACTION_POINTER_UP, 1, 158, 150f, 250f, 250f, 250f)
+        val up = twoFingerEvent(MotionEvent.ACTION_UP, 0, 174, 150f, 250f, 250f, 250f)
+        inputView.dispatchAll(down, pointerDown, move1, move2, pointerUp, up)
+        assertEquals(listOf(1, 2, 4), actions.scrolls.map { it[4] }.filter { it != 0 })
+        assertTrue(actions.scrolls.filter { it[4] == 1 || it[4] == 2 }.all { it[3] > 0 })
+        assertEquals(0, actions.touches)
+    }
+
+    @Test fun nativeTouchModeForwardsTwoFingerDragAsRawTouches() {
+        val actions = RecordingActions()
+        val inputView = newInputView(actions, relative = false, native = true)
+
+        val down = twoFingerEvent(MotionEvent.ACTION_DOWN, 0, 100, 170f, 180f, 230f, 180f)
+        val pointerDown = twoFingerEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 110, 170f, 180f, 230f, 180f)
+        val move1 = twoFingerEvent(MotionEvent.ACTION_MOVE, 0, 126, 170f, 220f, 230f, 220f)
+        val move2 = twoFingerEvent(MotionEvent.ACTION_MOVE, 0, 142, 170f, 250f, 230f, 250f)
+        val pointerUp = twoFingerEvent(MotionEvent.ACTION_POINTER_UP, 1, 158, 170f, 250f, 230f, 250f)
+        val up = twoFingerEvent(MotionEvent.ACTION_UP, 0, 174, 170f, 250f, 230f, 250f)
+        try {
+            assertTrue(inputView.dispatchTouchEvent(down))
+            assertTrue(inputView.dispatchTouchEvent(pointerDown))
+            assertEquals(2, actions.touchReports.size)
+            assertEquals(2, actions.touchReports.last().size)
+            assertTrue(inputView.dispatchTouchEvent(move1))
+            assertTrue(inputView.dispatchTouchEvent(move2))
+            assertTrue(inputView.dispatchTouchEvent(pointerUp))
+            assertTrue(inputView.dispatchTouchEvent(up))
+        } finally {
+            for (event in listOf(down, pointerDown, move1, move2, pointerUp, up)) event.recycle()
+        }
+
+        assertTrue(actions.touchReports.first().single().down)
+        assertTrue(actions.touchReports.any { contacts -> contacts.size == 2 && contacts.all { it.down } })
+        assertTrue(actions.touchReports.none { contacts -> contacts.any { it.cancelled } })
+        assertTrue(actions.scrolls.isEmpty())
+    }
+
+    @Test fun nativeTouchModeForwardsTwoFingerScrollEvenWhenTheFirstFingerStartsInTheLetterbox() {
+        val actions = RecordingActions()
+        // 800×400 desktop fitted into 400×400: the picture occupies y in 100..300.
+        val layout = Layout(width = 400, height = 400, availableHeight = 400, frameWidth = 800, frameHeight = 400)
+        val inputView = newInputView(actions, relative = false, native = true, layout = layout)
+
+        // First finger lands in the top letterbox (y=50), second on the picture (y=200).
+        val down = twoFingerEvent(MotionEvent.ACTION_DOWN, 0, 100, 170f, 50f, 230f, 200f)
+        val pointerDown = twoFingerEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 110, 170f, 50f, 230f, 200f)
+        val move = twoFingerEvent(MotionEvent.ACTION_MOVE, 0, 126, 170f, 130f, 230f, 280f)
+        var pair: List<Finger> = emptyList()
+        try {
+            assertTrue(inputView.dispatchTouchEvent(down))
+            assertTrue(inputView.dispatchTouchEvent(pointerDown))
+            pair = actions.touchReports.last()
+            assertEquals(2, pair.size)
+            assertTrue(pair.all { it.down && !it.cancelled })
+            assertTrue(inputView.dispatchTouchEvent(move))
+        } finally {
+            for (event in listOf(down, pointerDown, move)) event.recycle()
+        }
+
+        val moved = actions.touchReports.last()
+        assertEquals(2, moved.size)
+        assertTrue(moved.all { it.down })
+        assertTrue(moved[0].y > pair[0].y)
+        assertTrue(actions.scrolls.isEmpty())
+    }
+
+    @Test fun trackpadModeTwoFingerDragStillScrollsLocallyInsteadOfSendingNativeTouches() {
+        val actions = RecordingActions()
+        val inputView = newInputView(actions, relative = true, native = false)
+
+        val down = touchEvent(MotionEvent.ACTION_DOWN, 0, 100, listOf(Triple(0, 170f, 180f)))
+        val secondDown = touchEvent(
+            MotionEvent.ACTION_POINTER_DOWN, 1, 116,
+            listOf(Triple(0, 170f, 180f), Triple(1, 230f, 180f)),
+        )
+        val move1 = touchEvent(
+            MotionEvent.ACTION_MOVE, 0, 132,
+            listOf(Triple(0, 170f, 220f), Triple(1, 230f, 220f)),
+        )
+        val move2 = touchEvent(
+            MotionEvent.ACTION_MOVE, 0, 148,
+            listOf(Triple(0, 170f, 250f), Triple(1, 230f, 250f)),
+        )
+        val secondUp = touchEvent(
+            MotionEvent.ACTION_POINTER_UP, 1, 164,
+            listOf(Triple(0, 170f, 250f), Triple(1, 230f, 250f)),
+        )
+        val up = touchEvent(MotionEvent.ACTION_UP, 0, 180, listOf(Triple(0, 170f, 250f)))
+        inputView.dispatchAll(down, secondDown, move1, move2, secondUp, up)
+
+        assertTrue(actions.touchReports.isEmpty())
+        assertEquals(listOf(1, 2, 4), actions.scrolls.map { it[4] }.filter { it != 0 })
+        assertTrue(actions.scrolls.filter { it[4] == 1 || it[4] == 2 }.all { it[3] > 0 })
     }
 
     @Test fun externalTouchpadTwoFingerSwipeScrollsWithoutMovingCursorAndWorksInBothTouchModes() {
@@ -438,6 +758,24 @@ class DesktopInputTest {
             up.recycle()
         }
         assertEquals(listOf(Triple(400, 200, 1), Triple(400, 200, 0)), actions.pointers)
+    }
+
+    @Test fun fingerTouchesOnACompositeStylusTouchscreenStillUseNativeTouch() {
+        val actions = RecordingActions()
+        val inputView = newInputView(actions, relative = false, native = true)
+        val sources = InputDevice.SOURCE_TOUCHSCREEN or InputDevice.SOURCE_STYLUS
+        val down = touchEvent(
+            MotionEvent.ACTION_DOWN, time = 100,
+            pointers = listOf(Triple(0, 200f, 200f)), sources = sources,
+        )
+        val up = touchEvent(
+            MotionEvent.ACTION_UP, time = 120,
+            pointers = listOf(Triple(0, 200f, 200f)), sources = sources,
+        )
+        inputView.dispatchAll(down, up)
+
+        assertEquals(2, actions.touchReports.size)
+        assertTrue(actions.pointers.isEmpty())
     }
 
     @Test fun stylusTipDragsAsAnAbsolutePrimaryPointer() {

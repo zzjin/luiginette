@@ -58,6 +58,7 @@ interface DesktopActions {
         tab: net.zzjin.luiginette.KeyboardTab,
         position: net.zzjin.luiginette.FloatingKeyboardPosition,
     ) {}
+    fun setFloatingDetailsPosition(position: net.zzjin.luiginette.FloatingKeyboardPosition) {}
     fun setFullScreen(fullScreen: Boolean) {}
     fun audioEnabled(): Boolean = true
     fun isAudioMuted(): Boolean = false
@@ -66,7 +67,6 @@ interface DesktopActions {
     val remoteDragPreview: ByteArray? get() = null
     /** Local file names waiting for a drop position on the desktop, or null. */
     val dragPendingNames: List<String>? get() = null
-    val completedDownloads: List<java.io.File> get() = emptyList()
     val downloadProgress: Double? get() = null
     val transferQueue: net.zzjin.luiginette.transfer.TransferQueue? get() = null
     fun takeRemoteDrag() {}
@@ -76,8 +76,6 @@ interface DesktopActions {
     fun cancelDownload() {}
     fun cancelTransfer(id: String) {}
     fun clearCompletedTransfers() {}
-    fun deleteDownload(file: java.io.File) {}
-    fun refreshDownloads() {}
     fun beginDragMode(names: List<String>) {}
     fun dropDragAt(x: Int, y: Int) {}
     /** SSH tunnel state for the in-session file browser (null path = not opened yet). */
@@ -131,6 +129,11 @@ interface DesktopActions {
     fun sendClipboard(text: net.zzjin.luiginette.clipboard.ClipboardContent) = sendClipboard(text.text)
     fun fetchClipboard()
     fun pasteClipboard() {}
+    /** Transient paste feedback; the UI shows it with the activity context. */
+    val pasteMessage: Int? get() = null
+    fun clearPasteMessage() {}
+    /** Local clipboard changed since it was last sent; explicit mode shows the paste dot. */
+    val clipboardUnsent: Boolean get() = false
     fun typePassword(secret: String, sendReturn: Boolean = false) {}
     val canTypeLoginPassword: Boolean get() = false
     fun typeLoginPassword(sendReturn: Boolean = false) {}
@@ -182,9 +185,23 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
     /** A physical mouse or touchpad is attached; it drives an absolute pointer over the remote display. */
     var hardwarePointer by mutableStateOf(false)
         private set
+    /** A physical mouse (excluding touchpads) is attached; takes icon precedence over touchpads. */
+    var hardwareMouse by mutableStateOf(false)
+        private set
     /** A stylus is attached; tip touches map to an absolute primary-button pointer. */
     var stylus by mutableStateOf(false)
         private set
+    /** Device IDs of `SOURCE_MOUSE` peripherals that have actually delivered a pointer event. */
+    internal val activeMouseDeviceIds = mutableSetOf<Int>()
+    /** True once a stylus hover or touch event has been observed on a built-in digitizer. */
+    internal var stylusUsed = false
+        private set
+
+    internal fun recordStylusUsed(): Boolean {
+        if (stylusUsed) return false
+        stylusUsed = true
+        return true
+    }
     var modifiers by mutableStateOf<Map<Auxiliary, Latch>>(emptyMap())
     var zoom by mutableStateOf(Zoom.Fit)
         private set
@@ -477,10 +494,12 @@ internal class DesktopInput(val actions: DesktopActions, val viewport: MutableSt
         keyboardAttached: Boolean,
         stylusAttached: Boolean,
         pointerAttached: Boolean = false,
+        mouseAttached: Boolean = false,
     ) {
         hardwareKeyboard = keyboardAttached
         stylus = stylusAttached
-        hardwarePointer = pointerAttached
+        hardwarePointer = pointerAttached || mouseAttached
+        hardwareMouse = mouseAttached
     }
 }
 
@@ -492,18 +511,34 @@ internal fun isHardwareKeyboardDevice(sources: Int, virtual: Boolean, keyboardTy
     !virtual && keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
         (sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
 
-/** A physical mouse or touchpad (Bluetooth, USB or keyboard dock), excluding virtual devices. */
-internal fun isHardwarePointerDevice(sources: Int, virtual: Boolean): Boolean =
-    !virtual && (
-        (sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
-            (sources and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD ||
-            (sources and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
-        )
+/**
+ * A physical mouse (Bluetooth, USB or wireless receiver). Android's TouchpadInputMapper reports
+ * `SOURCE_MOUSE or SOURCE_TOUCHPAD` for external touchpads, so any device carrying
+ * `SOURCE_TOUCHPAD` is classified as a touchpad rather than a mouse.
+ */
+internal fun isHardwareMouseDevice(sources: Int, virtual: Boolean): Boolean =
+    !virtual &&
+        (sources and InputDevice.SOURCE_TOUCHPAD) != InputDevice.SOURCE_TOUCHPAD &&
+        ((sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+            (sources and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE)
+
+/** An external or keyboard-dock touchpad (`SOURCE_TOUCHPAD`, with or without `SOURCE_MOUSE`). */
+internal fun isHardwareTouchpadDevice(sources: Int, virtual: Boolean): Boolean =
+    !virtual && (sources and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
 
 /** Active and Bluetooth styluses both report a stylus source. */
 internal fun isStylusDevice(sources: Int): Boolean =
     (sources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
         (sources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS
+
+/**
+ * Dedicated or Bluetooth styluses, excluding built-in touchscreen digitizers that permanently
+ * advertise `SOURCE_TOUCHSCREEN | SOURCE_STYLUS` even when no stylus is near the screen.
+ */
+internal fun isDedicatedStylusDevice(sources: Int, external: Boolean): Boolean =
+    (sources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS ||
+        (isStylusDevice(sources) &&
+            (external || (sources and InputDevice.SOURCE_TOUCHSCREEN) != InputDevice.SOURCE_TOUCHSCREEN))
 
 /** A transparent editor receives Android's stable pointer IDs, physical devices and IME commits. */
 // Compose is the sole constructor and exposes both primary and secondary clicks as semantic actions.
@@ -643,16 +678,36 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
 
     private fun refreshDevices() {
         var keyboard = false
-        var pen = false
-        var pointer = false
+        var pen = input.stylusUsed
+        var touchpad = false
+        val liveMouseIds = mutableSetOf<Int>()
         for (id in devices.inputDeviceIds) {
             val device = devices.getInputDevice(id) ?: continue
             val sources = device.sources
             if (isHardwareKeyboardDevice(sources, device.isVirtual, device.keyboardType)) keyboard = true
-            if (isStylusDevice(sources)) pen = true
-            if (isHardwarePointerDevice(sources, device.isVirtual)) pointer = true
+            if (isDedicatedStylusDevice(sources, device.isExternal)) pen = true
+            if (isHardwareTouchpadDevice(sources, device.isVirtual)) touchpad = true
+            if (isHardwareMouseDevice(sources, device.isVirtual)) liveMouseIds += id
         }
-        input.updateExternalDevices(keyboard, pen, pointer)
+        // Only promote SOURCE_MOUSE-only peripherals after they deliver an actual pointer event,
+        // avoiding false positives from dormant BLE accessories (such as smart styluses or
+        // cross-device HID bridges) that expose a generic mouse descriptor while idle.
+        input.activeMouseDeviceIds.retainAll(liveMouseIds)
+        val mouse = input.activeMouseDeviceIds.isNotEmpty()
+        input.updateExternalDevices(keyboard, pen, touchpad, mouse)
+    }
+
+    private fun noteHardwarePointerEvent(event: MotionEvent) {
+        val deviceId = event.deviceId
+        if (deviceId <= 0 || deviceId in input.activeMouseDeviceIds) return
+        val device = devices.getInputDevice(deviceId) ?: return
+        if (!isHardwareMouseDevice(device.sources, device.isVirtual)) return
+        input.activeMouseDeviceIds += deviceId
+        refreshDevices()
+    }
+
+    private fun noteStylusEvent() {
+        if (input.recordStylusUsed()) refreshDevices()
     }
 
     override fun onInputDeviceAdded(deviceId: Int) = refreshDevices()
@@ -737,6 +792,7 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
         // Hide the OS pointer over the active remote picture so it does not double-draw over the
         // Mac's cursor, while keeping it visible over letterbox bars and Android UI chrome.
+        if (isHardwarePointerEvent(event)) noteHardwarePointerEvent(event)
         if (input.writable && isHardwarePointerEvent(event) && pointerIndex in 0 until event.pointerCount) {
             val point = Point(event.getX(pointerIndex), event.getY(pointerIndex))
             if (!input.isPointerOverChrome(point) && input.containsDesktop(point)) {
@@ -765,20 +821,21 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         }
         val changedId = event.getPointerId(changed)
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            val onDesktop = input.pixel(at(changed)) != null
-            if (onDesktop || fingers.isNotEmpty()) {
-                val slot = (0..4).firstOrNull { it !in fingers.values } ?: return
-                fingers[changedId] = slot
-            } else {
-                return
-            }
+            val slot = (0..4).firstOrNull { it !in fingers.values } ?: return
+            fingers[changedId] = slot
         }
         val lifting = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
+        reportFingers(event, if (lifting) changedId else null)
+        if (lifting) fingers.remove(changedId)
+    }
+
+    private fun reportFingers(event: MotionEvent, liftingId: Int?) {
+        fun at(index: Int) = Point(event.getX(index), event.getY(index))
         val contacts = fingers.mapNotNull { (id, slot) ->
             val index = event.findPointerIndex(id)
             if (index < 0) return@mapNotNull null
             val pixel = input.pixel(at(index), clip = true) ?: return@mapNotNull null
-            Finger(slot, pixel.x, pixel.y, !(lifting && id == changedId))
+            Finger(slot, pixel.x, pixel.y, id != liftingId)
         }
         if (contacts.isNotEmpty()) {
             if (contacts != lastTouchReport) {
@@ -788,7 +845,6 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
         } else {
             lastTouchReport = null
         }
-        if (lifting) fingers.remove(changedId)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -802,8 +858,14 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
             stopMomentumTick()
             requestFocus()
         }
-        if (isHardwarePointerEvent(event)) return pointerTouch(event)
-        if (isStylusEvent(event)) return stylus(event)
+        if (isHardwarePointerEvent(event)) {
+            noteHardwarePointerEvent(event)
+            return pointerTouch(event)
+        }
+        if (isStylusEvent(event)) {
+            noteStylusEvent()
+            return stylus(event)
+        }
         if (stylusDown) return true
         if (action == MotionEvent.ACTION_DOWN) {
             val down = Point(event.x, event.y)
@@ -902,14 +964,28 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (isHardwarePointerEvent(event)) {
+            noteHardwarePointerEvent(event)
             if (pointerGesture != PointerGesture.None) return true
             return mouse(event)
         }
-        return if (isStylusEvent(event)) mouse(event) else super.onGenericMotionEvent(event)
+        if (isStylusEvent(event)) {
+            noteStylusEvent()
+            return mouse(event)
+        }
+        return super.onGenericMotionEvent(event)
     }
 
-    override fun onHoverEvent(event: MotionEvent): Boolean =
-        if (isHardwarePointerEvent(event) || isStylusEvent(event)) mouse(event) else super.onHoverEvent(event)
+    override fun onHoverEvent(event: MotionEvent): Boolean = when {
+        isHardwarePointerEvent(event) -> {
+            noteHardwarePointerEvent(event)
+            mouse(event)
+        }
+        isStylusEvent(event) -> {
+            noteStylusEvent()
+            mouse(event)
+        }
+        else -> super.onHoverEvent(event)
+    }
 
     private fun isHardwarePointerEvent(event: MotionEvent): Boolean {
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true
@@ -1101,7 +1177,6 @@ internal class InputView(context: Context, private val input: DesktopInput) : Vi
     }
 
     private fun isStylusEvent(event: MotionEvent): Boolean {
-        if (event.isFromSource(InputDevice.SOURCE_STYLUS)) return true
         for (index in 0 until event.pointerCount) {
             val tool = event.getToolType(index)
             if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) return true

@@ -42,6 +42,15 @@ class SessionPreferencesTest {
         assertEquals(FloatingKeyboardPosition(0.8f, 0.6f), restored.keyboardPosition(KeyboardTab.SHORTCUTS))
     }
 
+    @Test fun floatingDetailsPositionDefaultsToTopRightAndPersists() {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("session_preferences", 0).edit().clear().commit()
+        assertEquals(FloatingKeyboardPosition(1f, 0f), SessionPreferences.load(context).detailsPosition)
+
+        SessionPreferences(detailsPosition = FloatingKeyboardPosition(0.25f, 0.7f)).save(context)
+        assertEquals(FloatingKeyboardPosition(0.25f, 0.7f), SessionPreferences.load(context).detailsPosition)
+    }
+
     @Test fun scrollSpeedAndDisplayZoomDefaultAndPersistAcrossSaves() {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("session_preferences", 0).edit().clear().commit()

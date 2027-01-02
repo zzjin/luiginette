@@ -286,6 +286,12 @@ class LibraryTest {
             waitFor("session-toolbar")
             app.onNodeWithTag("close-session").assertIsDisplayed()
             app.onNodeWithTag("enter-full-screen").assertIsDisplayed()
+            val fullButton = app.onNodeWithTag("enter-full-screen").fetchSemanticsNode().boundsInRoot
+            val closeButton = app.onNodeWithTag("close-session").fetchSemanticsNode().boundsInRoot
+            assertTrue(
+                "Expected full-screen button ($fullButton) left of close button ($closeButton)",
+                fullButton.right <= closeButton.left,
+            )
 
             // Quick disconnect asks before ending the session.
             app.onNodeWithTag("close-session").performClick()
@@ -317,14 +323,17 @@ class LibraryTest {
             waitForFullScreen(true)
             app.onNodeWithTag("exit-full-screen").assertIsDisplayed()
 
-            // Zooming in full screen and then leaving it returns to the standard Fit view.
+            // The picture keeps its geometry across full-screen changes, so leaving full screen
+            // preserves the current zoom instead of resetting to Fit.
             pinchOut()
             waitForEnabled("scale-to-fit")
             app.onNodeWithTag("exit-full-screen").performClick()
             waitForFullScreen(false)
             waitFor("enter-full-screen")
-            waitForDisabled("scale-to-fit")
+            waitForEnabled("scale-to-fit")
             app.onAllNodesWithTag("exit-full-screen").assertCountEquals(0)
+            app.onNodeWithTag("scale-to-fit").performClick()
+            waitForDisabled("scale-to-fit")
             assertEquals(false, SessionPreferences.load(activeModel.getApplication()).fullScreen)
 
             app.onNodeWithTag("close-session").performClick()
@@ -433,8 +442,9 @@ class LibraryTest {
             assertTrue("control strip out of display: $strip vs $display",
                 strip.left >= display.left - 0.5f && strip.right <= display.right + 0.5f &&
                     strip.top >= display.top - 0.5f && strip.bottom <= display.bottom + 0.5f)
-            for (tag in listOf("more-menu", "exit-full-screen", "full-screen-close")) {
+            for (tag in listOf("paste-text", "scale-to-fit", "more-menu", "exit-full-screen", "full-screen-close")) {
                 val node = app.onNodeWithTag(tag)
+                node.performScrollTo()
                 node.assertIsDisplayed()
                 val bounds = node.fetchSemanticsNode().boundsInRoot
                 assertTrue("$tag out of control strip: $bounds vs $strip",
@@ -563,20 +573,21 @@ class LibraryTest {
             pinchOut()
             waitForEnabled("scale-to-fit")
 
-            // Entering full screen keeps the current zoom; only leaving full screen resets it.
+            // Entering and leaving full screen keep the current zoom; only Fit resets the scale.
             app.onNodeWithTag("enter-full-screen").performClick()
             waitForFullScreen(true)
             waitForEnabled("scale-to-fit")
             waitFor("exit-full-screen")
             app.onNodeWithTag("scale-to-fit").performClick()
             waitForDisabled("scale-to-fit")
+            pinchOut()
+            waitForEnabled("scale-to-fit")
             app.onNodeWithTag("exit-full-screen").performClick()
             waitForFullScreen(false)
             waitFor("enter-full-screen")
-
-            // Leaving Fit again enables the Fit button; tapping it animates back to Fit and disables it.
-            pinchOut()
             waitForEnabled("scale-to-fit")
+
+            // Tapping Fit animates back to Fit and disables it.
             app.onNodeWithTag("scale-to-fit").performClick()
             waitForDisabled("scale-to-fit")
             app.onNodeWithTag("scale-to-fit").assertIsDisplayed()

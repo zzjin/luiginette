@@ -4,7 +4,6 @@
 package net.zzjin.luiginette.desktop
 
 import android.app.Activity
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.ViewTreeObserver
@@ -15,6 +14,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
@@ -31,15 +31,13 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.toggleable
@@ -66,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -97,7 +96,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -107,7 +105,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import net.zzjin.luiginette.AndroidClipboard
 import net.zzjin.luiginette.AppAlertDialog
 import net.zzjin.luiginette.AppTextField
 import net.zzjin.luiginette.DestructiveCapsule
@@ -116,14 +113,13 @@ import net.zzjin.luiginette.LuiginetteSessionTheme
 import net.zzjin.luiginette.PrimaryCapsule
 import net.zzjin.luiginette.QuietCapsule
 import net.zzjin.luiginette.R
-import net.zzjin.luiginette.clipboard.MacClipboard
 
 import net.zzjin.luiginette.interaction.Layout
 import net.zzjin.luiginette.interaction.Point
 import net.zzjin.luiginette.interaction.Viewport
-import net.zzjin.luiginette.interaction.Zoom
-import net.zzjin.luiginette.overlayBarInsets
+import net.zzjin.luiginette.displayCutoutInsets
 import net.zzjin.luiginette.overlaySafeInsets
+import net.zzjin.luiginette.sessionTopBarInsets
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import android.view.WindowInsets as PlatformInsets
@@ -156,6 +152,8 @@ internal class Controls(
     var fullScreen by mutableStateOf(initialFullScreen)
     /** Transient visibility for the floating control strip handle; auto-hidden after inactivity when collapsed. */
     var stripVisible by mutableStateOf(true)
+    /** Whether the compact session details card floats above the picture and session chrome. */
+    var detailsFloating by mutableStateOf(false)
 
     companion object {
         // Never restore a pending confirmation, an IME composition or an input event.
@@ -164,11 +162,13 @@ internal class Controls(
                 if (it.relative) 1 else 0,
                 if (it.fullScreen) 1 else 0,
                 it.keyboardTab.ordinal,
+                if (it.detailsFloating) 1 else 0,
             ) },
             restore = { values ->
                 val tab = KeyboardTab.entries[values.getOrElse(2) { 0 }.coerceIn(0, KeyboardTab.entries.lastIndex)]
                 Controls(values.getOrElse(1) { 0 } != 0, tab).apply {
                     relative = values.getOrElse(0) { 0 } != 0
+                    detailsFloating = values.getOrElse(3) { 0 } != 0
                 }
             },
         )
@@ -193,9 +193,8 @@ private fun Modifier.project(area: DisplayArea, view: () -> Viewport) = layout {
 internal data class DesktopArea(val left: Int, val top: Int, val width: Int, val height: Int)
 
 /**
- * Windowed content fits inside the actual safe area: each side subtracts its own inset and the
- * viewport centers in that rectangle for maximum size. Full screen passes zero insets and uses the
- * whole display.
+ * The content rectangle for the available pane after reserving each side's inset (if any).
+ * The remote picture always uses the whole window; only the IME reduces the visible height.
  */
 internal fun desktopBounds(
     availableWidth: Int,
@@ -219,6 +218,14 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
     val controls = rememberSaveable(image, saver = Controls.saver) {
         Controls(actions.preferences.fullScreen, actions.preferences.keyboardTab)
     }
+    val context = LocalContext.current
+    val pasteMessage = actions.pasteMessage
+    LaunchedEffect(pasteMessage) {
+        if (pasteMessage != null) {
+            Toast.makeText(context, pasteMessage, Toast.LENGTH_SHORT).show()
+            actions.clearPasteMessage()
+        }
+    }
     var sftpUploadDir by remember { mutableStateOf<String?>(null) }
     // The system picker pauses the activity, temporarily removing the whole control strip.
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -240,11 +247,14 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         val input = remember { DesktopInput(actions, image.viewport) }
         val controlStripChrome = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         val sessionToolbarChrome = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+        val floatingDetailsChrome = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         val displayOriginInRoot = remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
         input.isPointerOverChrome = { point ->
             val origin = displayOriginInRoot.value
             val p = androidx.compose.ui.geometry.Offset(point.x + origin.x, point.y + origin.y)
-            controlStripChrome.value?.contains(p) == true || sessionToolbarChrome.value?.contains(p) == true
+            controlStripChrome.value?.contains(p) == true ||
+                sessionToolbarChrome.value?.contains(p) == true ||
+                floatingDetailsChrome.value?.contains(p) == true
         }
         val interactionEpoch = remember { mutableIntStateOf(0) }
         val lastInteractionMs = remember { longArrayOf(0L) }
@@ -260,9 +270,8 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         val latestNoteInteraction = rememberUpdatedState(noteInteraction)
         val updateFullScreen: (Boolean) -> Unit = { fullScreen ->
             if (controls.fullScreen != fullScreen) {
-                // Leaving full screen changes the local safe area; return to the standard centered
-                // fit instead of carrying a full-screen pinch/actual zoom into the smaller pane.
-                if (controls.fullScreen && !fullScreen) input.setZoom(Zoom.Fit, animate = false)
+                // The picture keeps its geometry across mode changes; only the system bars and the
+                // session chrome change around it.
                 controls.fullScreen = fullScreen
                 actions.setFullScreen(fullScreen)
             }
@@ -281,14 +290,26 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
         val active = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
         val media = options.highPerformance && options.mediaWidth > 0 && options.mediaHeight > 0
         val enabled = active && !readOnly && inputReady && (media || size != IntSize.Zero)
-        val systemKeyboard = enabled && controls.keyboard && controls.keyboardTab == KeyboardTab.SYSTEM
-        // A hardware keyboard already provides modifiers/arrows, so only the IME opens for it.
-        val auxiliaryKeyboard = systemKeyboard && !input.hardwareKeyboard
-        val floatingKeyboard = enabled && controls.keyboard && controls.keyboardTab != KeyboardTab.SYSTEM
+        val hardwareKeyboard = input.hardwareKeyboard
+        // A physical keyboard supersedes all touch input panels; the control strip only toggles
+        // the local IME for special input while physical keys continue straight to the Mac.
+        val systemKeyboard = enabled && controls.keyboard &&
+            (hardwareKeyboard || controls.keyboardTab == KeyboardTab.SYSTEM)
+        // With a hardware keyboard the IME stands alone; no on-screen modifier bar is needed.
+        val auxiliaryKeyboard = systemKeyboard && !hardwareKeyboard
+        val floatingKeyboard = enabled && controls.keyboard && !hardwareKeyboard &&
+            controls.keyboardTab != KeyboardTab.SYSTEM
         val imeVisible = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
         var hadIme by remember { mutableStateOf(false) }
-        LaunchedEffect(enabled, controls.keyboard, controls.keyboardTab, imeVisible) {
-            if (!enabled || !controls.keyboard || controls.keyboardTab != KeyboardTab.SYSTEM) {
+        LaunchedEffect(hardwareKeyboard) {
+            // Connecting or disconnecting a physical keyboard closes any open panel or IME;
+            // keyboardTab stays persisted as the last touch-only preference.
+            controls.keyboard = false
+            hadIme = false
+        }
+        LaunchedEffect(enabled, controls.keyboard, controls.keyboardTab, hardwareKeyboard, imeVisible) {
+            val requestsIme = hardwareKeyboard || controls.keyboardTab == KeyboardTab.SYSTEM
+            if (!enabled || !controls.keyboard || !requestsIme) {
                 if (!controls.keyboard || !enabled) controls.keyboard = false
                 hadIme = false
             } else {
@@ -308,7 +329,6 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                 updateFullScreen(false)
             } else controls.back()
         }
-        SessionBars(controls.fullScreen)
         LuiginetteSessionTheme {
             var windowSize by remember { mutableStateOf(IntSize.Zero) }
             Box(
@@ -328,36 +348,30 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                         }
                     },
             ) {
-                Column(Modifier.fillMaxSize().imePadding()) {
+                Column(
+                    Modifier.fillMaxSize().then(
+                        // With a physical keyboard the local IME is an auxiliary window owned by
+                        // the IME itself. Reserving its inset here would shrink the picture, reveal
+                        // black letterbox bars and animate the control strip; let the IME overlay.
+                        if (hardwareKeyboard) Modifier else Modifier.imePadding(),
+                    ),
+                ) {
                     var available by remember { mutableStateOf(IntSize.Zero) }
                     Box(Modifier.weight(1f).fillMaxSize().onSizeChanged { available = it }) {
                         val density = LocalDensity.current
                         val direction = LocalLayoutDirection.current
-                        val rawBarInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
-                        val rawLeft = with(density) { rawBarInsets.getLeft(density, direction).toDp() }
-                        val rawTop = with(density) { rawBarInsets.getTop(density).toDp() }
-                        val rawRight = with(density) { rawBarInsets.getRight(density, direction).toDp() }
-                        val rawBottom = with(density) { rawBarInsets.getBottom(density).toDp() }
-                        // Enter fullscreen: animate content to edge-to-edge. Exit fullscreen: follow
-                        // system-bar insets as they animate back in (matches existing exit behavior).
-                        val insetSpec = if (controls.fullScreen) sessionTween<Dp>() else androidx.compose.animation.core.snap()
-                        val safeLeft = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawLeft, insetSpec, label = "fs-left").value.roundToPx() }
-                        val safeTop = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawTop, insetSpec, label = "fs-top").value.roundToPx() }
-                        val safeRight = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawRight, insetSpec, label = "fs-right").value.roundToPx() }
-                        val safeBottom = with(density) { animateDpAsState(if (controls.fullScreen) 0.dp else rawBottom, insetSpec, label = "fs-bottom").value.roundToPx() }
-                        val area = desktopBounds(available.width, available.height, safeLeft, safeTop, safeRight, safeBottom)
-                        // `windowSize` is captured outside `.imePadding()`, so the keyboard-free safe
+                        // The remote picture always fills the window edge-to-edge; full screen only
+                        // toggles the system bars and chrome overlaid on top of it.
+                        val area = desktopBounds(available.width, available.height, 0, 0, 0, 0)
+                        // `windowSize` is captured outside `.imePadding()`, so the keyboard-free
                         // height stays the baseline for Fit scale. The soft keyboard only reduces
                         // `availableHeight`; the viewport pans/reveals inside that visible area
                         // instead of shrinking the whole desktop.
-                        val fullArea = desktopBounds(windowSize.width, windowSize.height, safeLeft, safeTop, safeRight, safeBottom)
+                        val fullArea = desktopBounds(windowSize.width, windowSize.height, 0, 0, 0, 0)
                         val frameSize = if (media)
                             IntSize(options.mediaWidth, options.mediaHeight) else size
-                        // The remote picture scales and maps inside the Android-visible area.
-                        // Windowed mode subtracts each side's actual inset and centers inside that
-                        // safe rectangle for maximum size; full screen uses the whole display
-                        // including under the camera cutout. The Mac display size is untouched and
-                        // Fit keeps the remote frame's actual aspect ratio.
+                        // The Mac display size is untouched and Fit keeps the remote frame's actual
+                        // aspect ratio.
                         val fullHeight = (fullArea?.height ?: area?.height ?: 0).coerceAtLeast(area?.height ?: 0)
                         val layout = if (area != null && frameSize != IntSize.Zero)
                             Layout(area.width, fullHeight, area.height, frameSize.width, frameSize.height) else null
@@ -367,7 +381,9 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 if (media) options.mediaLeft else 0, if (media) options.mediaTop else 0,
                             ) else null
                             val second = if (media && main != null && options.secondMediaWidth > 0 && options.secondMediaHeight > 0) {
-                                val secondInsets = overlayBarInsets()
+                                // Keep the inset display clear of the camera but independent of
+                                // system-bar visibility so full screen toggling never moves/scales it.
+                                val secondInsets = displayCutoutInsets()
                                 val secondLeft = secondInsets.getLeft(density, direction)
                                 val secondTop = secondInsets.getTop(density)
                                 val secondRight = secondInsets.getRight(density, direction)
@@ -403,12 +419,16 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 DisplaySurface(image, input.renderFrame, Modifier.fillMaxSize())
                             }
                             RemoteDisplay(name, image, input, layout, controls, enabled, options.canTouch, main, second) { displayOriginInRoot.value = it }
+                            SessionTopScrim(
+                                visible = !controls.fullScreen,
+                                modifier = Modifier.align(Alignment.TopCenter),
+                            )
                             if (enabled && input.composingText.isNotEmpty()) {
                                 ComposingPreEditOverlay(input.composingText, input.cursor?.point, available)
                             }
                             // High Performance always negotiates the device's real display
-                            // resolution. Full screen, window mode and the IME only change the
-                            // local scale/mapping, never the Mac display request.
+                            // resolution. The IME only changes the local visible/panned area,
+                            // never the Mac display request.
                             val deviceScale = density.density.toDouble().takeIf { it > 0.0 } ?: 1.0
                             val displaySize = deviceDisplaySize(LocalContext.current)
                             val negotiated = displaySize.takeIf { it.width > 0 && it.height > 0 } ?: windowSize
@@ -440,12 +460,12 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                 options.secureInput -> R.string.desk_secure_input
                                 else -> null
                             }
+                            val statusTopPadding by animateDpAsState(
+                                targetValue = if (controls.fullScreen) 8.dp else SessionStatusToolbarClearance,
+                                animationSpec = sessionTween(),
+                                label = "session-status-top-padding",
+                            )
                             if (status != null) {
-                                val statusTopPadding by animateDpAsState(
-                                    targetValue = if (controls.fullScreen) 8.dp else SessionStatusToolbarClearance,
-                                    animationSpec = sessionTween(),
-                                    label = "session-status-top-padding",
-                                )
                                 Box(Modifier.fillMaxSize().windowInsetsPadding(overlaySafeInsets())) {
                                     Surface(
                                         Modifier.align(Alignment.TopCenter)
@@ -461,6 +481,15 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                                     }
                                 }
                             }
+                            SessionTransferOverlay(
+                                actions = actions,
+                                onOpen = {
+                                    controls.keyboard = false
+                                    controls.panel = Panel.More
+                                },
+                                modifier = Modifier.fillMaxSize().windowInsetsPadding(overlaySafeInsets())
+                                    .padding(top = statusTopPadding + if (status != null) 46.dp else 0.dp),
+                            )
                             ControlStrip(
                                 controls,
                                 input,
@@ -515,6 +544,8 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                         onPositionChange = { next ->
                             actions.setFloatingKeyboardPosition(controls.keyboardTab, next)
                         },
+                        stripExpanded = !controls.collapsed,
+                        stripVisible = controls.stripVisible,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -524,6 +555,19 @@ fun Desktop(name: String, image: DesktopImage, readOnly: Boolean, inputReady: Bo
                         onClose = { controls.panel = Panel.Disconnect },
                         onEnterFullScreen = { updateFullScreen(true) },
                         onChromeBounds = { sessionToolbarChrome.value = it },
+                    )
+                }
+                if (active && controls.detailsFloating) {
+                    FloatingDetailsOverlay(
+                        name = name,
+                        size = size,
+                        actions = actions,
+                        options = options,
+                        position = actions.preferences.detailsPosition,
+                        onPositionChange = { next -> actions.setFloatingDetailsPosition(next) },
+                        onClose = { controls.detailsFloating = false },
+                        modifier = Modifier.fillMaxSize(),
+                        onChromeBounds = { floatingDetailsChrome.value = it },
                     )
                 }
                 if (active) SessionDialogs(name, controls, actions)
@@ -538,9 +582,40 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+/** Translucent top band that keeps the overlaid status bar and quick toolbar readable on the picture. */
+@Composable
+private fun SessionTopScrim(visible: Boolean, modifier: Modifier = Modifier) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(animationSpec = sessionTween()),
+        exit = fadeOut(animationSpec = sessionTween()),
+    ) {
+        val density = LocalDensity.current
+        val topInset = sessionTopBarInsets().getTop(density)
+        val height = with(density) { topInset.toDp() + SessionStatusToolbarClearance + 16.dp }
+        Box(
+            Modifier.fillMaxWidth()
+                .height(height)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.55f),
+                        0.55f to Color.Black.copy(alpha = 0.28f),
+                        1f to Color.Transparent,
+                    ),
+                )
+                .testTag("session-top-scrim"),
+        )
+    }
+}
+
+/**
+ * Session chrome for system bars, shared by the connecting and live session screens so bars do
+ * not change style or visibility at the live transition. The remote picture keeps its size.
+ */
 @Suppress("DEPRECATION")
 @Composable
-private fun SessionBars(fullScreen: Boolean) {
+internal fun SessionBars(fullScreen: Boolean) {
     val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(view, lifecycle, fullScreen) {
@@ -551,8 +626,8 @@ private fun SessionBars(fullScreen: Boolean) {
         val flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         fun hide() {
             if (controller == null) return
-            // WindowInsetsController drives the system's native hide animation and inset
-            // animation; FLAG_FULLSCREEN would snap the bars and picture to full screen at once.
+            // WindowInsetsController drives the system's native hide animation and transient
+            // edge-swipe reveal; FLAG_FULLSCREEN would snap the bars without the overlay motion.
             controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(PlatformInsets.Type.systemBars())
         }
@@ -653,7 +728,7 @@ private fun RemoteDisplay(
             layout,
             controls.relative,
             interactive,
-            controls.keyboard && controls.keyboardTab == KeyboardTab.SYSTEM,
+            controls.keyboard && (input.hardwareKeyboard || controls.keyboardTab == KeyboardTab.SYSTEM),
             nativeTouchActive(controls.relative, canTouch),
             main,
             second,
@@ -826,40 +901,4 @@ internal fun TypePasswordDialog(actions: DesktopActions, immersive: Boolean, onC
             ) { Text(stringResource(R.string.type_password_confirm), style = MaterialTheme.typography.labelLarge) }
         },
     )
-}
-
-/** Read only inline values on an explicit foreground tap. Never dereference a clipboard URI. */
-internal fun Context.paste(actions: DesktopActions, asKeys: Boolean) {
-    val clip = try {
-        getSystemService(ClipboardManager::class.java)?.primaryClip
-    } catch (_: SecurityException) {
-        null
-    }
-    val rawText = try {
-        clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-    } catch (_: SecurityException) {
-        null
-    }
-    if (!asKeys) {
-        val content = AndroidClipboard.read(clip, allowSensitive = true)
-        if (content != null &&
-            (content.text.isNotEmpty() || !content.html.isNullOrEmpty()) &&
-            MacClipboard.canSend(content)
-        ) {
-            actions.sendClipboard(content)
-            return
-        }
-        val error = if (rawText.isNullOrEmpty()) R.string.desk_no_text else R.string.desk_clipboard_size
-        Toast.makeText(this, error, Toast.LENGTH_SHORT).show()
-        return
-    }
-    val error = when {
-        rawText.isNullOrEmpty() -> R.string.desk_no_text
-        rawText.length > 4096 -> R.string.desk_too_long
-        else -> {
-            actions.text(rawText)
-            return
-        }
-    }
-    Toast.makeText(this, error, Toast.LENGTH_SHORT).show()
 }

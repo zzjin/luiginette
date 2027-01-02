@@ -37,7 +37,7 @@ internal data class Draft(
     val hdrEnabled: Boolean = base.computer.hdrEnabled,
     val secondaryDisplay: Boolean = base.computer.secondaryDisplay,
     val audioEnabled: Boolean = base.computer.audioEnabled,
-    val clipboardEnabled: Boolean = base.computer.clipboardEnabled,
+    val clipboardMode: ClipboardMode = base.computer.clipboardMode,
     val protection: SecretProtection = base.computer.protection,
     /** Typed replacement password. Blank means keep the saved one (or ask at connect time). */
     val password: String = "",
@@ -76,7 +76,7 @@ internal data class Draft(
             account = parsed.account.trim(), readOnly = readOnly, network = null,
             mode = mode, quality = quality, displayKind = displayKind, prefersRetina = prefersRetina,
             hdrEnabled = hdrEnabled,
-            secondaryDisplay = secondaryDisplay, audioEnabled = audioEnabled, clipboardEnabled = clipboardEnabled,
+            secondaryDisplay = secondaryDisplay, audioEnabled = audioEnabled, clipboardMode = clipboardMode,
             protection = protection, tunnelEnabled = tunnelEnabled, tunnelHost = tunnelHost.trim(),
             tunnelPort = tunnelPort.toIntOrNull() ?: 22, tunnelUsername = tunnelUsername.trim(),
             tunnelKeyName = tunnelKeyName,

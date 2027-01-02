@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import net.zzjin.luiginette.desktop.Desktop
+import net.zzjin.luiginette.desktop.SessionBars
 import net.zzjin.luiginette.desktop.deviceDisplaySize
 import net.zzjin.luiginette.library.Library
 import net.zzjin.luiginette.session.Choice
@@ -160,10 +161,17 @@ private fun Connection(model: ConnectionModel, attempt: ConnectionModel.Attempt)
     val failure = attempt.failure
     val prompt = attempt.prompt
     val live = state.stage == Stage.LIVE && failure == null && !attempt.reconnecting
+    // Apply the session's system-bar state from the connecting screen onward; once live, the
+    // session toggle updates the same preference and no bar style change happens at the transition.
+    SessionBars(attempt.preferences.fullScreen)
     val activity = LocalActivity.current
-    DisposableEffect(activity, live) {
-        // Watching a remote screen is not idle, even with no touches (mirrors SessionScreen.swift).
-        if (live) {
+    // Watching a remote screen is not idle, even with no touches (mirrors SessionScreen.swift).
+    // Keep the screen on for the whole active attempt, including connecting, prompts, first
+    // media startup and reconnect retries; release it when the attempt fails or the user leaves.
+    // The flag only prevents the idle timeout, so the power button still turns the screen off.
+    val keepScreenOn = failure == null
+    DisposableEffect(activity, keepScreenOn) {
+        if (keepScreenOn) {
             activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -231,37 +239,39 @@ private fun ConnectionScreen(
     BackHandler(onBack = cancelConnection)
     val density = LocalDensity.current
     val context = LocalContext.current
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(
-            Modifier.fillMaxSize().onSizeChanged { size ->
-                if (size.width > 0 && size.height > 0 && density.density > 0f) {
-                    val display = deviceDisplaySize(context)
-                    val width = if (display.width > 0) display.width else size.width
-                    val height = if (display.height > 0) display.height else size.height
-                    attempt.reportPane(
-                        width / density.density.toDouble(),
-                        height / density.density.toDouble(),
-                        density.density.toDouble(),
-                    )
-                }
-            },
-        ) {
-            ConnectionCardFrame {
-                when {
-                    failure != null -> ConnectionFailure(model, attempt, stage, failure, cancelConnection)
-                    prompt != null -> {
-                        ConnectionBadge(ConnectionGlyph.Security)
-                        Text(computer.displayName, style = MaterialTheme.typography.titleLarge,
-                            textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
-                        PromptContent(attempt, prompt)
-                        CancelButton(R.string.cancel, cancelConnection)
+    LuiginetteSessionTheme {
+        Surface(Modifier.fillMaxSize(), color = Color.Black) {
+            Box(
+                Modifier.fillMaxSize().onSizeChanged { size ->
+                    if (size.width > 0 && size.height > 0 && density.density > 0f) {
+                        val display = deviceDisplaySize(context)
+                        val width = if (display.width > 0) display.width else size.width
+                        val height = if (display.height > 0) display.height else size.height
+                        attempt.reportPane(
+                            width / density.density.toDouble(),
+                            height / density.density.toDouble(),
+                            density.density.toDouble(),
+                        )
                     }
-                    else -> {
-                        ConnectionBadge(ConnectionGlyph.Monitor)
-                        Text(computer.displayName, style = MaterialTheme.typography.titleLarge,
-                            textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
-                        ConnectionProgress(stage, attempt.reconnecting)
-                        CancelButton(R.string.cancel, cancelConnection)
+                },
+            ) {
+                ConnectionCardFrame {
+                    when {
+                        failure != null -> ConnectionFailure(model, attempt, stage, failure, cancelConnection)
+                        prompt != null -> {
+                            ConnectionBadge(ConnectionGlyph.Security)
+                            Text(computer.displayName, style = MaterialTheme.typography.titleLarge,
+                                textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                            PromptContent(attempt, prompt)
+                            CancelButton(R.string.cancel, cancelConnection)
+                        }
+                        else -> {
+                            ConnectionBadge(ConnectionGlyph.Monitor)
+                            Text(computer.displayName, style = MaterialTheme.typography.titleLarge,
+                                textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                            ConnectionProgress(stage, attempt.reconnecting)
+                            CancelButton(R.string.cancel, cancelConnection)
+                        }
                     }
                 }
             }

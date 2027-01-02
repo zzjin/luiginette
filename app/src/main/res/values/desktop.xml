@@ -11,9 +11,13 @@
     <string name="desk_click">单击光标位置</string>
     <string name="desk_right_click">右击光标位置</string>
     <string name="desk_keyboard">键盘面板</string>
+    <string name="desk_local_ime">本地输入法</string>
     <string name="desk_hardware_keyboard_connected">外接键盘已连接</string>
+    <string name="desk_hardware_mouse_connected">外接鼠标已连接</string>
+    <string name="desk_hardware_touchpad_connected">外接触控板已连接</string>
     <string name="desk_hide_keyboard">收起键盘面板</string>
-    <string name="desk_type_clipboard">粘贴为键入文本</string>
+    <string name="desk_paste">粘贴</string>
+    <string name="desk_clipboard_new">新剪贴板内容</string>
     <string name="desk_no_text">剪贴板中没有可用的文本。</string>
     <string name="desk_too_long">一次最多可键入 4,096 个字符。</string>
     <string name="desk_clipboard_size">剪贴板内容超出 7 MiB 发送上限。</string>
@@ -31,6 +35,11 @@
     <string name="desk_enter_full">全屏</string>
     <string name="desk_exit_full">退出全屏</string>
     <string name="desk_details">会话详情</string>
+    <string name="desk_float_details">悬浮会话详情</string>
+    <string name="desk_float_details_close">收起悬浮详情</string>
+    <string name="desk_float_details_drag">拖动悬浮详情</string>
+    <string name="desk_stats_compact">%1$.0f fps · %2$.1f Mbit/s · 丢包 %3$.1f%%</string>
+    <string name="desk_stats_leg_compact">显示器 %1$d · %2$.0f fps · %3$.1f Mbit/s</string>
     <string name="desk_detail_mode">模式</string>
     <string name="desk_detail_encryption">加密</string>
     <string name="desk_detail_size">分辨率</string>
@@ -85,7 +94,6 @@
     <string name="files_transfers_row">文件与传输</string>
     <string name="files_transfer_progress">传输中 %1$d%%</string>
     <string name="files_transfer_progress_multi">传输中 %1$d · %2$d%%</string>
-    <string name="paste_clipboard_action">粘贴剪贴板 (⌘V)</string>
     <string name="type_password_action">键入密码…</string>
     <string name="type_login_password_action">键入登录密码</string>
     <string name="type_password_title">键入密码</string>

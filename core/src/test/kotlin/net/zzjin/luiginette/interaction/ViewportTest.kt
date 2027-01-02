@@ -75,6 +75,16 @@ class ViewportTest {
         assertEquals(to.scale, from.interpolatedTo(to, 1f).scale, 0f)
     }
 
+    @Test fun revealKeepsTheSameViewportWhileTheCursorIsAlreadyInView() {
+        val fit = Viewport(window)
+        val visible = fit.pixel(Point(200f, 450f))
+        assertTrue(fit === fit.reveal(visible, 24f))
+        val zoomed = fit.withZoom(Zoom.Actual).pan(Point(-100f, -100f))
+        val away = zoomed.pixel(Point(900f, 500f))
+        assertTrue(zoomed !== zoomed.reveal(away, 24f))
+        assertTrue(zoomed === zoomed.pan(Point(0f, 0f)))
+    }
+
     @Test fun zoomPreservesTheRemotePointUnderTheMovingCentroid() {
         val view = Viewport(window).withZoom(Zoom.Actual)
         val from = Point(90f, 240f)

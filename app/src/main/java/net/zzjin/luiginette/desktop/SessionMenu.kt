@@ -142,8 +142,28 @@ internal fun MoreMenu(
     SessionSheet(ui.fullScreen, onDismiss = dismiss) {
         when (page) {
             MorePage.Root -> SessionHeader(name, options, compactHeight) { page = MorePage.Details }
-            MorePage.Details -> PageHeader(stringResource(R.string.desk_details)) { page = MorePage.Root }
-            MorePage.Files -> PageHeader(stringResource(R.string.files_title)) { page = MorePage.Root }
+            MorePage.Details -> PageHeader(
+                title = stringResource(R.string.desk_details),
+                onBack = { page = MorePage.Root },
+                action = {
+                    val floatLabel = stringResource(R.string.desk_float_details)
+                    SoftIconButton(
+                        onClick = {
+                            ui.detailsFloating = true
+                            dismiss()
+                        },
+                        modifier = Modifier.testTag("float-details")
+                            .semantics { contentDescription = floatLabel },
+                        containerColor = insetColor(),
+                    ) {
+                        Glyph(Glyph.Overlay, true, MaterialTheme.colorScheme.onSurface, 22.dp)
+                    }
+                },
+            )
+            MorePage.Files -> PageHeader(
+                title = stringResource(R.string.files_title),
+                onBack = { page = MorePage.Root },
+            )
         }
         key(page) {
             Column(
@@ -351,15 +371,6 @@ private fun RootPage(
                     }
                 }
                 if (!readOnly && enabled) {
-                    FileActionChip(
-                        tag = "paste-clipboard",
-                        label = stringResource(R.string.paste_clipboard_action),
-                        description = stringResource(R.string.paste_clipboard_action),
-                        glyph = Glyph.Paste,
-                    ) {
-                        dismiss()
-                        actions.pasteClipboard()
-                    }
                     PasswordActionChip(
                         tag = "open-type-password",
                         label = stringResource(R.string.type_password_action),
@@ -480,16 +491,10 @@ private fun RootPage(
             }
         }
 
-        val queue = actions.transferQueue?.items?.collectAsState()?.value.orEmpty()
-        val activeItems = queue.filter { it.isActive }
-        val downloadProgress = actions.downloadProgress
-        val hasActiveTransfer = downloadProgress != null || activeItems.isNotEmpty()
-        val activePercent = when {
-            downloadProgress != null -> (downloadProgress.coerceIn(0.0, 1.0) * 100).toInt()
-            activeItems.isNotEmpty() -> ((activeItems.sumOf { it.progress.coerceIn(0.0, 1.0) } / activeItems.size) * 100).toInt()
-            else -> 0
-        }
-        val activeCount = maxOf(activeItems.size, if (downloadProgress != null) 1 else 0)
+        val transfers = rememberTransferStatus(actions)
+        val hasActiveTransfer = transfers.hasActive
+        val activePercent = transfers.percent
+        val activeCount = maxOf(transfers.active.size, if (transfers.download != null) 1 else 0)
         val filesLabel = when {
             !hasActiveTransfer -> stringResource(R.string.files_transfers_row)
             activeCount > 1 -> stringResource(R.string.files_transfer_progress_multi, activeCount, activePercent)
@@ -808,23 +813,9 @@ private fun DetailsPage(
     options: SessionState,
     input: DesktopInput,
 ) {
-    val mode = stringResource(
-        when {
-            !options.highPerformance -> R.string.desk_mode
-            options.statistics?.videoCodec == "hevc" -> R.string.desk_mode_hp_hevc
-            else -> R.string.desk_mode_hp
-        },
-    )
-    val control = stringResource(when (if (!options.canControl) ControlMode.OBSERVE else options.controlMode) {
-        ControlMode.OBSERVE -> R.string.control_observe
-        ControlMode.CONTROL -> R.string.control_control
-        ControlMode.EXCLUSIVE -> R.string.control_exclusive
-    })
-    val sound = stringResource(when {
-        !options.highPerformance -> R.string.desk_audio_standard
-        actions.isAudioMuted() -> R.string.desk_sound_muted
-        else -> R.string.desk_sound_on
-    })
+    val mode = sessionModeLabel(options)
+    val control = controlModeLabel(options)
+    val sound = soundLabel(options, actions)
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         CardSection(stringResource(R.string.desk_section_session), contentSpacing = 4.dp) {
             Text(name, style = MaterialTheme.typography.titleMedium)
@@ -943,7 +934,11 @@ private fun DetailRow(label: String, value: String, modifier: Modifier = Modifie
 }
 
 @Composable
-private fun PageHeader(title: String, onBack: () -> Unit) {
+private fun PageHeader(
+    title: String,
+    onBack: () -> Unit,
+    action: (@Composable () -> Unit)? = null,
+) {
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 2.dp, bottom = 8.dp).heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -956,7 +951,12 @@ private fun PageHeader(title: String, onBack: () -> Unit) {
         ) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.desk_back), Modifier.size(24.dp))
         }
-        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
+        action?.invoke()
     }
 }
 
