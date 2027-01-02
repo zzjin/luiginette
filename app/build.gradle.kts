@@ -14,8 +14,8 @@ android {
         applicationId = "net.zzjin.luiginette"
         minSdk = 36
         targetSdk = 37
-        versionCode = System.getenv("LUIGINETTE_VERSION_CODE")?.toIntOrNull() ?: 2
-        versionName = System.getenv("LUIGINETTE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
+        versionCode = System.getenv("LUIGINETTE_VERSION_CODE")?.toIntOrNull() ?: 3
+        versionName = System.getenv("LUIGINETTE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.3.0"
     }
     signingConfigs {
         val keystoreFile = System.getenv("LUIGINETTE_KEYSTORE_FILE")
